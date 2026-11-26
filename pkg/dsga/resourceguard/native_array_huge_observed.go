@@ -11,7 +11,8 @@ func (e HugeArrayPoolsEvidence) validateObserved(id Identity) error {
 	}
 	for i, a := range e.Pools {
 		page := uint64(a.PageSizeKB) * 1024
-		if page == 0 || uint64(a.PageSizeKB) > math.MaxUint64/1024 || i > 0 && a.PageSizeKB <= e.Pools[i-1].PageSizeKB || a.MaxBytes == math.MaxUint64 || a.ReservedMaxBytes == math.MaxUint64 || a.CurrentBytes > a.MaxBytes || a.ReservedCurrentBytes > a.ReservedMaxBytes || uint64(a.CurrentBytes)%page != 0 || uint64(a.ReservedCurrentBytes)%page != 0 || a.FreePages > a.PoolPages+a.SurplusPages || a.PoolPages > math.MaxUint64-a.SurplusPages || a.ReservedPages > a.FreePages {
+		_, poolErr := hugetlbSysfsUsedReservedPages(uint64(a.PoolPages), uint64(a.SurplusPages), uint64(a.FreePages), uint64(a.ReservedPages))
+		if poolErr != nil || page == 0 || uint64(a.PageSizeKB) > math.MaxUint64/1024 || i > 0 && a.PageSizeKB <= e.Pools[i-1].PageSizeKB || a.MaxBytes == math.MaxUint64 || a.ReservedMaxBytes == math.MaxUint64 || a.CurrentBytes > a.MaxBytes || a.ReservedCurrentBytes > a.ReservedMaxBytes || uint64(a.CurrentBytes)%page != 0 || uint64(a.ReservedCurrentBytes)%page != 0 {
 			return fmt.Errorf("original HugeTLB actual counters inconsistent")
 		}
 	}
