@@ -57,3 +57,10 @@ UID/全原文与Base；旧v1字节不变且拒绝新增字段（含null）。父
 Model步骤→双LFC→Finalize→Finish→history退休→codec→takeover→RetainedSource
 两种SB方向及legacy新增null拒绝。外部事实仍是模型，完整合格Root/Owner物理
 结算、部分效果取消恢复及228端到端均须继续验证，不能把本结果标作整个B2完成。
+
+
+原v2结算重放还必须比较同一显式ProtocolVersion与完整AllocationPlan，不能继续
+用saved.ProtocolVersion==1作为常量门。原旧v1无Plan与新v2含Plan互不收养；旧
+无Plan但有缓存Active的未知记录不会被自动重写成新命令。r31生产budgetexec
+编译及相关Owner最终结算/恢复回归实际通过（Owner包约269秒），未重跑此前
+无改动的Native/双PG矩阵。完整Owner+真实Root+SQL联调仍需后续集成验收。
