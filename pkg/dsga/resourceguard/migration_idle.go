@@ -54,6 +54,9 @@ func (v MigrationIdleReadback) Validate() error {
 	if v.ProtocolVersion != 1 || v.Scope != migrationIdleScope || !v.Idle || v.VMShrinkPermit || v.VMMigrationPermit || validateResourceContext(v.Identity, v.IssuerFloorEpoch, v.BudgetCommitmentID) != nil || v.Birth.Validate() != nil || v.Birth.Identity != v.Identity || v.PGBootID == 0 || v.ArrayMappingGeneration == 0 || (v.NormalQuotaProtocolVersion != 1 && v.NormalQuotaProtocolVersion != 3) {
 		return fmt.Errorf("original Root idle identity/protocol unavailable")
 	}
+	if v.ResourceRevision == 0 || v.Birth.AddressSpaceMaxBytes != v.Limits.AddressSpaceMaxBytes {
+		return fmt.Errorf("original Root idle revision/address-space source differs")
+	}
 	for _, s := range []string{v.RootRecordSHA256, v.RootJournalSHA256, v.QuotaJournalSHA256, v.ArrayRegistrySHA256, v.NativePolicySHA256, v.ResourceSourceSHA256} {
 		if !physicalDigestValid(s) {
 			return fmt.Errorf("original Root idle reference unavailable")
@@ -73,7 +76,7 @@ func (v MigrationIdleReadback) Validate() error {
 		}
 	} else {
 		s := v.GuestPagePoolStage
-		if s.ProtocolVersion != 1 || s.Scope != "original-full-source-guest-pool-stage-observation-v1" || s.VMShrinkPermit || s.Identity != v.Identity || s.IssuerFloor != v.IssuerFloorEpoch || s.ResourceSourceSHA256 != v.ResourceSourceSHA256 || s.Actual.matchesLimits(v.Identity, v.Limits) != nil || !physicalDigestValid(v.HugeCgroupJournalSHA256) {
+		if s.Actual.HugeArrayPools == nil || v.Actual.HugeArrayPools == nil || s.Actual.HugeArrayPools.PolicySHA256 != v.NativePolicySHA256 || v.Actual.HugeArrayPools.PolicySHA256 != v.NativePolicySHA256 || s.ProtocolVersion != 1 || s.Scope != "original-full-source-guest-pool-stage-observation-v1" || s.VMShrinkPermit || s.Identity != v.Identity || s.IssuerFloor != v.IssuerFloorEpoch || s.ResourceSourceSHA256 != v.ResourceSourceSHA256 || s.Actual.matchesLimits(v.Identity, v.Limits) != nil || !physicalDigestValid(v.HugeCgroupJournalSHA256) {
 			return fmt.Errorf("original full Guest stage differs")
 		}
 		for _, d := range []string{s.RuntimeDocumentSHA256, s.PolicySHA256, s.OriginalBootstrapSHA256, s.EarlyZeroSHA256, s.NormalObservedSHA256, s.FinalObservedSHA256} {
@@ -107,12 +110,12 @@ func (v *MigrationIdleReadback) UnmarshalJSON(b []byte) error {
 func (c *Client) ObserveMigrationIdle(ctx context.Context) (MigrationIdleReadback, error) {
 	var z MigrationIdleReadback
 	if c == nil || ctx == nil || ctx.Err() != nil {
-		return z, &ClientError{Code: "migration_idle_unavailable"}
+		return z, errors.Join(ErrUnknown, &ClientError{Code: "migration_idle_unavailable"})
 	}
 	c.mu.Lock()
 	if c.busy || c.pending != nil || c.repair != nil || c.arrayPending != nil || c.normalPending != nil {
 		c.mu.Unlock()
-		return z, &ClientError{Code: "migration_idle_original_pending"}
+		return z, errors.Join(ErrUnknown, &ClientError{Code: "migration_idle_original_pending"})
 	}
 	c.busy = true
 	c.mu.Unlock()
@@ -123,10 +126,15 @@ func (c *Client) ObserveMigrationIdle(ctx context.Context) (MigrationIdleReadbac
 		if errors.As(e, &ce) {
 			status = ce.HTTPStatus
 		}
-		return MigrationIdleReadback{}, &ClientError{Code: "migration_idle_unconfirmed", HTTPStatus: status}
+		failure := &ClientError{Code: "migration_idle_unconfirmed", HTTPStatus: status}
+		if status == 501 || status == 404 {
+			failure.Code = "migration_idle_unsupported"
+			return MigrationIdleReadback{}, errors.Join(ErrUnknown, ErrMigrationIdleUnsupported, failure)
+		}
+		return MigrationIdleReadback{}, errors.Join(ErrUnknown, failure)
 	}
 	if z.Validate() != nil || z.Identity != c.config.Identity || z.IssuerFloorEpoch != c.config.IssuerEpoch {
-		return MigrationIdleReadback{}, &ClientError{Code: "migration_idle_binding_changed"}
+		return MigrationIdleReadback{}, errors.Join(ErrUnknown, &ClientError{Code: "migration_idle_binding_changed"})
 	}
 	return z, nil
 }

@@ -11,8 +11,10 @@ import (
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"golang.org/x/sys/unix"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 type migrationIdleArrayStamp struct {
@@ -28,11 +30,26 @@ func (g *Guard) ObserveMigrationIdle(ctx context.Context) (MigrationIdleReadback
 	if g == nil || ctx == nil || ctx.Err() != nil {
 		return out, migrationIdleUnknown(fmt.Errorf("original observation context missing"))
 	}
-	e := g.withRecord(ctx, func(r *record, s *lockedState) error {
-		var e error
-		out, e = g.observeMigrationIdleLocked(ctx, s, r, (*Guard).migrationIdleArrayLocked)
-		return e
-	})
+	state, e := lockMigrationIdleExisting(ctx, g.config.StateDir)
+	if e != nil {
+		return out, migrationIdleUnknown(e)
+	}
+	defer state.close()
+	id, e := g.kernel.Identity()
+	if e != nil {
+		return out, migrationIdleUnknown(e)
+	}
+	if id.VMUID != g.config.VMUID || id.ComputeInstanceID != g.config.ComputeInstanceID || g.config.SystemCgroup != (id.SystemCgroupInode != 0) {
+		return out, migrationIdleUnknown(fmt.Errorf("original resource configuration differs"))
+	}
+	r, e := state.load()
+	if e != nil || r == nil {
+		return out, migrationIdleUnknown(errors.Join(e, fmt.Errorf("original resource journal missing")))
+	}
+	if e = r.validate(id); e != nil {
+		return out, migrationIdleUnknown(e)
+	}
+	out, e = g.observeMigrationIdleLocked(ctx, state, r, (*Guard).migrationIdleArrayLocked)
 	if e != nil {
 		return MigrationIdleReadback{}, migrationIdleUnknown(e)
 	}
@@ -324,4 +341,50 @@ func (g *Guard) migrationIdleArrayLocked(s *lockedState, r *record) (migrationId
 		}
 	}
 	return migrationIdleArrayStamp{physicalDigest(data), source.binding.PolicySHA256, source.binding.Policy.ResourceSourceSHA256, o.current.request.PGBoot, o.current.request.MappingGeneration}, nil
+}
+
+// 与原资源锁相同顺序/校验，仅移除首次创建：缺原目录/锁就是Unknown，不能修补。
+func lockMigrationIdleExisting(ctx context.Context, path string) (*lockedState, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, fmt.Errorf("original state path differs")
+	}
+	fd, e := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if e != nil {
+		return nil, e
+	}
+	dir := os.NewFile(uintptr(fd), path)
+	if e = privateRegular(fd, unix.S_IFDIR); e != nil {
+		dir.Close()
+		return nil, e
+	}
+	lockfd, e := unix.Openat(fd, "lock", unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if e != nil {
+		dir.Close()
+		return nil, e
+	}
+	s := &lockedState{dir: dir, lock: os.NewFile(uintptr(lockfd), "original-resource-read-lock")}
+	if e = privateRegular(lockfd, unix.S_IFREG); e != nil {
+		s.close()
+		return nil, e
+	}
+	for {
+		if e = ctx.Err(); e != nil {
+			s.close()
+			return nil, e
+		}
+		e = unix.Flock(lockfd, unix.LOCK_EX|unix.LOCK_NB)
+		if e == nil {
+			return s, nil
+		}
+		if !errors.Is(e, unix.EWOULDBLOCK) && !errors.Is(e, unix.EINTR) {
+			s.close()
+			return nil, e
+		}
+		select {
+		case <-ctx.Done():
+			s.close()
+			return nil, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }

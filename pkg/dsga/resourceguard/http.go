@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -229,7 +230,11 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/dsg/v1/resource/migration-idle" {
-		if h.source.Config.ExecutionModel != TrustedControllerExecutionModel || h.arrayProtocolVersion != 1 || r.Method != http.MethodGet || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		if h.source.Config.ExecutionModel != TrustedControllerExecutionModel || h.arrayProtocolVersion != 1 {
+			deny(http.StatusNotImplemented)
+			return
+		}
+		if r.Method != http.MethodGet || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 			deny(http.StatusForbidden)
 			return
 		}
@@ -241,6 +246,10 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		idle, e := backend.ObserveMigrationIdle(r.Context())
+		if errors.Is(e, ErrMigrationIdleUnsupported) {
+			deny(http.StatusNotImplemented)
+			return
+		}
 		if e != nil || idle.Validate() != nil || idle.Identity.VMUID != claims.VMUID || idle.Identity.ComputeInstanceID != claims.ComputeInstanceID || idle.IssuerFloorEpoch != claims.IssuerEpoch {
 			deny(http.StatusConflict)
 			return

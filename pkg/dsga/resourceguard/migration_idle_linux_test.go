@@ -212,7 +212,7 @@ func TestMigrationIdleActualAuthenticatedHTTPClient(t *testing.T) {
 	require.Equal(t, v, got)
 	require.Equal(t, 1, model.calls)
 	// 本地未知不发请求、不清源，原Root未知/假同代摘要同样不能成为idle。
-	for _, name := range []string{"local-pending", "local-repair", "local-array", "local-normal", "local-busy", "root-unknown", "root-digest-drift", "root-floor-drift"} {
+	for _, name := range []string{"local-pending", "local-repair", "local-array", "local-normal", "local-busy", "root-unknown", "root-unsupported", "root-digest-drift", "root-floor-drift"} {
 		t.Run(name, func(t *testing.T) {
 			before := model.calls
 			model.result = v
@@ -236,6 +236,8 @@ func TestMigrationIdleActualAuthenticatedHTTPClient(t *testing.T) {
 				client.busy = true
 			case "root-unknown":
 				model.err = ErrUnknown
+			case "root-unsupported":
+				model.err = errors.Join(ErrUnknown, ErrMigrationIdleUnsupported)
 			case "root-digest-drift":
 				model.result.RootRecordSHA256 = strings.Repeat("76", 32)
 			case "root-floor-drift":
@@ -244,7 +246,12 @@ func TestMigrationIdleActualAuthenticatedHTTPClient(t *testing.T) {
 			}
 			client.mu.Unlock()
 			_, e := client.ObserveMigrationIdle(context.Background())
-			require.Error(t, e)
+			require.ErrorIs(t, e, ErrUnknown)
+			if name == "root-unsupported" {
+				require.ErrorIs(t, e, ErrMigrationIdleUnsupported)
+			} else {
+				require.NotErrorIs(t, e, ErrMigrationIdleUnsupported)
+			}
 			var ce *ClientError
 			require.ErrorAs(t, e, &ce)
 			require.False(t, ce.MayHaveExecuted)
@@ -287,4 +294,39 @@ func TestMigrationIdleActualAuthenticatedHTTPClient(t *testing.T) {
 	n.RootJournalSHA256, _ = n.snapshotDigest()
 	require.NoError(t, n.Validate())
 	require.Equal(t, control.Uint64(7), n.PGBootID)
+}
+
+func TestMigrationIdleExistingLockOnly(t *testing.T) {
+	for _, name := range []string{"missing", "symlink", "held"} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := migrationIdleHandoff(t)
+			g := f.q.f.g
+			ctx := context.Background()
+			file := filepath.Join(g.config.StateDir, "lock")
+			if name == "held" {
+				s, e := lockState(ctx, g.config.StateDir)
+				require.NoError(t, e)
+				defer s.close()
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 25*time.Millisecond)
+				defer cancel()
+			} else {
+				require.NoError(t, os.Remove(file))
+				if name == "symlink" {
+					require.NoError(t, os.Symlink("state.json", file))
+				}
+			}
+			before := migrationIdleDisk(t, g.config.StateDir)
+			_, e := g.ObserveMigrationIdle(ctx)
+			require.ErrorIs(t, e, ErrUnknown)
+			if name == "held" {
+				require.ErrorIs(t, e, context.DeadlineExceeded)
+			}
+			require.Equal(t, before, migrationIdleDisk(t, g.config.StateDir))
+			if name == "missing" {
+				_, e = os.Lstat(file)
+				require.True(t, os.IsNotExist(e), "readonly observation recreated lock")
+			}
+		})
+	}
 }
