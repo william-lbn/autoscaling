@@ -114,7 +114,7 @@ func (r *Reader) readCurrent(ctx context.Context, s *journal.Snapshot, purpose c
 		return nil, err
 	}
 	var host budget.HostReservation
-	if json.Unmarshal([]byte(cm.Data[ClaimKey]), &host) != nil || host.ProtocolVersion != 2 || host.VMShrinkPermit || !host.HoldUntilExplicitSettlement || host.Request != closed.Request || host.Identity != *m.ResourceIdentity || host.Incarnation != r.binding.Incarnation || host.SourceID != f.HostReservationID || host.RunnerPodName != f.RunnerPodName || host.HostOverheadBytes == 0 {
+	if json.Unmarshal([]byte(cm.Data[ClaimKey]), &host) != nil || (host.ProtocolVersion != 2 && host.ProtocolVersion != 3) || host.VMShrinkPermit || !host.HoldUntilExplicitSettlement || host.Request != closed.Request || host.Identity != *m.ResourceIdentity || host.Incarnation != r.binding.Incarnation || host.SourceID != f.HostReservationID || host.RunnerPodName != f.RunnerPodName || host.HostOverheadBytes == 0 {
 		return nil, fmt.Errorf("current Host source differs from original retained budget")
 	}
 	pod, err := r.core.Pods(r.binding.Namespace).Get(ctx, host.RunnerPodName, metav1.GetOptions{})
@@ -153,7 +153,17 @@ func (r *Reader) readCurrent(ctx context.Context, s *journal.Snapshot, purpose c
 	if floorErr != nil || plan.PodMemoryLimitBytes != podFloor {
 		return nil, fmt.Errorf("current original Pod hardlimit floor changed")
 	}
-	bytes, err := plan.Bytes()
+	bound, err := hostguard.BindPlanMemory(ctx, r.core, node, pod, *plan)
+	if err != nil {
+		return nil, err
+	}
+	if bound != *plan {
+		return nil, fmt.Errorf("retained original Host plan changed physical vector")
+	}
+	if err = hostguard.ValidateHostReservationMemory(*plan, host); err != nil {
+		return nil, err
+	}
+	bytes, err := plan.PhysicalBytes()
 	if err != nil || bytes != host.ReservedMemoryBytes {
 		return nil, fmt.Errorf("original Host peak declaration changed")
 	}

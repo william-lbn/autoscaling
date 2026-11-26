@@ -146,7 +146,8 @@ func (p *Publisher) before(ctx context.Context, s *journal.Snapshot, prepared bu
 	if readErr != nil {
 		return none, readErr
 	}
-	return hostguard.Plan{Namespace: vm.Namespace, VMName: vm.Name, Incarnation: p.vm.Binding().Incarnation, RunnerPodUID: id.RunnerPodUID, Request: prepared.Request, BeforeBytes: prepared.VMBeforeMemoryBytes, HostOverheadBytes: p.overhead, PodMemoryLimitBytes: podFloor}, nil
+	plan := hostguard.Plan{Namespace: vm.Namespace, VMName: vm.Name, Incarnation: p.vm.Binding().Incarnation, RunnerPodUID: id.RunnerPodUID, Request: prepared.Request, BeforeBytes: prepared.VMBeforeMemoryBytes, HostOverheadBytes: p.overhead, PodMemoryLimitBytes: podFloor}
+	return hostguard.BindPlanMemory(ctx, p.core, floorNode.Node(), pod, plan)
 }
 
 func validClaim(cm *core.ConfigMap, binding journal.Binding, expected budget.HostReservation) bool {
@@ -228,11 +229,21 @@ func (p *Publisher) reconcile(ctx context.Context, cancelled bool) (budget.Objec
 	if err != nil {
 		return none, err
 	}
-	bytes, err := plan.Bytes()
+	bytes, err := plan.PhysicalBytes()
 	if err != nil {
 		return none, err
 	}
 	h := budget.HostReservation{ProtocolVersion: 2, VMShrinkPermit: false, Request: prepared.Request, Identity: prepared.Identity, Incarnation: plan.Incarnation, SourceID: held.SourceID, RunnerPodName: prepared.RunnerPodName, RunnerPodUID: plan.RunnerPodUID, NodeName: n.State().Binding.NodeName, NodeUID: string(n.State().Binding.NodeUID), ReservedMemoryBytes: bytes, HostOverheadBytes: p.overhead, HoldUntilExplicitSettlement: true}
+	if plan.HostMemoryAccountingVersion == hostguard.HostMemoryAccountingVersion {
+		h.ProtocolVersion = 3
+		h.HostMemoryAccountingVersion = plan.HostMemoryAccountingVersion
+		h.HostNormalReservedMemoryBytes = plan.HostNormalReservedMemoryBytes
+		h.HostHugePageSizeBytes = plan.HostHugePageSizeBytes
+		h.HostHugeReservedMemoryBytes = plan.HostHugeReservedMemoryBytes
+	}
+	if err := hostguard.ValidateHostReservationMemory(plan, h); err != nil {
+		return none, err
+	}
 	name, err := budgetclaims.HostClaimName(p.vm.Binding(), prepared.Request)
 	if err != nil {
 		return none, err

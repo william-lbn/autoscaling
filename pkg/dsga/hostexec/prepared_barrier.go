@@ -100,6 +100,11 @@ func (p *Publisher) retireInitialSealedHolds(ctx context.Context, s *journal.Sna
 		return false, floorErr
 	}
 	plan := hostguard.Plan{Namespace: b.Namespace, VMName: b.VMName, Incarnation: b.Incarnation, RunnerPodUID: b.RunnerPodUID, Request: b.Request, BeforeBytes: b.BeforeMemoryBytes, HostOverheadBytes: b.HostOverheadBytes, PodMemoryLimitBytes: floorPlacement.PodMemoryLimitBytes}
+	boundPlan, err := hostguard.PlanMemoryForPlacement(plan, floorPlacement)
+	if err != nil {
+		return false, err
+	}
+	plan = boundPlan
 	original, err := n.PreparedBarrier(plan)
 	if err != nil || !reflect.DeepEqual(original, b) {
 		return false, fmt.Errorf("Initial retirement lost latest exact original Node barrier")

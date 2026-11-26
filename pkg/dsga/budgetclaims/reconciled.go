@@ -62,7 +62,7 @@ func (r *Reader) readReconciledSources(ctx context.Context, s *journal.Snapshot,
 		return nil, err
 	}
 	var h budget.HostReservation
-	if json.Unmarshal([]byte(host.Data[ClaimKey]), &h) != nil || h.ProtocolVersion != 2 || h.VMShrinkPermit || !h.HoldUntilExplicitSettlement || h.Request != c.Request || h.Identity != id || h.Incarnation != r.binding.Incarnation || h.SourceID != c.HostReservationID || h.RunnerPodName != c.RunnerPodName || h.HostOverheadBytes == 0 {
+	if json.Unmarshal([]byte(host.Data[ClaimKey]), &h) != nil || (h.ProtocolVersion != 2 && h.ProtocolVersion != 3) || h.VMShrinkPermit || !h.HoldUntilExplicitSettlement || h.Request != c.Request || h.Identity != id || h.Incarnation != r.binding.Incarnation || h.SourceID != c.HostReservationID || h.RunnerPodName != c.RunnerPodName || h.HostOverheadBytes == 0 {
 		return nil, fmt.Errorf("reconciled Host source changed original peak hold")
 	}
 	if i := c.InitialOutside; i != nil && (h.RunnerPodUID != i.RunnerPodUID || h.NodeName != i.NodeName || h.NodeUID != i.NodeUID || h.HostOverheadBytes != i.HostOverheadBytes) {
@@ -92,7 +92,14 @@ func (r *Reader) readReconciledSources(ctx context.Context, s *journal.Snapshot,
 		return nil, floorErr
 	}
 	plan := hostguard.Plan{Namespace: r.binding.Namespace, VMName: r.binding.Name, Incarnation: r.binding.Incarnation, RunnerPodUID: h.RunnerPodUID, Request: c.Request, BeforeBytes: c.VMBeforeMemoryBytes, HostOverheadBytes: h.HostOverheadBytes, PodMemoryLimitBytes: podFloor}
-	peak, err := plan.Bytes()
+	plan, err = hostguard.BindPlanMemory(ctx, r.core, node, pod, plan)
+	if err != nil {
+		return nil, err
+	}
+	if err = hostguard.ValidateHostReservationMemory(plan, h); err != nil {
+		return nil, err
+	}
+	peak, err := plan.PhysicalBytes()
 	if err != nil || peak != h.ReservedMemoryBytes {
 		return nil, fmt.Errorf("reconciled original Host peak no longer covers actual VM")
 	}

@@ -185,11 +185,18 @@ func (r *Reader) Read(ctx context.Context, s *journal.Snapshot, p budget.Prepare
 		return nil, floorErr
 	}
 	plan := hostguard.Plan{Namespace: r.binding.Namespace, VMName: r.binding.Name, Incarnation: r.binding.Incarnation, RunnerPodUID: h.RunnerPodUID, Request: p.Request, BeforeBytes: p.VMBeforeMemoryBytes, HostOverheadBytes: h.HostOverheadBytes, PodMemoryLimitBytes: podFloor}
-	required, requiredErr := plan.Bytes()
+	plan, err = hostguard.BindPlanMemory(ctx, r.core, node, pod, plan)
+	if err != nil {
+		return nil, err
+	}
+	if err = hostguard.ValidateHostReservationMemory(plan, h); err != nil {
+		return nil, err
+	}
+	required, requiredErr := plan.PhysicalBytes()
 	if requiredErr != nil || required != h.ReservedMemoryBytes {
 		return nil, fmt.Errorf("original Host reservation changed complete Pod floor charge")
 	}
-	if h.ProtocolVersion != 2 {
+	if h.ProtocolVersion != 2 && h.ProtocolVersion != 3 {
 		return nil, fmt.Errorf("original Host source has no matching published Node capacity hold")
 	}
 	if err := hostguard.InspectClaim(node, plan, h.SourceID, hostRef); err != nil {
