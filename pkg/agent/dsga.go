@@ -194,6 +194,9 @@ func (r *Runner) runDSGA(ctx context.Context, logger *zap.Logger, updated util.C
 			return err
 		}
 		defer worker.CloseIdleConnections()
+		if err := worker.ConfigureMigrationReaders(r.global.vmClient.NeonvmV1()); err != nil {
+			return err
+		}
 		// 构造后已取得真实 PG boot；冷启动/换 Owner 也必须核这一完整身份，
 		// 不能仅凭相同 VM/资格引用让另一个 PG boot 沿用旧选择。
 		if runtimeInitial != nil {

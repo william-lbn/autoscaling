@@ -33,6 +33,7 @@ import (
 // 凭据配置来自可信控制面；每次取凭据还检查真实Lease/journal，不能因重新发现
 // 或HTTP失败清空Pending。它不替代预算/Host/Guest/VM领域适配器。
 type PGWorker struct {
+	migrationSources      *migrationSources
 	cacheAllocationSource *budget.QualificationSource
 	session               *Session
 	client                *compute.Client

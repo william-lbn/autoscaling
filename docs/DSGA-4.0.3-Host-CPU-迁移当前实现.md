@@ -1,0 +1,29 @@
+# DSGA 4.0.3 Host、CPU 与迁移当前实现
+
+本文记录当前源码的合同和剩余生产缺口。单元、协议模型、实际内核组件、固定发行和现场端到端资格分别判断；其中任一通过不能替代其余条件。
+
+| 资源域 | 已接源码 | 当前不具备的资格或能力 |
+|---|---|---|
+| CPU Runtime 1 | 创建时冻结 marker；原 Runner/QEMU/控制/I/O 同 cgroup 的有限 cpu.max 实写实读、原 PID 成员、耐久 pending、整数 Guest 在线数与 fresh nonce 读者；原 Node v11/v12 固定最大 CPU 承诺 | quota 是上限；weight 是相对份额；Node 原行存在不独立证明所有外部 bind/resize/force-delete 在途进程均已覆盖。平台全入口资格及小规格业务现场验收仍需完成 |
+| Host Runtime 2 | 显式独立 normal/hugetlb API；HostReservation 3；原 Node v12 单 CAS 核 normal、全 hstate、CPU；原 Scheduler/Publisher/Reader 的三轴来源与保守持有；密封 hugetlb FD、QEMU 参数、实际完整 VMA 组件 | 尚未完成真实 Runner 初启/Root 原生来源的 hugetlb 模式接线、实际 charge/pool 资格与正向 QEMU/Guest 验收。CPU/执行快照部分入口仍准确拒绝 Runtime 2，不能按新 API 创建即宣称可用 |
+| 迁移 | 原 VM journal/Store 的 MigrationOperation、RuntimeBinding 和互斥；target intent 与实际 Pod/HostHold 先于 paused Birth；durable source no-resume；源唯一 Wait 封存先于 target mayRun；Controller/Runner/fresh CPU 原门消费；实际执行只读快照、原 Owner source preflight 和旧 UID 查询 | 新 begin 仍因独立 portable profile/两 Node 资格缺失而不接受；双端 Scheduler 计划、原生 QMP 动作、目标初启/受控重绑定、单 Ready 路由及真实 SQL/WAL/连接验收尚未完成 |
+
+RuntimeContractVersion 0 保留历史冻结及真实 Guest 整数 CPU 的原健康语义，不授 B7 分数 CPU 权益。1 是固定 CPU 合同；2 在显式新 profile 中增加独立 Host backing。不能因为运行新镜像就升级旧实例，也不能通过减小 Pod limit 偷改 VM 已冻结最大合法权益。本发行的 CPU/初启拓扑边界来自既有 ABI/资格模型，未来规格须显式扩展并验证，不能把一个固定现场配置当作产品统一上限。
+
+Guest VM actual、Guest normal/hugetlb、PostgreSQL 四数组/固定共享段、Host QEMU normal/hugetlb 各自读实际事实。Guest PG 归池不授权 VM shrink；Guest VM shrink 不证明 Host 普通 RAM 或 Node 承诺已返还。Host normal 与完整 huge 最大包分别记账；Pod.Mem/VM memory 不能在两种视图间反投影。
+
+首个 Host huge 模式采用平台预置独立池和固定最大包：Node/Pod 的最大承诺持有到原真实退出。hugetlb current、rsvd.current、inode st_blocks、VMA 驻留、全 hstate 的 free/reserved 和静态承诺是不同事实，尤其不能把 current 与 rsvd.current 简单相加。Kubernetes memory allocatable 已排除其 huge pool 时不得再次减整池；全部 hstate 的同 Node/RV 来源必须完整。若实际 hugetlb 又计入 normal memcg，首模式拒绝，不能靠把 normal 填成 normal+huge 重复扣池。
+
+固定最大承诺模式不是完整动态 Host 额度归还。当前没有尝试用 Pod huge 资源原位 resize、FD 长度、RSS 或配置变化结算原 Node 持有。后续真正动态返还须在受保护平台资源域中实现原 Scheduler/native 逐步转移和耐久未知恢复，并验证固定 Kubernetes 版本与 kubelet 是否可能恢复旧限额。平台条件未具备时保持固定最大持有，不暗放另一条 allocator。
+
+迁移的管理入口只接受实际 CRD 的 name/UID：CoordinationBeginMigration（begin_migration）与 CoordinationObserveMigrationSource（observe_migration_source），不能自报 Source、目标 Node、回执、PID、预算或 URL。原 ControlEndpoint 在同 Session/Owner 串行执行；已有准确 UID 的 begin 先查询原 WAL，不要求已退出源再次变 live，不因 CRD 读取未知重新制造动作。新 source preflight 依次读取原预算/资格、Root 完整耐久 idle、PG/LFC 状态、同原 CPU/Node/Birth 与实际 Runner 执行快照，并在返回前复核原 VM/CRD 和稳定来源。读回 Qualified=false 与缺失项；preflight 不返回 Accepted/Replayed，不授迁移许可。
+
+Root 的 idle 是原锁内完整 normal/quota/array/helper/Guest pool 来源与实际约束的只读观察，不是本地 nil 或 generic Applied。旧 generic 无耐久引用、缺原锁、缺生产 pin、Guest 阶段或任一未知均不支持/unknown；不补写、不抬 floor、不清 pending。PG/LFC 与整数 Guest CPU、原 QEMU 和 Node 最大持有仍由各自读者独立核验。
+
+Runner.ObserveMigrationExecution(ctx, nonce) 通过原锁、完整初启/内存 WAL、原 pidfd/procdir、实际 ELF/argv 与 Unix QMP peer 读取实际内存、run status 和 CPU model expansion；只打开既有锁，不创建或 fsync 修复。固定 GET /migration_source 不接动作。cpureader.Reader.ObserveMigrationExecution(ctx, binding, compute) 将其与本次 cpu.max/Guest 在线数、原 Birth/Pod/Node 来源组合，前后身份/原持有与进程必须相同。QEMU model expansion 仅是配置观察，不能单独证明 Guest CPUID 或跨 Host 可移植资格；当前原 -cpu max 不自动变成 portable profile。
+
+后续迁移生产链须显式冻结独立执行定义并保留两 Node 各自实测来源，不能把旧 Node 的完整 qualification SHA 改贴到目标。首模式仅 precopy，完整 rootdisk/设备复制或另有真实已资格存储模型；传输须绑定原双方身份。source no-resume 在任何不可逆动作前持久化并关闭业务 Ready；实际 completed/postmigrate 后，由原唯一 QMP quit/Wait 证明退出，再允许已持久 target mayRun 的原目标 cont。quit 不是 PG 正常停机。target 可能执行后永不回源，重启 Controller/Runner 或失联不能重建可执行源。
+
+目标须保留原 VM/Compute、Guest boot、PG boot、Service/Config/凭据 UID，使用独立 target Birth 与 immutable handoff 受控重绑定 Host origin、原生资源与 CPU 读者。source 与 target 不能同时是业务 Ready 端点；原 Source Hold 只在 whole Pod/native 真实退出后退回。WAL Completed 和只读 SDK 的 ReadyForSQLAcceptance 仅进入验收阶段，最终必须在同一公开 SQL 入口验证数据、WAL 与连接恢复。
+
+当前验证包含相关 API/严格 codec/原 CAS、Node 三轴和 Scheduler、原持有来源、hugetlb FD/VMA 组件、CPU 原 cgroup 组件、原迁移 WAL/NoResume 消费者、只读 nonce 与 Owner 接线。无 huge 供给时实际分配得到 ENOSPC，这证明拒绝路径，不证明正向 physical backing。全部业务构建与测试在 Linux 构建环境完成；没有用隔离组件或 Windows 产物冒充真实 Kubernetes 端到端资格。最终固定候选、最新 Helm/CI/镜像与现场公开 SQL/生命周期/一键部署由顶层集成验收记录关联。

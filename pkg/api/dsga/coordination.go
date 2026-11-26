@@ -116,6 +116,7 @@ const (
 // 只有ResourceOnly允许PG boot为0；该端点仍固定原VM/Compute、当前owner和
 // 原Root摘要，不允许Begin/取消/PG重放，正式PG端点不能接受0代替其实际boot。
 type CoordinationCommand struct {
+	Migration          *MigrationSelector     `json:"migration,omitempty"`
 	Allocation         *CacheAllocationChoice `json:"allocation,omitempty"`
 	ProtocolVersion    uint32                 `json:"protocol_version"`
 	Instance           CoordinationBinding    `json:"instance"`
@@ -130,10 +131,17 @@ func (c CoordinationCommand) Validate() error {
 	if c.ProtocolVersion != 1 || c.ExpectedOwnerEpoch == 0 || c.Instance.Validate() != nil || c.Instance.PGBootID == 0 && !c.Action.ResourceOnly() {
 		return fmt.Errorf("invalid coordination binding")
 	}
+	if c.Migration != nil && c.Action != CoordinationBeginMigration && c.Action != CoordinationObserveMigrationSource {
+		return fmt.Errorf("migration selector on another action")
+	}
 	if c.Allocation != nil && c.Action != CoordinationBeginCacheAllocation {
 		return fmt.Errorf("allocation choice on another action")
 	}
 	switch c.Action {
+	case CoordinationBeginMigration, CoordinationObserveMigrationSource:
+		if c.Migration == nil || c.Migration.Validate() != nil || c.Request != nil || c.Key != nil || c.Selector != "" || c.Allocation != nil {
+			return fmt.Errorf("migration action requires only the actual original CRD name and UID")
+		}
 	case CoordinationSuspendCompute, CoordinationObserveSuspendedDrain:
 		if c.Request != nil || c.Key != nil || ValidateID(c.Selector, "suspension operation") != nil {
 			return fmt.Errorf("suspension requires the original operation identifier")
@@ -186,6 +194,10 @@ func (c *CoordinationCommand) UnmarshalJSON(data []byte) error {
 // Clone避免同进程调用者在提交后修改指针内容，与HTTP解码出的私有副本同样
 // 固定完整决定；不从共享指针读取下一轮的新目标。
 func (c CoordinationCommand) Clone() CoordinationCommand {
+	if c.Migration != nil {
+		copy := *c.Migration
+		c.Migration = &copy
+	}
 	if c.Allocation != nil {
 		copy := *c.Allocation
 		c.Allocation = &copy
