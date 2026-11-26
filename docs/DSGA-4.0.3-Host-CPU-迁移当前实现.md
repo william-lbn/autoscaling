@@ -40,3 +40,10 @@ Host backing现有新命令绑定接口为 `Geometry.ReplaceNormalArguments`、`
 原唯一Wait完成后先发布既有ProcessExit，再发布绑定同launch/原内存WAL/完整QMP完成材料的不可变MigrationSourceSeal；`ReadMigrationSourceSeal`复核原Exit真实UID，`JournalEvidence(originalOperation)`严格匹配原已接受WAL后才给原Owner输入。SourceSeal不退wholePod/native或Node预算、不证明正常PG停机，也不启动目标。普通无迁移退出保持原语义。缺原锁不创建，回复丢失只恢复同原文；非法/缺失保unknown。
 
 实际验证：118相关生产包编译及受影响34 PASS事件、无skip；包含真实文件锁/写一次WAL/不可变来源传输与UID替换拒绝，QMP和Wait内容在此组件测试中明确为模型。尚未执行真实双Host QEMU迁移，原Owner消费/目标创建/传输/重绑定/单Ready/public SQL/WAL仍继续；新begin仍关闭。迁移failed/cancelled时QEMU内部可能恢复source，强NoResume失败状态的原生暂停/隔离与受控恢复还须接入，不能以当前完成分支宣称覆盖失败矩阵。此阶段未授新迁移资格。
+
+
+原Owner消费source seal已接生产Agent：`Session.AdvanceMigrationSourceClosure`与`RunMigrationSourceClosure`仅依据原Session的Lease/完整VM WAL/Lease与固定Kube客户端，在原初启/CPU/凭据/PG/Root在线检查之前恢复已NoResume的同原源。先核原Birth UID、原immutable seal与原Exit UID/完整内容，再以同Owner Store CAS `SealMigrationSourceExit`；CAS丢回复保持UnconfirmedWrite，后继只读原结果，不发第二次写。失源/失租/同名换UID都保留原NoResume、原迁移和双端持有；没有新Begin/目标启动/回源或额度释放。SourceExit已写后等待目标专属handoff，当前恢复loop尚不实现双端目标动作，不能当迁移完成。
+
+只关闭原已NoResume源的Runner分支允许同原Lease UID且更高真实Owner消费原关闭选择，保留原memory/CPU floor，不让自报代次提高floor；旧Owner或同代异Owner仍拒绝，原pending必须结清。普通资源/CPU动作并未获得新权限。
+
+118相关生产编译PASS；r28a原source/Agent20通过事件，r28b其余Owner6通过事件，r28c仅重跑实际原Store CAS正向与丢回复未知/原读回两项通过。首轮夹具裸Model缺原zlib-v1 envelope，以及错误期待丢回复直接成功均保留原日志；修夹具/断言，没有放宽原业务门。真实Runner+Agent Linux ELF构建随后完成。没有真实迁移/Target执行/228验收，NoResume failed/cancelled原生停止围栏、目标预算/初启/重绑定/单Ready/SQL仍未完成。

@@ -45,7 +45,7 @@ func (r *Runner) migrationSourceAuthority(ctx context.Context, rec *record) (jou
 	if encodeErr != nil || vm.Generation != op.Source.VMGeneration || SourceDigest(frozen) != op.Source.FrozenVMSpecSHA256 || vm.Spec.DSGABootstrap == nil || vm.Spec.DSGABootstrap.RuntimeContractVersion != op.Source.RuntimeContractVersion {
 		return none, true, ErrUnknown
 	}
-	if rec != nil && (rec.Identity != r.birth.Identity || rec.BindingClaim != r.engine.binding || rec.Pending != nil || rec.Floor != m.Owner || rec.LeaseUID != string(first.UID)) {
+	if rec != nil && (rec.Identity != r.birth.Identity || rec.BindingClaim != r.engine.binding || rec.Pending != nil || (rec.Floor.Epoch > m.Owner.Epoch || rec.Floor.Epoch == m.Owner.Epoch && rec.Floor != m.Owner) || rec.LeaseUID != string(first.UID)) {
 		return none, true, ErrUnknown
 	}
 	if *first.Spec.HolderIdentity != m.Owner.HolderID {

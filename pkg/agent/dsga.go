@@ -136,6 +136,21 @@ func (r *Runner) runDSGA(ctx context.Context, logger *zap.Logger, updated util.C
 				logDSGAOwnerCallbackFailure(logger, stage, callbackErr)
 			}
 		}()
+		stage = "migration_source_recovery"
+		handled, recoveryErr := session.RunMigrationSourceClosure(ownerCtx, r.global.kubeClient.CoreV1(), originalPodUID, time.Duration(config.PollIntervalSeconds)*time.Second, func(state owner.MigrationSourceClosureState, stepErr error) {
+			phase := "migration_source_wait"
+			if state.SourceSealed {
+				phase = "migration_source_sealed"
+			}
+			if stepErr != nil {
+				phase = "migration_source_unconfirmed"
+			}
+			r.dsgaState(ownerCtx, DSGARunnerState{Phase: phase, IssuerEpoch: state.OwnerEpoch, Instance: state.Instance})
+		})
+		if handled || recoveryErr != nil {
+			return recoveryErr
+		}
+		stage = "initial_binding"
 		if err := r.awaitInitialDSGABinding(ownerCtx, session, originalPodUID, dsgaInitialStartupTimeout, time.Duration(config.PollIntervalSeconds)*time.Second); err != nil {
 			return err
 		}
@@ -287,7 +302,7 @@ func (r *Runner) awaitDSGAResources(ctx context.Context, config *DSGAConfig, res
 // logDSGAOwnerCallbackFailure不改变错误/重试/选主语义；仅本地诊断允许固定码。
 func logDSGAOwnerCallbackFailure(logger *zap.Logger, stage string, err error) {
 	switch stage {
-	case "initial_binding", "credentials_new", "credentials_identity", "resource_recovery_new", "resource_recovery_wait", "pg_worker_new", "automatic_policy", "control_register", "pg_run":
+	case "migration_source_recovery", "initial_binding", "credentials_new", "credentials_identity", "resource_recovery_new", "resource_recovery_wait", "pg_worker_new", "automatic_policy", "control_register", "pg_run":
 	default:
 		stage = "unclassified"
 	}
