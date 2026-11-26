@@ -21,3 +21,5 @@ P0 来自可信 policy5，包含固定 main、PG 私有基线与已付静态 PG 
 118 Linux 已通过新 Plan/Model/codec 的未知屏障、严格来源、接管与永久生命周期；五个受影响完整包 1590 PASS、5 个既有现场 artifact 条件 SKIP，0 FAIL；原 PG 在途预算正反回归及恢复单元通过。另有生产 Go→HTTPS→Rust→SQL→C 的 LFC/Provider 双 PG17/18 组件往返证据。
 
 以上不等于 Root 物理或 228 集群资格。当前仍需：可信协调器把发现前显式恢复入口接到管理生产调用；部分效果取消时对实际 LFC0/高 P/A/N 责任进行同原生命周期结算；SB 不变的缓存单域交易；二维自动策略；实际 Root 全 Source 工厂与资格发布/预算读回；新 Huge 物理闭合；最新 Helm 的 228 全链验收。未完成项保留 unknown/完整峰值，不将本代码里程碑记为 NOT_GRANTED 已解除。
+
+旧保留父预算 Plan1 的部分效果取消已由原 ReconciledAbortCommand2 保留 Plan、同 VM 与完整 Root 父责任；CapacityHeld/codec/历史退休沿原 Plan 正确验证 ordinal。原生产取消器已接，未确认 LFC 仍阻断。新精确 Plan2 的部分取消须另按实际向量结算，不能借此旧 family 清峰值。

@@ -1066,6 +1066,9 @@ func (model Model) StartCleanup(actor Owner, key control.Key, targetID string, c
 // 原始字节不可改，来源实例和派发owner也绑定摘要。这里不认证业务DTO的领域语义。
 func commandDigest(requestHash string, step Step) (string, error) {
 	limit := MaxCommandBytes
+	if completeCacheAbortCommand(requestHash, step) {
+		limit = MaxCacheAbortCommandBytes
+	}
 	if completeCacheNormalCommand(requestHash, step) {
 		limit = MaxCacheNormalCommandBytes
 	}

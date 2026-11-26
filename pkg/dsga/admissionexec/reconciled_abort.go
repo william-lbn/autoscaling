@@ -253,7 +253,7 @@ func (e *Executor) advanceReconciledAbort(ctx context.Context, s *journal.Snapsh
 		response = &fact
 	}
 	pending, closing := e.client.PendingAdmission()
-	if e.client.Pending() != nil || closing != nil || pending != nil && (command.Admission == nil || *pending != *command.Admission) {
+	if e.client.Pending() != nil || e.client.PendingLFCAllocation() != nil || closing != nil || pending != nil && (command.Admission == nil || *pending != *command.Admission) {
 		return true, pgexec.AwaitingFact, resourceguard.ErrUnknown
 	}
 	if step == nil {
@@ -266,6 +266,12 @@ func (e *Executor) advanceReconciledAbort(ctx context.Context, s *journal.Snapsh
 			return true, pgexec.AwaitingFact, err
 		}
 		command = budget.ReconciledAbortCommand{ProtocolVersion: 1, Capacity: capacity, PreparedSHA256: preparedSHA, Admission: opening}
+		if op.AllocationPlan != nil {
+			command, err = command.WithAllocationPlan(*op.AllocationPlan)
+			if err != nil {
+				return true, pgexec.AwaitingFact, err
+			}
+		}
 		if command.ValidateFor(e.actor.Epoch) != nil || m.CheckReconciledPlan(command) != nil {
 			return true, pgexec.AwaitingFact, fmt.Errorf("actual recovery budget contradicts original WAL")
 		}

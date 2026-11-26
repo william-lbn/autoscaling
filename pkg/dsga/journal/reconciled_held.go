@@ -58,6 +58,9 @@ func (model Model) reconciledPattern(op Operation, command budget.ReconciledAbor
 // 资源前驱结构可在永久恢复证明中独立核验。当前保存/执行入口仍须先经过
 // reconciledPattern核原Initial持有来源；历史校验不重新收养当前外部来源。
 func (model Model) reconciledResourcePattern(op Operation, command budget.ReconciledAbortCommand) error {
+	if !reflect.DeepEqual(op.AllocationPlan, command.AllocationPlan) {
+		return fmt.Errorf("reconciled cancellation lost original cache plan")
+	}
 	c := command.Capacity
 	if !op.AbortRequested || c.Request != op.Request || model.ResourceIdentity == nil || model.PGInstance == nil || *model.PGInstance != op.Request.Key.Instance || c.Validate() != nil {
 		return fmt.Errorf("reconciled capacity changed original aborted operation")
@@ -164,13 +167,13 @@ func (model Model) validateHeldCapacity() error {
 	if err != nil {
 		return err
 	}
-	op := Operation{Request: r, RequestSHA256: hash, Origin: h.Origin, AbortRequested: true, Steps: nil, Cleanup: &h.Cleanup, PriorBudgetBoundary: nil}
-	if model.validateOwners(op) != nil || h.Cleanup.Phase != Settled || h.Cleanup.Observation.Result != Completed || h.Cleanup.TargetID != r.Key.Instance.ComputeInstanceID || h.Cleanup.validate(op, len(plan(r.Kind))+1, AbortReconcile) != nil {
+	op := Operation{Request: r, RequestSHA256: hash, Origin: h.Origin, AllocationPlan: c.AllocationPlan, AbortRequested: true, Steps: nil, Cleanup: &h.Cleanup, PriorBudgetBoundary: nil}
+	if model.validateOwners(op) != nil || h.Cleanup.Phase != Settled || h.Cleanup.Observation.Result != Completed || h.Cleanup.TargetID != r.Key.Instance.ComputeInstanceID || h.Cleanup.validate(op, len(op.actions())+1, AbortReconcile) != nil {
 		return fmt.Errorf("permanent reconciled capacity changed original Cleanup WAL")
 	}
 	check := func(candidate Operation, closed control.Uint64) error {
 		order := compareKeys(candidate.Request.Key, r.Key)
-		if order == 0 && (candidate.Request != r || candidate.Origin != h.Origin || candidate.Cleanup == nil || !reflect.DeepEqual(*candidate.Cleanup, h.Cleanup) || model.reconciledPattern(candidate, c) != nil || (closed != 0 && closed <= h.RecordedSequence)) {
+		if order == 0 && (candidate.Request != r || candidate.Origin != h.Origin || !reflect.DeepEqual(candidate.AllocationPlan, c.AllocationPlan) || candidate.Cleanup == nil || !reflect.DeepEqual(*candidate.Cleanup, h.Cleanup) || model.reconciledPattern(candidate, c) != nil || (closed != 0 && closed <= h.RecordedSequence)) {
 			return fmt.Errorf("permanent reconciled budget differs from original operation")
 		}
 		if closed != 0 && ((order < 0 && closed >= h.RecordedSequence) || (order > 0 && closed <= h.RecordedSequence)) {
