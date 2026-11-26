@@ -40,7 +40,7 @@ func readArrayBirthConsumerForLaunch(source SourceConfig) (arrayBirthConsumerMet
 		return zero, fmt.Errorf("fixed original consumer metadata unreadable")
 	}
 	var m arrayBirthConsumerMetadata
-	if control.UnmarshalObject(raw, &m) != nil || m.validate() != nil || m.Source.Policy.ArrayHelperProtocolVersion != 1 {
+	if control.UnmarshalObject(raw, &m) != nil || m.validate() != nil || validateNativeArrayHelperPolicy(m.Source.Policy, true) != nil {
 		return zero, fmt.Errorf("original consumer metadata invalid")
 	}
 	current, document, e := runtimeSource()
@@ -325,6 +325,19 @@ func (s *arrayNativeServices) handlePreexecBegin(ctx context.Context, conn *net.
 		startup := uint64(0)
 		for _, element := range source.binding.Policy.ElementBytes {
 			startup += (uint64(source.binding.Policy.StartupBuffers)*element + 4095) &^ uint64(4095)
+		}
+		if !source.binding.Policy.ArrayProvider.empty() {
+			startup = 0
+			limits := r.Bootstrap.Original.Limits
+			if r.Held != nil {
+				limits = r.Held.limits()
+			}
+			if e := source.binding.Policy.ArrayProvider.validateBudget(source.binding.Policy.StartupBuffers, source.binding.Policy.ElementBytes, limits); e != nil {
+				return e
+			}
+			if uint32(gid) != source.binding.Policy.ArrayProvider.HugetlbShmGroupGID {
+				return fmt.Errorf("original PG group differs from HugeTLB policy")
+			}
 		}
 		reserve := uint64(source.binding.Policy.ArrayHelperReserveBytes)
 		cap := uint64(topology.Current.Arrays.MemoryMaxBytes)

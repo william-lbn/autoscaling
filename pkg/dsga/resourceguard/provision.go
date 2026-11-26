@@ -116,7 +116,7 @@ func (s SourceConfig) Validate() error {
 
 func (d RuntimeDocument) Source() (SourceConfig, error) {
 	var s SourceConfig
-	if (d.ProtocolVersion != 1 && d.ProtocolVersion != 2 && d.ProtocolVersion != 3) || control.ValidateIncarnation(d.Incarnation) != nil || control.ValidateID(d.ConfigSecretUID, "config Secret UID") != nil || len(d.SourceJSON) == 0 || len(d.SourceJSON) > 16*1024 {
+	if (d.ProtocolVersion != 1 && d.ProtocolVersion != 2 && d.ProtocolVersion != 3 && d.ProtocolVersion != 4) || control.ValidateIncarnation(d.Incarnation) != nil || control.ValidateID(d.ConfigSecretUID, "config Secret UID") != nil || len(d.SourceJSON) == 0 || len(d.SourceJSON) > 16*1024 {
 		return s, fmt.Errorf("invalid resource runtime source binding")
 	}
 	if err := validateRuntimeTemplateDocument(d); err != nil {
@@ -160,7 +160,7 @@ func (v *RuntimeDocument) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	// 旧版本按字段出现拒绝，null/空值也不能偷偷扩展原协议。
-	if next.ProtocolVersion != 3 {
+	if next.ProtocolVersion != 3 && next.ProtocolVersion != 4 {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(data, &fields); err != nil {
 			return err

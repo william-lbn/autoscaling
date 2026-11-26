@@ -30,16 +30,21 @@ const (
 // artifact/config 是独立构建收据的准确引用，不是 Guest 自行测得整个镜像的证明；
 // notes 必须实际读回相符。此组件没有 private/FS/恢复全包络或降限消费者。
 type PhysicalKernelOriginPolicy struct {
-	ProtocolVersion       uint32 `json:"protocol_version"`
-	ProfileID             string `json:"profile_id"`
-	KernelRelease         string `json:"kernel_release"`
-	KernelNotesSHA256     string `json:"kernel_notes_sha256"`
-	KernelArtifactSHA256  string `json:"kernel_artifact_sha256"`
-	KernelConfigSHA256    string `json:"kernel_config_sha256"`
-	RuntimeDocumentSHA256 string `json:"runtime_document_sha256"`
+	GuestPagePoolProtocolVersion uint32 `json:"guest_page_pool_protocol_version,omitempty"`
+	GuestPagePoolPolicySHA256    string `json:"guest_page_pool_policy_sha256,omitempty"`
+	ProtocolVersion              uint32 `json:"protocol_version"`
+	ProfileID                    string `json:"profile_id"`
+	KernelRelease                string `json:"kernel_release"`
+	KernelNotesSHA256            string `json:"kernel_notes_sha256"`
+	KernelArtifactSHA256         string `json:"kernel_artifact_sha256"`
+	KernelConfigSHA256           string `json:"kernel_config_sha256"`
+	RuntimeDocumentSHA256        string `json:"runtime_document_sha256"`
 }
 
 func (p PhysicalKernelOriginPolicy) Validate() error {
+	if e := guestPagePoolReferenceValid(p.GuestPagePoolProtocolVersion, p.GuestPagePoolPolicySHA256); e != nil {
+		return e
+	}
 	if p.ProtocolVersion != 1 || !physicalDigestValid(p.KernelNotesSHA256) || !physicalDigestValid(p.RuntimeDocumentSHA256) {
 		return fmt.Errorf("invalid exact physical component policy")
 	}
@@ -63,6 +68,9 @@ func (p *PhysicalKernelOriginPolicy) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	n := PhysicalKernelOriginPolicy(v)
+	if e := validateGuestPagePoolReferenceJSON(b, n.GuestPagePoolProtocolVersion, n.GuestPagePoolPolicySHA256); e != nil {
+		return e
+	}
 	if err := n.Validate(); err != nil {
 		return err
 	}
@@ -190,6 +198,9 @@ func (g *Guard) physicalOrigin(ctx context.Context, in physicalOriginInputs, op 
 			return zero, fmt.Errorf("historical resource journal cannot acquire new physical origin")
 		}
 		if err := k.physicalOriginPGEmpty(); err != nil {
+			return zero, err
+		}
+		if err := g.captureGuestPagePoolEarlyLocked(ctx, s, in); err != nil {
 			return zero, err
 		}
 		first, err := k.physicalOriginRead()

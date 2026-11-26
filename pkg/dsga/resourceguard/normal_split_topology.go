@@ -23,7 +23,9 @@ const (
 // NormalSplitTopologyPolicy只来自原只读ISO。P是出生就存在的新profile硬配额，
 // 不是从RSS推算的兼容预算；A只指定首次数组额度，不给后继收费/降限授权。
 type NormalSplitTopologyPolicy struct {
-	ProtocolVersion uint32 `json:"protocol_version"`
+	GuestPagePoolProtocolVersion uint32 `json:"guest_page_pool_protocol_version,omitempty"`
+	GuestPagePoolPolicySHA256    string `json:"guest_page_pool_policy_sha256,omitempty"`
+	ProtocolVersion              uint32 `json:"protocol_version"`
 	// 原ISO显式policy2→握手1、policy3→握手2；旧policy1/selector0不隐式升级。
 	MemoryOriginProtocolVersion uint32         `json:"memory_origin_protocol_version,omitempty"`
 	Scope                       string         `json:"scope"`
@@ -36,6 +38,9 @@ type NormalSplitTopologyPolicy struct {
 }
 
 func (p NormalSplitTopologyPolicy) validate() error {
+	if e := guestPagePoolReferenceValid(p.GuestPagePoolProtocolVersion, p.GuestPagePoolPolicySHA256); e != nil {
+		return e
+	}
 	legacy := (p.ProtocolVersion == 1 && p.MemoryOriginProtocolVersion == 0 || p.ProtocolVersion == 2 && p.MemoryOriginProtocolVersion == 1 || p.ProtocolVersion == 3 && p.MemoryOriginProtocolVersion == 2) && p.PhysicalProfileID == NormalSplitV1PhysicalKernelProfileID
 	metaRef, metaErr := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
 	metadata := p.ProtocolVersion == 4 && p.MemoryOriginProtocolVersion == 2 && p.PhysicalProfileID == NormalSplitMetadataV1PhysicalKernelProfileID && metaErr == nil && metaRef.StrictPageCounterIRQBoundary() && metaRef.ControlMetadataGuard()
@@ -54,6 +59,9 @@ func (p *NormalSplitTopologyPolicy) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	n := NormalSplitTopologyPolicy(v)
+	if e := validateGuestPagePoolReferenceJSON(b, n.GuestPagePoolProtocolVersion, n.GuestPagePoolPolicySHA256); e != nil {
+		return e
+	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(b, &fields); err != nil {
 		return err

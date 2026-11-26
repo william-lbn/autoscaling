@@ -1,0 +1,44 @@
+# 动态四数组 Provider 与 Guest 页池合同
+
+默认普通页保持既有路径。PG 的主共享段页型与动态四数组页型分开，Host QEMU
+backing 又是独立资源域。Provider API1保留原Snapshot/SharedCost含义，分别报告
+normal与hugetlb上界、四数组原对象、粒度和实际allocated/reserved已知性。
+文件reservation读回未知时必须保留unknown；NORESERVE与st_blocks都不能单独证明0预约。
+
+HugeTLB模式使用原固定VA、sealed memfd、fallocate之后才触页，以及原排水后完整
+大页打洞；部分失败保留原inode/实际块数和未知责任。容量minimum=NBuffers，不能
+通过缩到出生下限以下规避旧引用。孔洞/关闭对象返还Guest池不授予VM或Host退账。
+
+受管Huge出生必须由可信只读RuntimeDocument4、PolicyTemplates envelope2及
+GuestPagePoolStage1派生。仍为原五资产；有效资产仅注入guest_page_pool_protocol_version
+与guest_page_pool_policy_sha256，原RuntimeRaw与完整最终Source预算不回填、不投影为零。
+早期Physical捕获与PreSystem独立读取实际零池；固定kernel与真实cgroup2挂载模式还须
+证明normal memory没有重叠Huge计费。未知/歧义模式拒绝新profile。
+
+原Root的同一个bootstrapRecord先fsync完整最终意图，再落实normal中间事实并fsync，
+之后同Root设置Guest整池与hugetlb.max/rsvd.max，完整实际读回后才Applied。中间事实
+不是第二预算或完成。未知后的ReplayBootstrap只读核同原阶段和实际全部约束，
+不能重发池setter、补造normal阶段或清其他域unknown。全hstate current/rsvd.current
+分别限界，整池used+reserved下限另核，不能相加重复计账。
+
+NativeBirthPolicy2的页型、缓存和预热各自正交。普通页Birth实际wire仍v1，Huge才v2。
+cache_allocation_protocol_version=3由可信launcher导出固定控制环境，要求C侧真实
+出生LFC为controlled0；首次Owner全预算交易完成后才能设置目标，0不作释放信用。
+PrewarmEnvelope1显式disabled全0，缺字段仅保持legacy。PG private和Compute outside
+两域reserve已包含于原固定预算，operational参数仅为硬边界，不重复叠加进总预算。
+实际C/Rust必须分别核原格式与同时存活缓冲开销，ticket或metadata格式state_max不授额。
+
+PrewarmEnvelope.Wire、ParsePrewarmEnvelopeWire与PrewarmSourceReference的严格ASCII
+编码供C/Rust读取；SourceRef包括原Runtime/Source/准确effective NativePolicy SHA与
+原envelope wire SHA。NativePolicyLaunchSettingsFromPolicyJSON从准确有效策略字节
+生成launcher环境；真实launcher在清理租户环境之后注入，参数恢复不能覆盖页型。
+PG ELF必须按原SHA与实际只读section/PT_LOAD核Provider ABI1，strip后同样核验；
+旧normal ELF不添加未知GUC，新normal ELF末尾强制normal。
+
+GuestPagePoolStageEvidence及同锁guestPagePoolStageFreshLocked只读核原阶段、floor、
+完整来源和当前真实约束，供新P/A/N来源消费。旧no-huge来源不能cast升级。A还须保留
+原ArrayHelperReserveBytes及已证helper正常页成本，四数组normal数据为0不等于A为0。
+
+开发验收分开记录：原Linux CI普通页/空池/只读ABI，隔离Guest真实供给/部分失败，
+以及从控制面生成实例的实际Kubernetes出生、业务、扩缩容、生命周期和Helm一键部署。
+SDK和组件单元通过不代表最终Root/VM或整套集群验收已完成。

@@ -25,7 +25,7 @@ type arrayGuardBinding struct {
 var arrayGuardBindings sync.Map
 
 func bindArrayRegistryGuardLocked(g *Guard, s *lockedState, r *record, o *arrayRegistryOriginal) error {
-	if g == nil || o == nil || r == nil || r.Birth == nil || *r.Birth != o.pending.Original || r.Identity != o.pending.Original.Identity || r.validate(r.Identity) != nil || o.pending.Source.Policy.ArrayHelperProtocolVersion != 1 {
+	if g == nil || o == nil || r == nil || r.Birth == nil || *r.Birth != o.pending.Original || r.Identity != o.pending.Original.Identity || r.validate(r.Identity) != nil || validateNativeArrayHelperPolicy(o.pending.Source.Policy, true) != nil {
 		return errors.Join(ErrUnknown, fmt.Errorf("array registry original Guard/Birth binding differs"))
 	}
 	var st unix.Stat_t

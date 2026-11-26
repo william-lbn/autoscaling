@@ -215,7 +215,7 @@ func (r *Runner) freezeInitialBootstrap(ctx context.Context, runtimeRaw []byte, 
 		if e != nil {
 			return e
 		}
-		if (doc.ProtocolVersion != 2 && doc.ProtocolVersion != 3) || doc.Incarnation != r.store.Binding().Incarnation || !bytes.Equal(runtimeRaw, originalRuntime) {
+		if (doc.ProtocolVersion != 2 && doc.ProtocolVersion != 3 && doc.ProtocolVersion != 4) || doc.Incarnation != r.store.Binding().Incarnation || !bytes.Equal(runtimeRaw, originalRuntime) {
 			return fmt.Errorf("runtime no longer matches original immutable Secret")
 		}
 		logical, e := resourceguard.RenderRuntimePolicyAssets(runtimeRaw)

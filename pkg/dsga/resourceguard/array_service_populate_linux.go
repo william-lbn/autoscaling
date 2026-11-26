@@ -278,6 +278,22 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 		return errors.Join(ErrUnknown, fmt.Errorf("original System cap drifted"))
 	}
 	base := arrayPopulateContext{Original: o.pending.Original, PGBootID: control.Uint64(q.PGBoot), ResourceFloor: r.Floor, OriginalContextSHA256: contextSHA, HelperSHA256: p.ArrayHelperELFSHA256, MemlockUpperBytes: p.ArrayHelperMemlockUpperBytes, AddressSpaceMaxBytes: p.ArrayHelperAddressSpaceMaxBytes, ArraysDevice: a.Device, ArraysInode: a.Inode, ArraysMaxBytes: a.MemoryMaxBytes, HelperReserveBytes: p.ArrayHelperReserveBytes, SystemDevice: system.Device, SystemInode: system.Inode, SystemMaxBytes: system.MemoryMaxBytes, Files: ids}
+	if !p.ArrayProvider.empty() {
+		target := q.TargetBuffers
+		if q.keyZero() {
+			target = q.StartupBuffers
+		}
+		if e = p.ArrayProvider.validateBudget(uint32(target), p.ElementBytes, limits); e != nil {
+			return e
+		}
+		base.ArrayProvider = "hugetlb"
+		base.ArrayPageBytes = p.ArrayProvider.PageBytes[0]
+		for _, pool := range limits.HugePools {
+			if uint64(pool.PageSizeKB)*1024 == uint64(base.ArrayPageBytes) {
+				base.HugePoolUpperBytes = control.Uint64(uint64(pool.Pages) * uint64(base.ArrayPageBytes))
+			}
+		}
+	}
 	key := physicalDigest(raw)
 	expected := arrayRPCIntent{ProtocolVersion: 1, Scope: "original-four-array-rpc-v1", Birth: o.birthRef, RegistrationNonce: hex.EncodeToString(o.current.nonce[:]), RequestHex: hex.EncodeToString(raw), RequestSHA256: key, ResourceFloor: r.Floor}
 	if _, yes, e := state.readPhysicalFile(arrayRPCName(key, "pending")); e != nil {
@@ -319,13 +335,20 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 	}
 	// 每个chunk由同一原helper AS硬限覆盖，有限cap不从RSS调大。若实际静态
 	// 私有映射无法容纳，本次helper失败且RPC保Unknown；绝不改AS或退回PG自触。
-	chunk := uint64(base.AddressSpaceMaxBytes-base.MemlockUpperBytes) &^ uint64(4095)
-	if base.HelperReserveBytes >= base.ArraysMaxBytes {
-		return errors.Join(ErrUnknown, fmt.Errorf("original A has no helper payload allowance"))
-	}
-	available := uint64(base.ArraysMaxBytes-base.HelperReserveBytes) &^ uint64(4095)
-	if chunk > available {
-		chunk = available
+	page := base.pageBytes()
+	chunk := uint64(base.AddressSpaceMaxBytes-base.MemlockUpperBytes) &^ (page - 1)
+	if base.huge() {
+		if base.HelperReserveBytes > base.ArraysMaxBytes {
+			return errors.Join(ErrUnknown, fmt.Errorf("original A lacks helper normal reserve"))
+		}
+	} else {
+		if base.HelperReserveBytes >= base.ArraysMaxBytes {
+			return errors.Join(ErrUnknown, fmt.Errorf("original A has no helper payload allowance"))
+		}
+		available := uint64(base.ArraysMaxBytes-base.HelperReserveBytes) &^ (page - 1)
+		if chunk > available {
+			chunk = available
+		}
 	}
 	if chunk == 0 {
 		return errors.Join(ErrUnknown, fmt.Errorf("original helper AS has no array span"))

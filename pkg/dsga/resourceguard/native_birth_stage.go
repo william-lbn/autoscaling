@@ -3,7 +3,6 @@
 package resourceguard
 
 import (
-	"encoding/binary"
 	"fmt"
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 )
@@ -38,6 +37,9 @@ func (p nativeBirthPending) validate() error {
 		p.PrivateDevice != p.Original.Identity.CgroupDevice || p.PrivateInode == 0 ||
 		p.PrivateInode == p.Original.Identity.CgroupInode || p.StateDevice == 0 || p.StateInode == 0 || p.ResourceFloor == 0 {
 		return fmt.Errorf("incomplete original native birth pending")
+	}
+	if !p.Source.Policy.ArrayProvider.empty() && p.PeerGID != p.Source.Policy.ArrayProvider.HugetlbShmGroupGID {
+		return fmt.Errorf("original PG group differs from HugeTLB policy")
 	}
 	_, err := p.Source.expected(p.Nonce, p.Original.AddressSpaceMaxBytes)
 	return err
@@ -80,24 +82,11 @@ func nativeBirthStageRequest(p nativeBirthPending, tr nativeBirthTraceTranscript
 		return fmt.Errorf("native stage original binary differs")
 	}
 	// 复用原wire严格geometry decoder，不能只相信已经反序列化的struct/range。
-	var raw [nativeBirthRequestBytes]byte
-	copy(raw[:8], nativeBirthWireMagic)
-	binary.BigEndian.PutUint32(raw[8:12], 1)
-	binary.BigEndian.PutUint32(raw[12:16], 1)
-	copy(raw[16:48], expected.Nonce[:])
-	copy(raw[48:80], expected.SourceSHA[:])
-	copy(raw[80:112], expected.ProfileSHA[:])
-	binary.BigEndian.PutUint64(raw[112:120], expected.AddressSpaceBytes)
-	binary.BigEndian.PutUint32(raw[120:124], expected.MaxBuffers)
-	binary.BigEndian.PutUint32(raw[124:128], expected.PageBytes)
-	binary.BigEndian.PutUint64(raw[128:136], tr.Request.TotalReservedBytes)
-	for i, r := range tr.Request.Ranges {
-		off := 136 + i*24
-		binary.BigEndian.PutUint64(raw[off:off+8], r.Base)
-		binary.BigEndian.PutUint64(raw[off+8:off+16], r.ReservedBytes)
-		binary.BigEndian.PutUint64(raw[off+16:off+24], r.ElementBytes)
+	raw, err := encodeNativeBirthRequestValue(tr.Request)
+	if err != nil {
+		return err
 	}
-	decoded, err := decodeNativeBirthRequest(raw[:], expected)
+	decoded, err := decodeNativeBirthRequest(raw, expected)
 	if err != nil || decoded != tr.Request {
 		return fmt.Errorf("native stage request geometry invalid")
 	}

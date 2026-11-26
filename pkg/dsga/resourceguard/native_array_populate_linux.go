@@ -429,7 +429,7 @@ func arrayPopulateVerifyFDs(c arrayPopulateContext, files [4]*os.File) error {
 		}
 		var st unix.Stat_t
 		var fs unix.Statfs_t
-		if unix.Fstat(int(f.Fd()), &st) != nil || unix.Fstatfs(int(f.Fd()), &fs) != nil || fs.Type != unix.TMPFS_MAGIC || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Dev != uint64(c.Files[i].Device) || st.Ino != uint64(c.Files[i].Inode) || st.Size != int64(c.Files[i].FileBytes) {
+		if unix.Fstat(int(f.Fd()), &st) != nil || unix.Fstatfs(int(f.Fd()), &fs) != nil || (!c.huge() && fs.Type != unix.TMPFS_MAGIC || c.huge() && (fs.Type != unix.HUGETLBFS_MAGIC || uint64(fs.Bsize) != c.pageBytes())) || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Dev != uint64(c.Files[i].Device) || st.Ino != uint64(c.Files[i].Inode) || st.Size != int64(c.Files[i].FileBytes) {
 			return fmt.Errorf("original array shmem identity differs")
 		}
 		flags, e := unix.FcntlInt(f.Fd(), unix.F_GETFL, 0)
@@ -648,7 +648,7 @@ func arrayPopulateFilterBytes(program []unix.SockFilter) []byte {
 // 原typed目标已确认停止后只读完整链。expected由独立Go按固定C源生成，
 // 不借造PG request/bundle；只支持Root本身Seccomp0且helper唯一一个精确filter。
 func arrayPopulateAudit(pid, tracerTID int, expected []unix.SockFilter) error {
-	if pid <= 1 || tracerTID != unix.Gettid() || len(expected) == 0 || len(expected) > 128 {
+	if pid <= 1 || tracerTID != unix.Gettid() || len(expected) == 0 || len(expected) > 256 {
 		return fmt.Errorf("original stopped helper audit source invalid")
 	}
 	if e := nativeFilterAuditCaller(); e != nil {
@@ -664,7 +664,7 @@ func arrayPopulateAudit(pid, tracerTID int, expected []unix.SockFilter) error {
 		if eno != 0 {
 			return 0, eno
 		}
-		if n > 128 {
+		if n > 256 {
 			return 0, fmt.Errorf("helper kernel program exceeds bound")
 		}
 		return int(n), nil
@@ -674,7 +674,7 @@ func arrayPopulateAudit(pid, tracerTID int, expected []unix.SockFilter) error {
 
 // reader仅供明确模型U；生产固定调用上面的真实ptrace读取器。
 func arrayPopulateCompareInstalled(expected []unix.SockFilter, read func(uint32, []unix.SockFilter) (int, error)) error {
-	if read == nil || len(expected) == 0 || len(expected) > 128 {
+	if read == nil || len(expected) == 0 || len(expected) > 256 {
 		return fmt.Errorf("original helper filter source missing")
 	}
 	n, e := read(0, nil)
@@ -960,7 +960,7 @@ func runNativeArrayPopulateForSource(ctx context.Context, s *lockedState, c arra
 		return result, fmt.Errorf("helper failed original preparation")
 	}
 	result.LockedBytes = control.Uint64(ready.LockedBytes)
-	program := arrayPopulateFilter(ready.Ranges)
+	program := arrayPopulateFilterFor(pending.Context, ready.Ranges)
 	if len(program) != int(ready.FilterCount) {
 		return result, fmt.Errorf("helper deterministic filter source differs")
 	}

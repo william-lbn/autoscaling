@@ -14,6 +14,7 @@ const (
 	PolicyTemplatesSecretKey = "dsga-policy-templates.json"
 	RuntimeResourceAssetName = "dsga-resource.json"
 	runtimeTemplatesScope    = "neon-dsga-policy-templates-v1"
+	runtimeTemplatesScopeV2  = "neon-dsga-policy-templates-v2"
 	runtimeTemplatesMaxBytes = 16 << 10
 )
 
@@ -39,9 +40,10 @@ func (v *runtimePolicyTemplate) UnmarshalJSON(raw []byte) error {
 }
 
 type runtimePolicyTemplates struct {
-	ProtocolVersion uint32                  `json:"protocol_version"`
-	Scope           string                  `json:"scope"`
-	Templates       []runtimePolicyTemplate `json:"templates"`
+	GuestPagePool   *GuestPagePoolStagePolicy `json:"guest_page_pool,omitempty"`
+	ProtocolVersion uint32                    `json:"protocol_version"`
+	Scope           string                    `json:"scope"`
+	Templates       []runtimePolicyTemplate   `json:"templates"`
 }
 
 func runtimePolicyDigest(raw []byte) string {
@@ -56,7 +58,7 @@ func rejectRuntimeTemplateReferences(value any) error {
 	case map[string]any:
 		for key, child := range v {
 			switch key {
-			case "runtime_document_sha256", "resource_source_sha256", "physical_origin_policy_sha256",
+			case "runtime_document_sha256", "resource_source_sha256", "physical_origin_policy_sha256", "guest_page_pool_protocol_version", "guest_page_pool_policy_sha256",
 				"config_secret_uid", "nonce", "instance_nonce", "guest_boot_id",
 				"origin_sha256", "intent_sha256", "completion_sha256",
 				"policy_templates_json", "policy_templates_sha256":
@@ -86,7 +88,16 @@ func parseRuntimePolicyTemplates(raw []byte) (runtimePolicyTemplates, error) {
 	if err := control.UnmarshalObject(raw, &out); err != nil {
 		return out, err
 	}
-	if out.ProtocolVersion != 1 || out.Scope != runtimeTemplatesScope || len(out.Templates) == 0 || len(out.Templates) > len(runtimePolicyAssetOrder) {
+	legacy := out.ProtocolVersion == 1 && out.Scope == runtimeTemplatesScope && out.GuestPagePool == nil
+	staged := out.ProtocolVersion == 2 && out.Scope == runtimeTemplatesScopeV2 && out.GuestPagePool != nil && out.GuestPagePool.Validate() == nil && len(out.Templates) == len(runtimePolicyAssetOrder)
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return out, err
+	}
+	if _, has := fields["guest_page_pool"]; has && out.GuestPagePool == nil {
+		return out, fmt.Errorf("explicit Guest page-pool group cannot be null")
+	}
+	if !(legacy || staged) || len(out.Templates) == 0 || len(out.Templates) > len(runtimePolicyAssetOrder) {
 		return out, fmt.Errorf("invalid policy template envelope")
 	}
 	seen := map[string]bool{}
@@ -126,11 +137,21 @@ func validateRuntimeTemplateDocument(d RuntimeDocument) error {
 		}
 		return nil
 	}
-	if (d.ProtocolVersion != 2 && d.ProtocolVersion != 3) || d.PolicyTemplatesSHA256 != runtimePolicyDigest(d.PolicyTemplatesJSON) {
+	if (d.ProtocolVersion != 2 && d.ProtocolVersion != 3 && d.ProtocolVersion != 4) || d.PolicyTemplatesSHA256 != runtimePolicyDigest(d.PolicyTemplatesJSON) {
 		return fmt.Errorf("runtime v2 original template bytes differ")
 	}
-	_, err := parseRuntimePolicyTemplates(d.PolicyTemplatesJSON)
-	return err
+	t, err := parseRuntimePolicyTemplates(d.PolicyTemplatesJSON)
+	if err != nil {
+		return err
+	}
+	if d.ProtocolVersion == 4 {
+		if t.ProtocolVersion != 2 || t.GuestPagePool == nil || len(t.Templates) != len(runtimePolicyAssetOrder) {
+			return fmt.Errorf("runtime4 requires original complete envelope2")
+		}
+	} else if t.ProtocolVersion != 1 || t.GuestPagePool != nil {
+		return fmt.Errorf("Guest page-pool stage on historical runtime")
+	}
+	return nil
 }
 
 // RenderRuntimePolicyAssets只生成固定ISO文件的准确字节，不发Bootstrap/Birth/normal许可。
@@ -169,6 +190,17 @@ func RenderRuntimePolicyAssets(runtimeRaw []byte) (map[string][]byte, error) {
 	for _, entry := range templates.Templates {
 		byName[entry.Asset] = entry.Policy
 	}
+	guestPool, err := deriveGuestPagePoolEffective(runtimeRaw, d, source)
+	if err != nil {
+		return nil, err
+	}
+	guestSHA := ""
+	if guestPool.enabled() {
+		guestSHA, err = guestPool.sha()
+		if err != nil {
+			return nil, err
+		}
+	}
 	documentSHA := runtimePolicyDigest(runtimeRaw)
 	for _, name := range runtimePolicyAssetOrder {
 		raw, ok := byName[name]
@@ -181,6 +213,10 @@ func RenderRuntimePolicyAssets(runtimeRaw []byte) (map[string][]byte, error) {
 		}
 		inject := func(key, value string) { policy[key], _ = json.Marshal(value) }
 		inject("runtime_document_sha256", documentSHA)
+		if guestPool.enabled() {
+			policy["guest_page_pool_protocol_version"], _ = json.Marshal(uint32(1))
+			inject("guest_page_pool_policy_sha256", guestSHA)
+		}
 		if name == "dsga-normal-split.json" || name == "dsga-native-birth.json" {
 			inject("resource_source_sha256", d.SourceSHA256)
 		}
