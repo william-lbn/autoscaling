@@ -26,6 +26,9 @@ type normalImageReadback struct {
 // Readback uses the same closure builders as image generation against an
 // independently supplied plan, base image digest and PostgreSQL ELF digest.
 func readbackNormalImage(root string, planRaw []byte, baseSHA string, major uint32, postgresSHA string) (normalImageReadback, error) {
+	return readbackNormalImageForArrayHelper(root, planRaw, baseSHA, major, postgresSHA, 0, "")
+}
+func readbackNormalImageForArrayHelper(root string, planRaw []byte, baseSHA string, major uint32, postgresSHA string, helperContract uint32, helperSHA string) (normalImageReadback, error) {
 	var receipt normalImageReadback
 	if !normalNativePGDigest(baseSHA) || !normalNativePGDigest(postgresSHA) {
 		return receipt, fmt.Errorf("normal readback requires canonical base and PostgreSQL ELF digests")
@@ -75,7 +78,7 @@ func readbackNormalImage(root string, planRaw []byte, baseSHA string, major uint
 		return receipt, fmt.Errorf("normal Guest System3 closure differs from original disk manifest")
 	}
 
-	native, err := resourceguard.BuildNativeBirthManifestJSON(manifests[2].data, system, image.canonical, image.open, image.lstat)
+	native, err := resourceguard.BuildNativeBirthManifestJSONForArrayHelper(manifests[2].data, system, helperContract, helperSHA, image.canonical, image.open, image.lstat)
 	if err != nil {
 		return receipt, err
 	}

@@ -29,6 +29,12 @@ func verifyNativeArrayHelperOriginal(source nativeBirthSource) error {
 	if err != nil || hash != p.ArrayHelperELFSHA256 {
 		return fmt.Errorf("native fixed helper original ELF digest differs")
 	}
+	if m.ArrayHelper.ProtocolVersion == 2 {
+		abi, e := NativeArrayHelperELFABIVersion(f)
+		if e != nil || abi != 2 {
+			return fmt.Errorf("original helper ABI2 actual readonly data absent: %v", e)
+		}
+	}
 	metadata, err := nativeBirthParseELF(f)
 	if err != nil || metadata.Interpreter != "" || len(metadata.Needed) != 0 {
 		return fmt.Errorf("native helper must be original independent static ELF")

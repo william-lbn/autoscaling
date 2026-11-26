@@ -218,8 +218,8 @@ func decodeNativeBirthSource(runtimeRaw, policyRaw, manifestRaw []byte) (nativeB
 		return out, fmt.Errorf("native birth pre-main build ABI differs")
 	}
 	if p.ArrayHelperProtocolVersion != 0 {
-		if m.ArrayHelper == nil || m.ArrayHelper.Path != p.ArrayHelperPath || m.ArrayHelper.SHA256 != p.ArrayHelperELFSHA256 || m.ArrayHelper.ProtocolVersion != p.ArrayHelperProtocolVersion {
-			return out, fmt.Errorf("native helper original build entry differs from policy")
+		if e := nativeArrayHelperBuildMatchesPolicy(m.ArrayHelper, p); e != nil {
+			return out, e
 		}
 	} else if m.ArrayHelper != nil {
 		return out, fmt.Errorf("native helper build entry has no original policy ABI")

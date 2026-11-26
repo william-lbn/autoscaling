@@ -13,3 +13,7 @@ func BuildNativeBirthManifestJSON(seedRaw, systemRaw []byte, canonical func(stri
 }
 
 func NativeBirthBuildFileUnchanged(a, b os.FileInfo) bool { return false }
+
+func BuildNativeBirthManifestJSONForArrayHelper(seedRaw, systemRaw []byte, helperContract uint32, helperSHA string, canonical func(string) (string, error), open func(string) (*os.File, error), lstat func(string) (os.FileInfo, error)) ([]byte, error) {
+	return nil, fmt.Errorf("native helper2 image collection requires Linux amd64")
+}
