@@ -32,9 +32,13 @@ func (c FinalizationCommand) Validate() error {
 	}
 	if c.AllocationPlan != nil {
 		p := c.AllocationPlan
-		total, e := p.Transition.PeakLimits.TotalUpperBytes()
-		if p.ProtocolVersion != 1 || p.Scope != "retained_parent_normal" || e != nil || total < uint64(p.Transition.PeakLimits.OutsideUpperBytes) ||
-			uint64(f.Aggregate.UpperBytes) != total-uint64(p.Transition.PeakLimits.OutsideUpperBytes) {
+		limits := p.Transition.PeakLimits
+		if p.ProtocolVersion == 2 {
+			limits = p.Transition.To.Limits
+		}
+		total, e := limits.TotalUpperBytes()
+		if e != nil || total < uint64(limits.OutsideUpperBytes) ||
+			uint64(f.Aggregate.UpperBytes) != total-uint64(limits.OutsideUpperBytes) {
 			return fmt.Errorf("retained cache finalization lost complete original parent")
 		}
 	}

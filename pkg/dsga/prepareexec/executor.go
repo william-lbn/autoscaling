@@ -221,6 +221,9 @@ func (e *Executor) inspect(ctx context.Context, s *journal.Snapshot) (c command,
 	}
 	diagnosticStage = 155
 	target, err := q.Target(request.TargetVMMemoryBytes)
+	if err == nil {
+		target, err = e.cacheAllocationTarget(ctx, m.Active, target)
+	}
 	diagnosticStage = 156
 	if err != nil {
 		diagnosticStage = 157
@@ -269,9 +272,24 @@ func (e *Executor) inspect(ctx context.Context, s *journal.Snapshot) (c command,
 		}
 	}
 	diagnosticStage = 186
+	if m.Active.AllocationPlan != nil && m.Active.AllocationPlan.ProtocolVersion == 2 {
+		plan := m.Active.AllocationPlan
+		hash, e := plan.SHA256()
+		if e != nil {
+			return c, e
+		}
+		p.NormalQuotaProtocolVersion = 3
+		p.OnlineShrinkProtocolVersion = 0
+		p.CacheAllocation = &budget.PreparedCacheAllocation{ProtocolVersion: 3, AllocationPlanSHA256: hash, PeakLimits: plan.Transition.PeakLimits}
+	}
 	if err := p.ValidateFor(request, id); err != nil {
 		diagnosticStage = 187
 		return c, err
+	}
+	if m.Active.AllocationPlan != nil {
+		if e := p.MatchAllocationPlan(*m.Active.AllocationPlan); e != nil {
+			return c, e
+		}
 	}
 	diagnosticStage = 189
 	digest, err := budget.RootDigest(root)
@@ -282,7 +300,7 @@ func (e *Executor) inspect(ctx context.Context, s *journal.Snapshot) (c command,
 	}
 	c = command{ProtocolVersion: 1, Qualification: e.source, Prepared: p, RootSHA256: digest, OutsideName: ""}
 	c.OutsideName, err = outsideName(c)
-	if err == nil && c.Prepared.NormalQuotaProtocolVersion == 1 {
+	if err == nil && (c.Prepared.NormalQuotaProtocolVersion == 1 || c.Prepared.NormalQuotaProtocolVersion == 3) {
 		err = budget.PrepareCommand(c).Validate()
 	}
 	diagnosticStage = 195

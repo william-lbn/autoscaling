@@ -16,6 +16,16 @@ import (
 // 生成“原完成”。因此GuestReady仍写原Command1，丢ACK后可逐字重建同一信封。
 func normalQuotaEnvelope(op *journal.Operation, c resourceguard.Command, p budget.Prepared) (resourceguard.NormalQuotaEnvelope, error) {
 	var zero resourceguard.NormalQuotaEnvelope
+	if p.NormalQuotaProtocolVersion == 3 {
+		if op == nil || op.AllocationPlan == nil || p.MatchAllocationPlan(*op.AllocationPlan) != nil {
+			return zero, fmt.Errorf("PAN original preparation differs")
+		}
+		v, e := op.SettledCacheNormalEnvelope()
+		if e != nil || !reflect.DeepEqual(v.Command, c) {
+			return zero, fmt.Errorf("GuestReady does not confirm the original PAN settle")
+		}
+		return v, nil
+	}
 	if op == nil || p.NormalQuotaProtocolVersion != 1 || p.NormalQuotaFence == nil || p.ValidateFor(op.Request, c.Identity) != nil {
 		return zero, fmt.Errorf("normal quota original preparation absent")
 	}
@@ -176,7 +186,7 @@ func (e *Executor) normalQuotaRecoveryOriginal(ctx context.Context, key control.
 	}
 	var p budget.Prepared
 	var c resourceguard.Command
-	if json.Unmarshal(source.Observation.Data, &p) != nil || p.NormalQuotaProtocolVersion != 1 || p.ValidateFor(m.Active.Request, e.id) != nil || json.Unmarshal(step.Command, &c) != nil || c.Validate() != nil || c.IssuerEpoch != step.DispatchedBy.Epoch || c.IssuerEpoch > e.actor.Epoch || !commandMatches(c, p) {
+	if json.Unmarshal(source.Observation.Data, &p) != nil || (p.NormalQuotaProtocolVersion != 1 && p.NormalQuotaProtocolVersion != 3) || p.ValidateFor(m.Active.Request, e.id) != nil || json.Unmarshal(step.Command, &c) != nil || c.Validate() != nil || c.IssuerEpoch != step.DispatchedBy.Epoch || c.IssuerEpoch > e.actor.Epoch || !commandMatches(c, p) {
 		return normalQuotaRecoverySelection{}, fmt.Errorf("normal recovery changed original command or budget")
 	}
 	if closure != nil {

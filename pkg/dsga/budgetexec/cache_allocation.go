@@ -15,7 +15,7 @@ func (e *Executor) cacheFinalizationPlan(ctx context.Context, op *journal.Operat
 		return nil, fmt.Errorf("cache finalization original plan or reader absent")
 	}
 	plan := op.AllocationPlan
-	if plan.Validate() != nil || plan.Resource != e.id || plan.Request != op.Request || !reflect.DeepEqual(p.Limits, plan.Transition.PeakLimits) {
+	if plan.Validate() != nil || plan.Resource != e.id || plan.Request != op.Request || p.MatchAllocationPlan(*plan) != nil {
 		return nil, fmt.Errorf("cache finalization changed original prepared full parent")
 	}
 	from, err := plan.Transition.From.Selector()
@@ -33,6 +33,11 @@ func (e *Executor) cacheFinalizationPlan(ctx context.Context, op *journal.Operat
 	base, err := e.claims.Qualification(ctx, plan.Transition.Base)
 	if err != nil || base.Identity != e.id {
 		return nil, fmt.Errorf("cache finalization original Base identity changed: %v", err)
+	}
+	if plan.ProtocolVersion == 2 {
+		if _, e := op.SettledCacheNormalEnvelope(); e != nil {
+			return nil, e
+		}
 	}
 	frozen := plan.Clone()
 	return &frozen, nil

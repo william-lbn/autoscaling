@@ -598,6 +598,9 @@ func (worker *PGWorker) ReplayResourceOriginal(ctx context.Context, key control.
 	}
 	callCtx, cancel := worker.session.coupledContext(ctx)
 	defer cancel()
+	if handled, p, e := worker.recoverCacheNormalOriginal(callCtx, key, "replay"); handled {
+		return p, e
+	}
 	return worker.resources.ReplayOriginal(callCtx, key)
 }
 
@@ -613,6 +616,9 @@ func (worker *PGWorker) RecoverNormalQuotaOriginal(ctx context.Context, key cont
 	}
 	callCtx, cancel := worker.session.coupledContext(ctx)
 	defer cancel()
+	if handled, p, e := worker.recoverCacheNormalOriginal(callCtx, key, "recover"); handled {
+		return p, e
+	}
 	return worker.resources.RecoverNormalQuota(callCtx, key)
 }
 
@@ -627,6 +633,9 @@ func (worker *PGWorker) ConfirmNormalQuotaDurabilityOriginal(ctx context.Context
 	}
 	callCtx, cancel := worker.session.coupledContext(ctx)
 	defer cancel()
+	if handled, p, e := worker.recoverCacheNormalOriginal(callCtx, key, "confirm"); handled {
+		return p, e
+	}
 	return worker.resources.ConfirmNormalQuotaDurability(callCtx, key)
 }
 

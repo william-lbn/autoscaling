@@ -73,6 +73,12 @@ func (w *PGWorker) inspectActiveService(ctx context.Context, s *journal.Snapshot
 			}
 		}
 	}
+	if m.Active != nil && m.Active.AllocationPlan != nil && m.Active.AllocationPlan.ProtocolVersion == 2 && aggregateErr == nil {
+		limits, e := view.ConfirmedLimits()
+		if e == nil && w.cacheAllocationRootMatches(s, *m.Active.AllocationPlan, view, limits, true) == nil {
+			held = true
+		}
+	}
 	stage = "active_root_bound"
 	if !held {
 		return fmt.Errorf("active Root bound belongs to neither original budget nor original Guest command")

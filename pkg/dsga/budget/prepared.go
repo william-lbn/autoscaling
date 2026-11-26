@@ -1,6 +1,7 @@
 package budget
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 // 寿命；本结构只核验完整绑定、去重和算术，不能认证自报的kind/SourceID。
 // GuestReady只消费原Completed步骤，不接受HTTP调用者临时传入另一份预算。
 type Prepared struct {
+	CacheAllocation             *PreparedCacheAllocation   `json:"cache_allocation,omitempty"`
 	OnlineShrinkProtocolVersion uint32                     `json:"online_shrink_protocol_version,omitempty"`
 	NormalQuotaProtocolVersion  uint32                     `json:"normal_quota_protocol_version,omitempty"`
 	NormalQuotaFence            *control.FenceResponse     `json:"normal_quota_fence,omitempty"`
@@ -67,14 +69,17 @@ func (p Prepared) ValidateFor(request control.Request, id resourceguard.Identity
 	if p.OutsideClaim != nil && p.OutsideClaim.Validate() != nil {
 		return fmt.Errorf("invalid prepared outside reservation reference")
 	}
-	if p.NormalQuotaProtocolVersion == 0 && p.NormalQuotaFence != nil || p.NormalQuotaProtocolVersion == 1 && (p.NormalQuotaFence == nil || p.NormalQuotaFence.ValidateFor(control.FenceRequest{ProtocolVersion: 1, Instance: request.Key.Instance, IssuerEpoch: request.Key.IssuerEpoch}, request.Key.Instance) != nil || p.NormalQuotaFence.Disposition != control.Fenced || !reflect.DeepEqual(p.NormalQuotaFence.Observed, p.Shared.Observed)) {
+	if err := p.validateCachePreparationFamily(); err != nil {
+		return err
+	}
+	if p.NormalQuotaProtocolVersion == 0 && p.NormalQuotaFence != nil || (p.NormalQuotaProtocolVersion == 1 || p.NormalQuotaProtocolVersion == 3) && (p.NormalQuotaFence == nil || p.NormalQuotaFence.ValidateFor(control.FenceRequest{ProtocolVersion: 1, Instance: request.Key.Instance, IssuerEpoch: request.Key.IssuerEpoch}, request.Key.Instance) != nil || p.NormalQuotaFence.Disposition != control.Fenced || !reflect.DeepEqual(p.NormalQuotaFence.Observed, p.Shared.Observed)) {
 		return fmt.Errorf("prepared normal quota original fence missing or changed")
 	}
 	s := p.Shared.Observed
 	if p.OnlineShrinkProtocolVersion > 1 || (p.OnlineShrinkProtocolVersion == 1 && (request.Kind != control.Shrink || p.NormalQuotaProtocolVersion != 1 || !s.AdmissionOpen || s.AdmissionRevision == 0)) {
 		return fmt.Errorf("online shrink preparation lacks an original open PG and enforced normal quota")
 	}
-	if p.NormalQuotaProtocolVersion > 1 || p.ProtocolVersion != 1 || p.VMShrinkPermit || p.Request != request || p.Identity != id || id.VMUID != request.Key.Instance.VMUID || id.ComputeInstanceID != request.Key.Instance.ComputeInstanceID || p.RunnerRestartCount < 0 || control.ValidateID(p.RunnerPodName, "Runner") != nil || p.VMBeforeMemoryBytes == 0 || p.GuestUsableMemoryBytes == 0 || p.GuestUsableMemoryBytes > request.TargetVMMemoryBytes || s.IssuerFloorEpoch != request.Key.IssuerEpoch || s.CapacityGeneration != request.ExpectedCapacityGeneration || s.LowBuffers != s.HighBuffers || (s.Operation != nil && s.Operation.Phase == control.Preparing) {
+	if (p.NormalQuotaProtocolVersion > 1 && p.NormalQuotaProtocolVersion != 3) || p.ProtocolVersion != 1 || p.VMShrinkPermit || p.Request != request || p.Identity != id || id.VMUID != request.Key.Instance.VMUID || id.ComputeInstanceID != request.Key.Instance.ComputeInstanceID || p.RunnerRestartCount < 0 || control.ValidateID(p.RunnerPodName, "Runner") != nil || p.VMBeforeMemoryBytes == 0 || p.GuestUsableMemoryBytes == 0 || p.GuestUsableMemoryBytes > request.TargetVMMemoryBytes || s.IssuerFloorEpoch != request.Key.IssuerEpoch || s.CapacityGeneration != request.ExpectedCapacityGeneration || s.LowBuffers != s.HighBuffers || (s.Operation != nil && s.Operation.Phase == control.Preparing) {
 		return fmt.Errorf("prepared budget differs from original operation/Guest/Runner")
 	}
 	minimum := p.Shared.StartupMainUpperBytes
@@ -92,7 +97,11 @@ func (p Prepared) ValidateFor(request control.Request, id resourceguard.Identity
 			return fmt.Errorf("prepared native allocation is unknown")
 		}
 	}
-	if p.TargetSharedUpperBytes < minimum || p.TargetSharedUpperBytes > p.Limits.MemoryMaxBytes || p.SystemOutsidePG.UpperBytes == 0 || p.Safety.UpperBytes == 0 {
+	paidNormal := p.Limits.MemoryMaxBytes
+	if p.CacheAllocation != nil {
+		paidNormal = p.CacheAllocation.PeakLimits.MemoryMaxBytes
+	}
+	if p.TargetSharedUpperBytes < minimum || p.TargetSharedUpperBytes > paidNormal || p.SystemOutsidePG.UpperBytes == 0 || p.Safety.UpperBytes == 0 {
 		return fmt.Errorf("prepared resource cap cannot contain shared/system/safety commitment")
 	}
 	seen, outside := map[string]bool{}, uint64(0)
@@ -125,6 +134,9 @@ func (p Prepared) ValidateCurrent(latest control.SharedCostResponse, epoch contr
 			return fmt.Errorf("current PG allocation remains unknown")
 		}
 	}
+	if p.NormalQuotaProtocolVersion == 3 && latest.Observed.CapacityGeneration != p.Request.ExpectedCapacityGeneration {
+		return p.validateAllocationFinalCurrent(latest, epoch)
+	}
 	if p.Request.Kind == control.Grow {
 		u, err := GrowSharedUpper(latest, p.Request.TargetBuffers)
 		if err != nil || u > p.TargetSharedUpperBytes || s.CapacityGeneration != p.Request.ExpectedCapacityGeneration || s.HighBuffers != p.Shared.Observed.HighBuffers {
@@ -154,6 +166,16 @@ func (v *Prepared) UnmarshalJSON(data []byte) error {
 	var p plain
 	if err := control.UnmarshalObject(data, &p); err != nil {
 		return err
+	}
+	var fields map[string]json.RawMessage
+	if e := json.Unmarshal(data, &fields); e != nil {
+		return e
+	}
+	if _, has := fields["cache_allocation"]; has && p.NormalQuotaProtocolVersion != 3 {
+		return fmt.Errorf("legacy preparation cannot carry cache allocation")
+	}
+	if e := Prepared(p).validateCachePreparationFamily(); e != nil {
+		return e
 	}
 	*v = Prepared(p)
 	return nil

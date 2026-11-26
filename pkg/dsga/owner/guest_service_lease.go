@@ -154,7 +154,12 @@ func (w *PGWorker) renewGuestServiceAudit(ctx context.Context, s *journal.Snapsh
 	if !exact || actualVM <= 0 || control.Uint64(actualVM) != expectedVM || vm.Status.PodName != p.RunnerPodName || vm.Status.RestartCount != p.RunnerRestartCount || q.RunnerPodName != vm.Status.PodName || q.NodeName != vm.Status.Node || q.RunnerRestartCount != vm.Status.RestartCount || q.RootBootstrapSHA256 != vmguard.SourceDigest(raw) || view.Actual.GuestMemTotalBytes < p.GuestUsableMemoryBytes {
 		return ErrServiceSafety
 	}
-	if guest.Phase == journal.Planned {
+	if guest.Phase == journal.Planned && p.NormalQuotaProtocolVersion == 3 {
+		v, e := m.Active.SettledCacheNormalEnvelope()
+		if e != nil || m.Active.AllocationPlan == nil || p.MatchAllocationPlan(*m.Active.AllocationPlan) != nil || view.Original == nil || view.Held == nil || !view.Applied || !reflect.DeepEqual(*view.Original, v.Command) || !reflect.DeepEqual(*view.Held, v.Command) || view.Actual.ValidateFor(v.Command) != nil {
+			return ErrServiceSafety
+		}
+	} else if guest.Phase == journal.Planned {
 		old, _, err := idleServiceBound(m)
 		if err != nil {
 			return err

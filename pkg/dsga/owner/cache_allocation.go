@@ -87,6 +87,14 @@ func (w *PGWorker) beginCacheAllocation(ctx context.Context, request control.Req
 	if transition.Base != *w.qualification {
 		return nil, journal.Stale, fmt.Errorf("allocation parent differs from production qualification")
 	}
+	if choice.Scope == "retained_parent_normal" {
+		if _, e := w.resourceOwner.client.InspectState(ctx); e != nil {
+			return nil, journal.Stale, e
+		}
+		if w.resourceOwner.client.CacheQuotaEnabled() {
+			return nil, journal.Stale, fmt.Errorf("cache3 requires explicit PAN or separately qualified full-parent contract")
+		}
+	}
 	native, err := w.client.LFCAllocationState(ctx)
 	if err != nil {
 		return nil, journal.Stale, err
@@ -105,6 +113,11 @@ func (w *PGWorker) beginCacheAllocation(ctx context.Context, request control.Req
 		Transition: transition, ExpectedLFCGeneration: native.Observed.LFCGeneration,
 		ExpectedLFCSequence: native.Observed.LFCSequence, LFCMaximumBytes: native.Observed.MaxBytes,
 		LFCGranuleBytes: native.Observed.ChunkBytes, HoldCompleteParent: true}
+	if choice.Scope == "exact_normal_partition" {
+		if err := w.freezeNormalAllocationOrigin(ctx, &p); err != nil {
+			return nil, journal.Stale, err
+		}
+	}
 	if p.Validate() != nil {
 		return nil, journal.Stale, fmt.Errorf("allocation plan does not match exact original target")
 	}
@@ -157,7 +170,7 @@ func (w *PGWorker) auditCacheAllocation(ctx context.Context, s *journal.Snapshot
 		return audit, err
 	}
 	limits, err := view.ConfirmedLimits()
-	if err != nil || view.Identity != p.Resource || !reflect.DeepEqual(limits, p.Transition.PeakLimits) ||
+	if err != nil || view.Identity != p.Resource || w.cacheAllocationRootMatches(s, p, view, limits, active) != nil ||
 		view.IssuerFloorEpoch != w.session.Actor().Epoch || view.Birth == nil {
 		return audit, fmt.Errorf("cache allocation lost original complete normal budget")
 	}
@@ -244,6 +257,9 @@ func (w *PGWorker) advanceCacheAllocation(ctx context.Context) (pgexec.Progress,
 			step = &op.Steps[i]
 			break
 		}
+	}
+	if step != nil && (step.Action == journal.ReserveCacheNormal || step.Action == journal.SettleCacheNormal) {
+		return w.advanceCacheNormal(ctx, s, *step)
 	}
 	if step == nil || step.Action != journal.RepartitionLFCBefore && step.Action != journal.RepartitionLFCAfter {
 		return pgexec.ExternalStep, nil

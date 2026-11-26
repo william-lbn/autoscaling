@@ -165,7 +165,7 @@ func (e *Executor) advanceSelectedWithAudit(ctx context.Context, replay *control
 	if err != nil {
 		return pgexec.AwaitingFact, err
 	}
-	normal := prepared.NormalQuotaProtocolVersion == 1
+	normal := prepared.NormalQuotaProtocolVersion == 1 || prepared.NormalQuotaProtocolVersion == 3
 	if normal && !e.resources.NormalQuotaEnabled() {
 		return pgexec.AwaitingFact, fmt.Errorf("original normal quota interface unavailable")
 	}
@@ -179,7 +179,7 @@ func (e *Executor) advanceSelectedWithAudit(ctx context.Context, replay *control
 		if view.Held != nil {
 			held = view.Held.MemoryMaxBytes
 		}
-		if prepared.Limits.MemoryMaxBytes < held && prepared.NormalQuotaProtocolVersion != 1 {
+		if prepared.Limits.MemoryMaxBytes < held && prepared.NormalQuotaProtocolVersion != 1 && prepared.NormalQuotaProtocolVersion != 3 {
 			return pgexec.AwaitingFact, fmt.Errorf("continuous aggregate cannot authorize memory.max decrease")
 		}
 	}
@@ -259,13 +259,24 @@ func (e *Executor) advanceSelectedWithAudit(ctx context.Context, replay *control
 		if view.Birth == nil || process != *view.Birth {
 			return pgexec.AwaitingFact, fmt.Errorf("original Postmaster birth changed")
 		}
-		revision, revisionErr := view.NextRevision()
-		if revisionErr != nil {
-			return pgexec.AwaitingFact, revisionErr
+		if prepared.NormalQuotaProtocolVersion == 3 {
+			v, e := op.SettledCacheNormalEnvelope()
+			if e != nil {
+				return pgexec.AwaitingFact, e
+			}
+			command = v.Command
+			if view.Held == nil || view.Original == nil || !view.Applied || !reflect.DeepEqual(*view.Held, command) || !reflect.DeepEqual(*view.Original, command) {
+				return pgexec.AwaitingFact, resourceguard.ErrUnknown
+			}
+		} else {
+			revision, revisionErr := view.NextRevision()
+			if revisionErr != nil {
+				return pgexec.AwaitingFact, revisionErr
+			}
+			// 独立资源代次取自原root WAL，绝不借PG revision/gen生成。完整命令
+			// 先经原VM UID/RV CAS持久化；丢回复没有票据，绝不调用下面Apply。
+			command = resourceguard.Command{ProtocolVersion: 1, Identity: e.id, IssuerEpoch: e.actor.Epoch, Revision: revision, BudgetCommitmentID: op.Request.BudgetCommitmentID, PostmasterPID: process.PostmasterPID, PostmasterStartTicks: process.PostmasterStartTicks, MemoryMaxBytes: prepared.Limits.MemoryMaxBytes, PidsMaxTasks: prepared.Limits.PidsMaxTasks, SystemMemoryMaxBytes: prepared.Limits.SystemMemoryMaxBytes, AddressSpaceMaxBytes: prepared.Limits.AddressSpaceMaxBytes, OutsideUpperBytes: prepared.Limits.OutsideUpperBytes, HugePools: append([]resourceguard.HugePool(nil), prepared.Limits.HugePools...)}
 		}
-		// 独立资源代次取自原root WAL，绝不借PG revision/gen生成。完整命令
-		// 先经原VM UID/RV CAS持久化；丢回复没有票据，绝不调用下面Apply。
-		command = resourceguard.Command{ProtocolVersion: 1, Identity: e.id, IssuerEpoch: e.actor.Epoch, Revision: revision, BudgetCommitmentID: op.Request.BudgetCommitmentID, PostmasterPID: process.PostmasterPID, PostmasterStartTicks: process.PostmasterStartTicks, MemoryMaxBytes: prepared.Limits.MemoryMaxBytes, PidsMaxTasks: prepared.Limits.PidsMaxTasks, SystemMemoryMaxBytes: prepared.Limits.SystemMemoryMaxBytes, AddressSpaceMaxBytes: prepared.Limits.AddressSpaceMaxBytes, OutsideUpperBytes: prepared.Limits.OutsideUpperBytes, HugePools: append([]resourceguard.HugePool(nil), prepared.Limits.HugePools...)}
 		body, marshalErr := json.Marshal(command)
 		if marshalErr != nil || command.Validate() != nil {
 			return pgexec.AwaitingFact, fmt.Errorf("invalid complete resource command")
@@ -293,7 +304,12 @@ func (e *Executor) advanceSelectedWithAudit(ctx context.Context, replay *control
 				return pgexec.AwaitingFact, envelopeErr
 			}
 			var response resourceguard.NormalQuotaEvidence
-			response, err = e.resources.ApplyNormalQuota(ctx, envelope)
+			if prepared.NormalQuotaProtocolVersion == 3 {
+				response, err = e.resources.ObserveNormalQuota(ctx, envelope)
+				query = true
+			} else {
+				response, err = e.resources.ApplyNormalQuota(ctx, envelope)
+			}
 			evidence = response.Actual
 		} else {
 			evidence, err = e.resources.Apply(ctx, command)

@@ -100,6 +100,15 @@ func (session *Session) newResourceWorker(ctx context.Context, config resourcegu
 	if err != nil {
 		return nil, err
 	}
+	if pan, e := retainedCacheNormalEnvelope(model, config.Identity, session.actor.Epoch); e != nil {
+		client.CloseIdleConnections()
+		return nil, e
+	} else if pan != nil {
+		if e = client.RetainNormalQuota(*pan); e != nil {
+			client.CloseIdleConnections()
+			return nil, e
+		}
+	}
 	success := false
 	defer func() {
 		if !success {
@@ -164,6 +173,14 @@ func retainedResourceCommand(model journal.Model, id resourceguard.Identity, epo
 	if model.Active == nil {
 		return nil, nil
 	}
+	pan, e := retainedCacheNormalEnvelope(model, id, epoch)
+	if e != nil {
+		return nil, e
+	}
+	if pan != nil {
+		c := pan.Command
+		return &c, nil
+	}
 	for _, step := range model.Active.Steps {
 		if step.Action != journal.GuestReady || step.Phase != journal.Unconfirmed {
 			continue
@@ -209,7 +226,18 @@ func (w *ResourceWorker) observeRetainedOriginal(ctx context.Context) error {
 	if err != nil || original == nil || !reflect.DeepEqual(*pending, *original) {
 		return fmt.Errorf("resource SDK pending has no matching original GuestReady dispatch")
 	}
-	if _, err := w.client.Observe(ctx, *original); err != nil {
+	pan, err := retainedCacheNormalEnvelope(model, id, epoch)
+	if err != nil {
+		return err
+	}
+	if pan != nil {
+		if err = w.client.RetainNormalQuota(*pan); err != nil {
+			return err
+		}
+		if _, err = w.client.ObserveNormalQuota(ctx, *pan); err != nil {
+			return err
+		}
+	} else if _, err = w.client.Observe(ctx, *original); err != nil {
 		return err
 	}
 	after, err := w.session.store.Load(ctx)
