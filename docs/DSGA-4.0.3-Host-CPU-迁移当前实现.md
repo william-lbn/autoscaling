@@ -52,3 +52,10 @@ Host backing现有新命令绑定接口为 `Geometry.ReplaceNormalArguments`、`
 迁移失败/cancelled源端分支已接原Runner实际执行链：原NoResume/RouteClosed与完整原WAL/Lease/Node/进程认证后，实际query-migrate只对failed/cancelled选择停止；run-state字符串与running布尔必须一致。原flock内fsync完整stop intent（原migration/source SHA/NoResume序列/RouteClosed/floor/LeaseUID/内存WAL/初启尾/argv/launch/container/PID/start），旧绑定不匹配一律不覆盖。确认仍为同原authority与peer后才stop，已paused只观察不重发。真正读回paused/runningfalse且原peer仍在才返回独立Stopped状态。
 
 该暂停不是IO完全结清、不是Wait/SourceExit、不是目标许可，也不释放任何Host/Guest持有；completed仍沿原quit+唯一Wait封存链。QEMU内部恢复与异步时序可能影响持续停止，当前未在真实QEMU失败/cancel现场验收，不能把一次paused观察写成未来绝不运行；两端业务恢复与目标专属handoff仍未完成。118本地实际fsync/重开原锁/同字节恢复、不同PID/start/floor/source/NoResume/route/migration/container不覆盖、symlink拒绝及严格状态19通过事件无skip；QMP/进程事实在这批单元中明确是模型。
+
+
+独立Host来源codec SDK：`HostBackingOriginHostReference`、`HostBackingOriginGuestAck`、`HostBackingOriginHostCommit`均协议1，frame9/10/11与各自scope；旧normal6/7/8、codec1/2不变。纯函数`DecodeHostBackingGuestGeometry(ref)`返回Guest Base/Backend/Maximum/DeviceAddress/Requested/Actual与QEMUVersion，不包装旧NormalReference。两类来源仅共用内部纯QMP几何计算，旧入口仍固定原pc.ram/vmem0；新入口按独立Host backend ID交叉核。
+
+新Backing包含原Host source/policy/Node claim/Birth/kernel/cgroup摘要，base/virtio各自BackendID与独立RegionID，以及Guest logical bytes、Host页型/fileSpan/offset/mapping/dev/inode/seals。Host file/mapping span不能反投影为Guest Mmax，Metadata18c/Guest kernel2并不因Host页型升级。codec只有语法/绑定能力，JSON/SHA不能自证物理供给、独立计费或持续控制写者。
+
+新wire只存一次完整Movable（内含Prepared），Completion共享同一Challenge；Go API保完整原1..5语义，写入先匹配，读取严格重建并逐项认证；没有放大原frame长度或增加压缩。初版超帧失败日志保留；修复后两项3通过事件，原36通过事件保留。Host/Guest新opaque生产消费、selector3/topology6与站点资格尚未激活，交由原Runner/Root全链继续接线，不能发布Runtime2假通过。

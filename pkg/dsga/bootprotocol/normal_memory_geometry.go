@@ -20,6 +20,11 @@ type NormalMemoryGeometry struct {
 }
 
 func DecodeNormalMemoryGeometry(id RunnerIdentity, expectedBase control.Uint64, in NormalMemoryQMPInputs) (NormalMemoryGeometry, error) {
+	return decodeQEMUMemoryGeometry(id, expectedBase, in, "pc.ram", "vmem0")
+}
+
+// 两类来源只共用纯QMP逻辑几何，不互换Host页型、来源或资格。
+func decodeQEMUMemoryGeometry(id RunnerIdentity, expectedBase control.Uint64, in NormalMemoryQMPInputs, baseBackendID, virtioBackendID string) (NormalMemoryGeometry, error) {
 	fail := func() (NormalMemoryGeometry, error) {
 		return NormalMemoryGeometry{}, fmt.Errorf("original QEMU maximum memory geometry differs")
 	}
@@ -67,7 +72,7 @@ func DecodeNormalMemoryGeometry(id RunnerIdentity, expectedBase control.Uint64, 
 	}
 	d := devices[0].Data
 	backend := uint64(id.MaximumBytes - expectedBase)
-	if d.ID != "vm0" || d.Memdev != "/objects/vmem0" || d.Requested == nil || d.Size == nil || d.Maximum == nil || d.Block == nil || d.Node == nil || d.Address == nil || *d.Maximum != backend || *d.Block != uint64(id.BlockBytes) || *d.Node != 0 || *d.Address < uint64(expectedBase) || *d.Address%uint64(id.BlockBytes) != 0 || *d.Address > ^uint64(0)-backend || *d.Requested > backend || *d.Size > backend || *d.Requested%uint64(id.BlockBytes) != 0 || *d.Size%uint64(id.BlockBytes) != 0 {
+	if d.ID != "vm0" || d.Memdev != "/objects/"+virtioBackendID || d.Requested == nil || d.Size == nil || d.Maximum == nil || d.Block == nil || d.Node == nil || d.Address == nil || *d.Maximum != backend || *d.Block != uint64(id.BlockBytes) || *d.Node != 0 || *d.Address < uint64(expectedBase) || *d.Address%uint64(id.BlockBytes) != 0 || *d.Address > ^uint64(0)-backend || *d.Requested > backend || *d.Size > backend || *d.Requested%uint64(id.BlockBytes) != 0 || *d.Size%uint64(id.BlockBytes) != 0 {
 		return fail()
 	}
 	var summary struct {
@@ -89,9 +94,9 @@ func DecodeNormalMemoryGeometry(id RunnerIdentity, expectedBase control.Uint64, 
 	seen := map[string]bool{}
 	for _, b := range backends {
 		want := backend
-		if b.ID == "pc.ram" {
+		if b.ID == baseBackendID {
 			want = uint64(expectedBase)
-		} else if b.ID != "vmem0" {
+		} else if b.ID != virtioBackendID {
 			return fail()
 		}
 		if seen[b.ID] || b.Size == nil || *b.Size != want || b.Nodes == nil || len(*b.Nodes) != 0 || b.Policy == nil || *b.Policy != "default" {
