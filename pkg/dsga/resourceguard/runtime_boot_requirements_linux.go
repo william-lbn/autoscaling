@@ -95,8 +95,11 @@ func deriveMetadataRuntimeBootRequirements(next RuntimeBootRequirements, source 
 		return zero, e
 	}
 	ref, e := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
-	if e != nil || physical.ProfileID != ref.ProfileID || decoded.policy.ProfileID != ref.ProfileID || !ref.ControlMetadataGuard() || !ref.StrictPageCounterIRQBoundary() || pre.ProtocolVersion != 3 || pre.PhysicalProfileID != ref.ProfileID || split.ProtocolVersion != 4 || split.PhysicalProfileID != ref.ProfileID || split.MemoryOriginProtocolVersion != 2 || !source.Config.SystemCgroup {
+	if e != nil || physical.ProfileID != ref.ProfileID || decoded.policy.ProfileID != ref.ProfileID || !ref.ControlMetadataGuard() || !ref.StrictPageCounterIRQBoundary() || pre.ProtocolVersion != 3 || pre.PhysicalProfileID != ref.ProfileID || (split.ProtocolVersion != 4 && split.ProtocolVersion != 5) || split.PhysicalProfileID != ref.ProfileID || split.MemoryOriginProtocolVersion != 2 || !source.Config.SystemCgroup {
 		return zero, fmt.Errorf("metadata boot requires exact Kernel2/PreSystem3/Topology4/memory2 family")
+	}
+	if e = validateCachePolicy5NativeAssets(split, source, assets); e != nil {
+		return zero, e
 	}
 	stableMinFree, e := NormalMetadataStableMinFreeKBytes(uint64(pre.BootMemoryUpperBytes))
 	if e != nil || uint64(decoded.policy.Controls.MinFreeKBytes) < stableMinFree {

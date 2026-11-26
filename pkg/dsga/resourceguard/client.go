@@ -131,7 +131,7 @@ func (c *Client) InspectState(ctx context.Context) (View, error) {
 	if v.ArrayAuthorityProtocolVersion == 1 {
 		c.arrayProtocolVersion = 1
 	}
-	if c.normalProtocolVersion == 1 && v.NormalQuotaProtocolVersion != 1 {
+	if c.normalProtocolVersion != 0 && v.NormalQuotaProtocolVersion != c.normalProtocolVersion {
 		c.mu.Unlock()
 		return View{}, &ClientError{Code: "normal_original_profile_downgraded"}
 	}
@@ -139,8 +139,8 @@ func (c *Client) InspectState(ctx context.Context) (View, error) {
 		c.mu.Unlock()
 		return View{}, &ClientError{Code: "online_shrink_profile_downgraded"}
 	}
-	if v.NormalQuotaProtocolVersion == 1 {
-		c.normalProtocolVersion = 1
+	if v.NormalQuotaProtocolVersion == 1 || v.NormalQuotaProtocolVersion == 3 {
+		c.normalProtocolVersion = v.NormalQuotaProtocolVersion
 	}
 	c.normalProfileObserved = true
 	c.onlineShrinkVersion = v.OnlineShrinkProtocolVersion

@@ -50,7 +50,7 @@ func (g *Guard) normalQuota(ctx context.Context, v NormalQuotaEnvelope, mode str
 	}
 	e = g.withRecord(ctx, func(r *record, s *lockedState) error {
 		raw, err := json.Marshal(v)
-		if err != nil || len(raw) > 16<<10 {
+		if err != nil || len(raw) > MaxNormalQuotaEnvelopeBytes {
 			return normalQuotaFailure(1054, ErrUnknown)
 		}
 		stored, exists, err := s.readPhysicalFile(normalQuotaEnvelopeName(v.Command))
@@ -86,14 +86,14 @@ func (g *Guard) normalQuota(ctx context.Context, v NormalQuotaEnvelope, mode str
 		if err != nil {
 			return normalQuotaFailure(1087, err)
 		}
-		if exists && mode == "apply" && (count != 4 || !r.Applied || r.Original == nil || !reflect.DeepEqual(*r.Original, v.Command)) {
+		if exists && mode == "apply" && (count != normalSplitQuotaCompleteCount(original) || !r.Applied || r.Original == nil || !reflect.DeepEqual(*r.Original, v.Command)) {
 			return normalQuotaFailure(1090, errors.Join(ErrUnknown, fmt.Errorf("normal quota retained envelope requires explicit replay")))
 		}
 		effective := mode
 		if mode == "replay" {
 			// 仅显式恢复由Root原锁内事实选择首次交付或同原意图重放。
 			// 普通Observe不据缺记录或HTTP Unknown推导任何写动作。
-			effective, err = normalQuotaReplayModeLocked(r, v.Command, exists, count)
+			effective, err = normalQuotaReplayModeVersionLocked(r, v.Command, exists, count, v.ProtocolVersion)
 			if err != nil {
 				return normalQuotaFailure(1092, err)
 			}
@@ -127,6 +127,25 @@ func (g *Guard) normalQuota(ctx context.Context, v NormalQuotaEnvelope, mode str
 			return normalQuotaFailure(1122, err)
 		}
 		out = NormalQuotaEvidence{ProtocolVersion: 1, EnvelopeSHA256: physicalDigest(raw), Command: cloneCommand(v.Command), Actual: actual}
+		if v.ProtocolVersion == 3 {
+			kernel, ok := g.kernel.(normalSplitQuotaKernel)
+			if !ok {
+				return ErrUnknown
+			}
+			split, e := kernel.normalSplitRead()
+			if e != nil || normalSplitQuotaMatches(auth.original, split, true, true) != nil {
+				return errors.Join(ErrUnknown, e)
+			}
+			a := auth.original
+			c := a.CacheAllocation
+			out.ProtocolVersion = 3
+			out.CacheQuota = &NormalCacheQuotaEvidence{ProtocolVersion: 3, PrivateBaseFloorBytes: c.PrivateBaseFloorBytes,
+				PrivateMemoryMaxBytes: split.Private.MemoryMaxBytes, ArraysMemoryMaxBytes: split.Arrays.MemoryMaxBytes,
+				ForceUpperBytes: a.ForceUpperBytes, CounterGapBytes: a.CounterGapBytes,
+				PrivateCgroupDevice: split.Private.Device, PrivateCgroupInode: split.Private.Inode,
+				ArraysCgroupDevice: split.Arrays.Device, ArraysCgroupInode: split.Arrays.Inode, MappingGeneration: a.MappingGeneration,
+				SourceSHA256: a.SourceSHA256, SplitIntentSHA256: a.SplitIntentSHA256, SplitCompletionSHA256: a.SplitCompletionSHA256}
+		}
 		return normalQuotaFailure(1125, out.validateFor(v))
 	})
 	if e != nil {
@@ -154,7 +173,11 @@ func (g *Guard) normalQuotaAuthorizeLocked(ctx context.Context, s *lockedState, 
 	if e != nil {
 		return fail(2150, e)
 	}
-	budget, e := g.normalQuotaBudgetLocked(ctx, s, r, before, arrays)
+	targetPrivate, cacheOriginal, e := normalCacheQuotaPrivateTarget(v, top.Original.Policy, before)
+	if e != nil {
+		return fail(2152, e)
+	}
+	budget, e := g.normalQuotaBudgetPrivateLocked(ctx, s, r, before, targetPrivate, arrays)
 	if e != nil {
 		return fail(2154, e)
 	}
@@ -165,6 +188,7 @@ func (g *Guard) normalQuotaAuthorizeLocked(ctx context.Context, s *lockedState, 
 	}
 	req, _ := json.Marshal(v.PGRequest)
 	original := normalSplitQuotaOriginal{Command: c, SourceSHA256: budget.sourceSHA256, SplitIntentSHA256: top.IntentSHA256, SplitCompletionSHA256: top.CompletionSHA256, PGRequestSHA256: physicalDigest(req), MappingGeneration: generation, Original: before, TargetArraysBytes: arrays, ForceUpperBytes: budget.forceUpperBytes, CounterGapBytes: budget.counterGapBytes}
+	original.CacheAllocation = cacheOriginal
 	if e := original.validate(); e != nil {
 		return fail(2164, e)
 	}
@@ -189,7 +213,7 @@ func (g *Guard) normalQuotaAuthorizeLocked(ctx context.Context, s *lockedState, 
 		if e != nil || a != arrays || gen != generation {
 			return normalQuotaFailure(2585, errors.Join(ErrUnknown, e))
 		}
-		next, e := g.normalQuotaBudgetLocked(checkCtx, state, record, before, arrays)
+		next, e := g.normalQuotaBudgetPrivateLocked(checkCtx, state, record, before, targetPrivate, arrays)
 		if e != nil || next != budget {
 			return normalQuotaFailure(2589, errors.Join(ErrUnknown, e, fmt.Errorf("normal quota budget source changed")))
 		}
@@ -240,6 +264,22 @@ func (g *Guard) normalQuotaArraysLocked(ctx context.Context, state *lockedState,
 	policy := o.pending.Source.Policy
 	if validateNativeArrayHelperPolicy(policy, true) != nil {
 		return 0, 0, normalQuotaFailure(3240, ErrUnknown)
+	}
+	if v.ProtocolVersion == 3 {
+		// 原类型已由NativeBirth完整解码/审核；只读挑出明确新profile，不能旧1隐式升级。
+		raw, e := json.Marshal(policy)
+		if e != nil {
+			return 0, 0, ErrUnknown
+		}
+		var profile struct {
+			ProtocolVersion uint32 `json:"protocol_version"`
+			Cache           uint32 `json:"cache_allocation_protocol_version"`
+		}
+		if json.Unmarshal(raw, &profile) != nil || profile.ProtocolVersion != 2 || profile.Cache != 3 {
+			return 0, 0, errors.Join(ErrUnknown, fmt.Errorf("PAN requires original NativeBirth cache-v3 profile"))
+		}
+		target, e := normalCacheQuotaArrayTarget(v, current.request, policy.ArrayHelperReserveBytes, before.Arrays.MemoryMaxBytes)
+		return target, control.Uint64(current.request.MappingGeneration), e
 	}
 	target, err := normalQuotaArrayTarget(v, current.request, policy.ArrayHelperReserveBytes, before.Arrays.MemoryMaxBytes)
 	return target, control.Uint64(current.request.MappingGeneration), err

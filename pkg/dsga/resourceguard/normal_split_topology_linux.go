@@ -398,7 +398,7 @@ func normalSplitBootMarkerForPolicy(line string, p NormalSplitTopologyPolicy) er
 	if e := p.validate(); e != nil {
 		return e
 	}
-	if p.ProtocolVersion != 4 {
+	if p.ProtocolVersion != 4 && p.ProtocolVersion != 5 {
 		return normalSplitBootMarker(line)
 	}
 	count := 0

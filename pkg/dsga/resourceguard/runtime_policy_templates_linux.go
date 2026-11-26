@@ -56,6 +56,15 @@ func validateRenderedRuntimePolicyAssets(raw []byte, _ RuntimeDocument, source S
 			return fmt.Errorf("split template exceeds original parent memory/tasks")
 		}
 	}
+	if raw, has := assets["dsga-normal-split.json"]; has {
+		var split NormalSplitTopologyPolicy
+		if e := json.Unmarshal(raw, &split); e != nil {
+			return e
+		}
+		if e := validateCachePolicy5NativeAssets(split, source, assets); e != nil {
+			return e
+		}
+	}
 	if policy, ok := assets["dsga-native-birth.json"]; ok {
 		var p nativeBirthPolicy
 		if err := json.Unmarshal(policy, &p); err != nil {

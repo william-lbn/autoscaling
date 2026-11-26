@@ -9,7 +9,15 @@ import (
 func (c *Client) NormalQuotaEnabled() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.normalProtocolVersion == 1
+	return c.normalProtocolVersion == 1 || c.normalProtocolVersion == 3
+}
+func (c *Client) CacheQuotaEnabled() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.normalProfileObserved && c.normalProtocolVersion == 3
+}
+func normalQuotaProfileSupports(normal, online uint32, v NormalQuotaEnvelope) bool {
+	return (normal == 1 || normal == 3) && (v.ProtocolVersion != 3 || normal == 3) && (v.ProtocolVersion != 2 || online == 1)
 }
 func (c *Client) NormalQuotaPending() *NormalQuotaEnvelope {
 	c.mu.Lock()
@@ -67,7 +75,7 @@ func (c *Client) normalQuotaCall(ctx context.Context, v NormalQuotaEnvelope, act
 	// 恢复同一已持久信封时，旧 Guard 见证失效可以让普通 GET /state 无法返回。
 	// 只允许显式 normal-recover 核这一笔原命令；能力仍由普通状态观察确认。
 	retainedDiscovery := action == "normal-recover" && !c.normalProfileObserved
-	unsupported := c.normalProtocolVersion != 1 || v.ProtocolVersion == 2 && c.onlineShrinkVersion != 1
+	unsupported := !normalQuotaProfileSupports(c.normalProtocolVersion, c.onlineShrinkVersion, v)
 	if unsupported && !retainedDiscovery || !observer && (c.busy || c.arrayPending != nil || c.repair != nil || c.pending != nil && !reflect.DeepEqual(*c.pending, v.Command) || c.normalPending != nil && (!explicit || !reflect.DeepEqual(*c.normalPending, v))) || observer && c.normalPending != nil && !reflect.DeepEqual(*c.normalPending, v) {
 		c.mu.Unlock()
 		return out, &ClientError{Code: "normal_original_pending_or_unavailable"}
@@ -93,7 +101,7 @@ func (c *Client) normalQuotaCall(ctx context.Context, v NormalQuotaEnvelope, act
 		return NormalQuotaEvidence{}, &ClientError{MayHaveExecuted: !observer, Code: "normal_evidence_unconfirmed"}
 	}
 	c.mu.Lock()
-	if retainedDiscovery && c.normalProfileObserved && (c.normalProtocolVersion != 1 || v.ProtocolVersion == 2 && c.onlineShrinkVersion != 1) {
+	if retainedDiscovery && c.normalProfileObserved && (!normalQuotaProfileSupports(c.normalProtocolVersion, c.onlineShrinkVersion, v)) {
 		c.mu.Unlock()
 		return NormalQuotaEvidence{}, &ClientError{MayHaveExecuted: true, Code: "normal_profile_changed_during_recovery"}
 	}

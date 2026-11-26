@@ -198,7 +198,7 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			deny(http.StatusForbidden)
 			return
 		}
-		raw, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 16*1024))
+		raw, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxNormalQuotaEnvelopeBytes))
 		var command NormalQuotaEnvelope
 		if readErr != nil || json.Unmarshal(raw, &command) != nil || command.Command.Identity.VMUID != claims.VMUID || command.Command.Identity.ComputeInstanceID != claims.ComputeInstanceID || command.Command.IssuerEpoch > claims.IssuerEpoch ||
 			(r.URL.Path != "/dsg/v1/resource/normal-observe" && r.URL.Path != "/dsg/v1/resource/normal-recover" && command.Command.IssuerEpoch != claims.IssuerEpoch) {
@@ -246,6 +246,9 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		state.ArrayAuthorityProtocolVersion = h.arrayProtocolVersion
 		if _, ok := h.guard.(normalQuotaBackend); ok && h.source.Config.ExecutionModel == TrustedControllerExecutionModel && h.arrayProtocolVersion == 1 {
 			state.NormalQuotaProtocolVersion = 1
+			if capability, ok := h.guard.(normalCacheQuotaCapability); ok && capability.normalCacheQuotaProtocol(r.Context()) == 3 {
+				state.NormalQuotaProtocolVersion = 3
+			}
 			state.OnlineShrinkProtocolVersion = 1
 		}
 		// 沿原认证GET state携带可选只读能力，无新路由/令牌/执行动作。
