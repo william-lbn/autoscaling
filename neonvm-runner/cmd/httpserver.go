@@ -16,12 +16,14 @@ import (
 
 	"github.com/neondatabase/autoscaling/pkg/api"
 	"github.com/neondatabase/autoscaling/pkg/api/runnercpu"
+	"github.com/neondatabase/autoscaling/pkg/dsga/vmguard"
 )
 
 type cpuServerCallbacks struct {
-	get   func(*zap.Logger) (*api.VCPUCgroup, int, error)
-	set   func(context.Context, *zap.Logger, api.VCPUChange) (int, error)
-	ready func(*zap.Logger) bool
+	migration func(context.Context, string) (*vmguard.MigrationExecutionReadback, error)
+	get       func(*zap.Logger) (*api.VCPUCgroup, int, error)
+	set       func(context.Context, *zap.Logger, api.VCPUChange) (int, error)
+	ready     func(*zap.Logger) bool
 }
 
 func listenForHTTPRequests(
@@ -50,6 +52,7 @@ func listenForHTTPRequests(
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 	})
+	mux.HandleFunc("/migration_source", func(w http.ResponseWriter, r *http.Request) { handleMigrationSource(w, r, callbacks.migration) })
 	if networkMonitoring {
 		reg := prometheus.NewRegistry()
 		metrics := NewMonitoringMetrics(reg)
