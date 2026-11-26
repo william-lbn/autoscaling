@@ -65,6 +65,78 @@ spec:
             description: VirtualMachineMigrationSpec defines the desired state of
               VirtualMachineMigration
             properties:
+              dsga:
+                description: 原产品迁移请求，实际CRD UID由原Owner写入原VM journal后才能执行。
+                properties:
+                  protocolVersion:
+                    type: integer
+                    format: int32
+                    minimum: 1
+                    maximum: 1
+                  operationUUID:
+                    type: string
+                    minLength: 36
+                    maxLength: 36
+                  requestID:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                  vmUID:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                  incarnation:
+                    type: string
+                    minLength: 32
+                    maxLength: 32
+                    pattern: ^[0-9a-f]{32}$
+                  computeInstanceID:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                  observedVMGeneration:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                  expectedPGBootID:
+                    type: string
+                    pattern: ^[1-9][0-9]{0,19}$
+                  expectedGuestBootID:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                  sourceBirth:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                        minLength: 1
+                        maxLength: 253
+                      uid:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
+                    required:
+                    - name
+                    - uid
+                  sourceHostOrigin:
+                    type: string
+                    minLength: 32
+                    maxLength: 32
+                    pattern: ^[0-9a-f]{32}$
+                required:
+                - protocolVersion
+                - operationUUID
+                - requestID
+                - vmUID
+                - incarnation
+                - computeInstanceID
+                - observedVMGeneration
+                - expectedPGBootID
+                - expectedGuestBootID
+                - sourceBirth
+                - sourceHostOrigin
+                type: object
               allowPostCopy:
                 default: false
                 description: Use PostCopy migration by default
@@ -303,10 +375,69 @@ spec:
             required:
             - vmName
             type: object
+            x-kubernetes-validations:
+            - message: DSGA migration request and target constraints are immutable from creation
+              rule: has(self.dsga) == has(oldSelf.dsga) && (!has(self.dsga) || self == oldSelf)
           status:
             description: VirtualMachineMigrationStatus defines the observed state
               of VirtualMachineMigration
             properties:
+              dsga:
+                description: 仅审计摘要，不能以状态布尔或Completed替代原来源和公开SQL验收。
+                type: object
+                properties:
+                  protocolVersion:
+                    type: integer
+                    format: int32
+                  operationUUID:
+                    type: string
+                  requestID:
+                    type: string
+                  migrationUID:
+                    type: string
+                  stage:
+                    type: string
+                  reason:
+                    type: string
+                  acceptedVMGeneration:
+                    type: integer
+                    format: int64
+                  sourceBirth:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                      uid:
+                        type: string
+                    required:
+                    - name
+                    - uid
+                  targetBirth:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                      uid:
+                        type: string
+                    required:
+                    - name
+                    - uid
+                  sourceNoResume:
+                    type: boolean
+                  targetMayHaveRun:
+                    type: boolean
+                  readyForSQLAcceptance:
+                    type: boolean
+                required:
+                - protocolVersion
+                - operationUUID
+                - requestID
+                - migrationUID
+                - stage
+                - sourceBirth
+                - sourceNoResume
+                - targetMayHaveRun
+                - readyForSQLAcceptance
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current

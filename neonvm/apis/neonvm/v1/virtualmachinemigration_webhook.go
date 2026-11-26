@@ -45,6 +45,14 @@ var _ webhook.Validator = &VirtualMachineMigration{}
 //
 // The controller wraps this logic so it can inject extra control in the webhook.
 func (r *VirtualMachineMigration) ValidateCreate() (admission.Warnings, error) {
+	if r.Spec.DSGA != nil {
+		if err := r.Spec.DSGA.Validate(); err != nil {
+			return nil, err
+		}
+		if r.Spec.AllowPostCopy {
+			return nil, fmt.Errorf("DSGA original migration profile supports precopy only")
+		}
+	}
 	return nil, nil
 }
 
