@@ -45,11 +45,14 @@ func finalizedBudget(op Operation, step Step) (budget.Finalized, error) {
 		json.Unmarshal(step.Command, &c) != nil || c.Validate() != nil || json.Unmarshal(step.Observation.Data, &f) != nil || !reflect.DeepEqual(c.Finalized, f) || f.Request != op.Request || step.TargetID != op.Request.Key.Instance.ComputeInstanceID {
 		return f, fmt.Errorf("held budget lacks exact complete original finalization")
 	}
+	if !reflect.DeepEqual(op.AllocationPlan, c.AllocationPlan) {
+		return f, fmt.Errorf("finalization differs from original operation cache plan")
+	}
 	if f.SettlementEpoch != 0 {
 		return f, fmt.Errorf("ordinary finalization cannot project independent settlement evidence")
 	}
 	ordinal := 0
-	for i, action := range plan(op.Request.Kind) {
+	for i, action := range op.actions() {
 		if action == FinalizeBudget {
 			ordinal = i + 1
 		}
@@ -111,12 +114,15 @@ func (model Model) validateHeldBudget() error {
 	if (model.ProtocolVersion >= 4 && (c.Finalized.Sources == nil || c.Finalized.Sources.Runner == nil)) || (model.ProtocolVersion == 3 && c.Finalized.Sources != nil && c.Finalized.Sources.Runner != nil) {
 		return fmt.Errorf("journal version does not preserve original Runner budget sources")
 	}
+	if c.AllocationPlan != nil && c.AllocationPlan.Resource != h.Identity {
+		return fmt.Errorf("retained cache plan changed original Guest identity")
+	}
 	request := c.Finalized.Request
 	hash, err := RequestDigest(request)
 	if err != nil || request.Key.Instance != *model.PGInstance || request.Key.Instance.ComputeInstanceID != h.Identity.ComputeInstanceID || request.Key.Instance.VMUID != h.Identity.VMUID || compareKeys(request.Key, *model.HighWater) > 0 || request.Key.IssuerEpoch != h.Finalization.DispatchedBy.Epoch {
 		return fmt.Errorf("retained budget differs from original VM/PG/high water")
 	}
-	op := Operation{Request: request, RequestSHA256: hash, Origin: *h.Finalization.DispatchedBy}
+	op := Operation{Request: request, RequestSHA256: hash, Origin: *h.Finalization.DispatchedBy, AllocationPlan: c.AllocationPlan}
 	if err := model.validateOwners(op); err != nil {
 		return err
 	}
@@ -132,7 +138,7 @@ func (model Model) validateHeldBudget() error {
 			if step.Action != FinalizeBudget {
 				continue
 			}
-			if order == 0 && (!reflect.DeepEqual(step, h.Finalization) || candidate.Request != request || (closed != 0 && closed <= h.RecordedSequence)) {
+			if order == 0 && (!reflect.DeepEqual(candidate.AllocationPlan, c.AllocationPlan) || !reflect.DeepEqual(step, h.Finalization) || candidate.Request != request || (closed != 0 && closed <= h.RecordedSequence)) {
 				return fmt.Errorf("retained budget differs from original operation")
 			}
 			if order > 0 && step.Phase == Settled && step.Observation.Result == Completed {

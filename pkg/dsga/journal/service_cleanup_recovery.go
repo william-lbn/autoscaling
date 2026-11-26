@@ -169,8 +169,8 @@ func (p ServiceCleanupRecovery) validate(op Operation) error {
 	if err != nil || s.DispatchedBy == nil || s.DispatchedBy.Epoch > p.Origin.Epoch || s.DispatchedBy.Epoch < f.IssuerEpoch || s.Action != FinalizeBudget && s.Action != RecoverFinalization || s.Action == FinalizeBudget && s.DispatchedBy.Epoch != f.IssuerEpoch || s.TargetID != f.Request.Key.Instance.ComputeInstanceID {
 		return fmt.Errorf("cleanup recovery lost exact original finalization owner")
 	}
-	original := Operation{Request: f.Request, RequestSHA256: hash, Origin: *s.DispatchedBy, AbortRequested: false, Steps: nil, Cleanup: nil, PriorBudgetBoundary: nil}
-	if err := s.validate(original, len(plan(f.Request.Kind))-1, s.Action); err != nil {
+	original := Operation{Request: f.Request, RequestSHA256: hash, Origin: *s.DispatchedBy, AllocationPlan: c.AllocationPlan, AbortRequested: false, Steps: nil, Cleanup: nil, PriorBudgetBoundary: nil}
+	if err := s.validate(original, len(original.actions())-1, s.Action); err != nil {
 		return err
 	}
 	return nil

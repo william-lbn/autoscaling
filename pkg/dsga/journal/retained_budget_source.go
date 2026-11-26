@@ -112,8 +112,8 @@ func (s RetainedBudgetSource) finalizationCommand() (budget.FinalizationCommand,
 		return c, err
 	}
 	var local Operation
-	local.Request, local.RequestSHA256, local.Origin = f.Request, hash, *step.DispatchedBy
-	if err := step.validate(local, len(plan(f.Request.Kind))-1, action); err != nil {
+	local.Request, local.RequestSHA256, local.Origin, local.AllocationPlan = f.Request, hash, *step.DispatchedBy, c.AllocationPlan
+	if err := step.validate(local, len(local.actions())-1, action); err != nil {
 		return c, err
 	}
 	return c, nil

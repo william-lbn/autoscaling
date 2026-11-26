@@ -302,6 +302,16 @@ func (e *Executor) advance(ctx context.Context, retain, inspect bool, recoverySn
 		return pgexec.AwaitingFact, fmt.Errorf("complete final budget does not fit original target")
 	}
 	original := command{ProtocolVersion: 1, Finalized: final, PreparedSHA256: digest(preparedStep.Observation.Data), GuestSHA256: digest(guestStep.Observation.Data), VMSHA256: digest(vmStep.Observation.Data)}
+	if op.AllocationPlan != nil {
+		frozen, e := e.cacheFinalizationPlan(ctx, op, p)
+		if e != nil {
+			return pgexec.AwaitingFact, e
+		}
+		original, e = original.WithAllocationPlan(*frozen)
+		if e != nil {
+			return pgexec.AwaitingFact, e
+		}
+	}
 	if step.Phase != journal.Planned || recoverService && state.ServiceClosure.Finalization != nil {
 		var saved command
 		var decodeErr error
