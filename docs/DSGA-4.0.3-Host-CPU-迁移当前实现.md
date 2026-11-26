@@ -30,3 +30,6 @@ Runner.ObserveMigrationExecution(ctx, nonce) 通过原锁、完整初启/内存 
 
 
 Host kernel事实读回已接原Runner执行观察协议2（协议1历史输入保持原格式）：原CPUGroup固定FD与原QEMU pidfd/成员窗口关联，读取normal max/high/current/swap/stat、全部hstate的hugetlb max/current/rsvd，以及真实sysfs total/free/resv/surplus/overcommit、实际kernel release和同superblock mount option。每个虚拟内核文件须与原目录保持同FS/device/mount ID，不跟随symlink或另一个bind文件；normal/huge硬限和池计数前后漂移均保unknown。sysfs nr已经含surplus，不再相加；max保留为unlimited，不补0，current与rsvd分开报告。组合reader另核回执同一cgroup、原进程和观察窗口，Qualified始终false。118实际全hstate sysfs读取已通过；这不是原Runner/真实QEMU正向、独立计费、平台未来写者或Node额度返还资格，Runtime2完整初启与Root origin接线继续未完成。
+
+
+Host backing现有新命令绑定接口为 `Geometry.ReplaceNormalArguments`、`Backing.Attach` 与 `Backing.VerifyAttachment`：只接原低base/完整max/唯一virtio设备的原Runner命令，保留原machine类型及加速器，在同一machine中增加base backing；不追加第二套machine，不接受memory别名、额外NUMA、未知后端或global override。Attach逐一核原sealed hugetlb FD/原inode与base真实分配后，固定原ExtraFiles编号与完整argv SHA，失败不改cmd。Verify在原Start前再核同一未启动cmd及真实两个FD。本接口尚须由原Runtime2启动/内存WAL和独立Host origin选择器接入；本轮没有把normal origin2放宽，也没有启动QEMU或授予物理资格。118新命令转换与真实普通FS拒绝测试通过，原未改矩阵未重复。
