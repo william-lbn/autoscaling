@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -226,6 +227,34 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(evidence)
+		return
+	}
+	if r.URL.Path == "/dsg/v1/resource/migration-idle" {
+		if h.source.Config.ExecutionModel != TrustedControllerExecutionModel || h.arrayProtocolVersion != 1 {
+			deny(http.StatusNotImplemented)
+			return
+		}
+		if r.Method != http.MethodGet || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			deny(http.StatusForbidden)
+			return
+		}
+		backend, ok := h.guard.(interface {
+			ObserveMigrationIdle(context.Context) (MigrationIdleReadback, error)
+		})
+		if !ok {
+			deny(http.StatusConflict)
+			return
+		}
+		idle, e := backend.ObserveMigrationIdle(r.Context())
+		if errors.Is(e, ErrMigrationIdleUnsupported) {
+			deny(http.StatusNotImplemented)
+			return
+		}
+		if e != nil || idle.Validate() != nil || idle.Identity.VMUID != claims.VMUID || idle.Identity.ComputeInstanceID != claims.ComputeInstanceID || idle.IssuerFloorEpoch != claims.IssuerEpoch {
+			deny(http.StatusConflict)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(idle)
 		return
 	}
 	var result any

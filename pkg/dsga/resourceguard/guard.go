@@ -85,19 +85,20 @@ type Command struct {
 // Pool上界覆盖整个Guest池（含空闲）；memory controller必须未计HugeTLB，才可
 // 与MemoryMax相加。内核临时超限、异步释放仍须安全余量及目标环境验收。
 type Evidence struct {
-	ProtocolVersion        uint32         `json:"protocol_version"`
-	VMShrinkPermit         bool           `json:"vm_shrink_permit"`
-	Identity               Identity       `json:"identity"`
-	MemoryMaxBytes         control.Uint64 `json:"memory_max_bytes"`
-	MemoryCurrentBytes     control.Uint64 `json:"memory_current_bytes"`
-	SwapMaxBytes           control.Uint64 `json:"swap_max_bytes"`
-	SwapCurrentBytes       control.Uint64 `json:"swap_current_bytes"`
-	GuestMemTotalBytes     control.Uint64 `json:"guest_mem_total_bytes"`
-	HugePools              []HugePool     `json:"huge_pools"`
-	WholePoolUpperBytes    control.Uint64 `json:"whole_pool_upper_bytes"`
-	HugeOvercommitDisabled bool           `json:"huge_overcommit_disabled"`
-	HugeSurplusPages       control.Uint64 `json:"huge_surplus_pages"`
-	CgroupPopulated        bool           `json:"cgroup_populated"`
+	HugeArrayPools         *HugeArrayPoolsEvidence `json:"huge_array_pools,omitempty"`
+	ProtocolVersion        uint32                  `json:"protocol_version"`
+	VMShrinkPermit         bool                    `json:"vm_shrink_permit"`
+	Identity               Identity                `json:"identity"`
+	MemoryMaxBytes         control.Uint64          `json:"memory_max_bytes"`
+	MemoryCurrentBytes     control.Uint64          `json:"memory_current_bytes"`
+	SwapMaxBytes           control.Uint64          `json:"swap_max_bytes"`
+	SwapCurrentBytes       control.Uint64          `json:"swap_current_bytes"`
+	GuestMemTotalBytes     control.Uint64          `json:"guest_mem_total_bytes"`
+	HugePools              []HugePool              `json:"huge_pools"`
+	WholePoolUpperBytes    control.Uint64          `json:"whole_pool_upper_bytes"`
+	HugeOvercommitDisabled bool                    `json:"huge_overcommit_disabled"`
+	HugeSurplusPages       control.Uint64          `json:"huge_surplus_pages"`
+	CgroupPopulated        bool                    `json:"cgroup_populated"`
 	// 只有原限额显式启用才读/返回，缺省仍是旧未约束协议，不能把缺失当0任务。
 	TaskLimit    *TaskLimitEvidence    `json:"task_limit,omitempty"`
 	AddressSpace *AddressSpaceEvidence `json:"address_space,omitempty"`
@@ -113,7 +114,7 @@ func (v *Evidence) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*v = Evidence(p)
-	return nil
+	return validateHugeArrayEvidencePresence(data, v.HugeArrayPools)
 }
 
 type record struct {
@@ -199,6 +200,11 @@ func (e Evidence) ValidateFor(c Command) error {
 }
 
 func (e Evidence) matchesLimits(id Identity, c Limits) error {
+	if e.HugeArrayPools != nil {
+		if err := e.HugeArrayPools.validateFor(id, c); err != nil {
+			return err
+		}
+	}
 	if err := e.matchesAddressSpace(c); err != nil {
 		return err
 	}
@@ -297,6 +303,11 @@ func (r *record) validate(id Identity) error {
 	}
 	if r.Bootstrap != nil {
 		b := r.Bootstrap
+		if b.GuestPagePool != nil {
+			if e := b.GuestPagePool.validate(b.Original, b.Applied); e != nil {
+				return e
+			}
+		}
 		if (b.PreSystemStageVersion != 0 && b.PreSystemStageVersion != 2) || (b.PreSystemStageVersion == 2) != (b.PreSystem != nil) {
 			return fmt.Errorf("original pre-System bootstrap stage version/reference mismatch")
 		}
@@ -444,6 +455,22 @@ func (g *Guard) apply(ctx context.Context, command Command, replay bool) (Eviden
 		}
 		if r.Original != nil && !r.Applied && (!same || !replay) {
 			return ErrUnknown
+		}
+		if same && !r.Applied && replay && r.Bootstrap != nil && r.Bootstrap.GuestPagePool != nil {
+			if e := g.rejectArrayPendingLocked(s, r); e != nil {
+				return e
+			}
+			var e error
+			evidence, e = g.kernel.Read(command)
+			if e != nil {
+				return errors.Join(ErrUnknown, e)
+			}
+			if e = evidence.matches(command); e != nil {
+				return errors.Join(ErrUnknown, e)
+			}
+			r.Applied = true
+			r.Held = r.Original
+			return s.save(r)
 		}
 		if same && r.Applied {
 			var err error

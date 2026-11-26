@@ -31,6 +31,9 @@ func normalImmutableBoundsTarget(plan RuntimeBootRequirements, source SourceConf
 	if !plan.Enabled() || source.Validate() != nil || len(source.Limits.HugePools) == 0 {
 		return fail("original normal source incomplete")
 	}
+	if plan.guestPagePool.enabled() {
+		return guestPagePoolImmutableTarget(plan, source, target)
+	}
 	for _, h := range source.Limits.HugePools {
 		if h.Pages != 0 {
 			return fail("original HugeTLB target is not zero")

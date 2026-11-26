@@ -95,6 +95,8 @@ var (
 
 	systemModeFlag                  = flag.String("system-mode", "legacy", "Fixed System build selector: legacy | normal-split-v1 | normal-split-v3 (not runtime authorization)")
 	normalPlanFlag                  = flag.String("normal-build-plan", "", "Explicit versioned fixed compute build plan; values are not logged")
+	normalNativeArrayHelperContract = flag.Uint("normal-native-array-helper-contract", 0, "Explicit helper build ABI: 0 original behavior | 2 actual normal1/Huge2 static ELF")
+	normalNativeArrayHelperSHA      = flag.String("normal-native-array-helper-sha256", "", "Independently pinned helper ELF SHA for explicit contract2; not read from disk manifest")
 	normalNativeBirthVersion        = flag.Uint("normal-native-birth-version", 0, "Explicit build-only NativeBirth collector: 0 old behavior | 1 fixed GNU image")
 	normalNativePGMajor             = flag.Uint("normal-native-pg-major", 17, "Private image PG major selection: 17 default | 18 explicit; not collector ABI")
 	normalNativePostgresSHA         = flag.String("normal-native-postgres-sha256", "", "Original PostgreSQL ELF SHA256 from trusted build input; required for explicit PG18")
@@ -169,20 +171,22 @@ type TemplatesContext struct {
 	AlpineImageTag  string
 	AlpineImageSha  string
 
-	SpecBuild                     string
-	SpecMerge                     string
-	InittabCommands               []inittabCommand
-	AgettyTTY                     string
-	ShutdownHook                  string
-	NormalSystemMode              string
-	NormalOrdinaryControlsVersion uint32
-	NormalNativeBirthVersion      uint32
-	NormalNativePGMajor           uint32
-	NormalNativePostgresSHA       string
-	NormalSplit                   bool
-	NormalBaseSHA                 string
-	NormalUID                     uint32
-	NormalGID                     uint32
+	SpecBuild                       string
+	SpecMerge                       string
+	InittabCommands                 []inittabCommand
+	AgettyTTY                       string
+	ShutdownHook                    string
+	NormalSystemMode                string
+	NormalOrdinaryControlsVersion   uint32
+	NormalNativeArrayHelperContract uint32
+	NormalNativeArrayHelperSHA      string
+	NormalNativeBirthVersion        uint32
+	NormalNativePGMajor             uint32
+	NormalNativePostgresSHA         string
+	NormalSplit                     bool
+	NormalBaseSHA                   string
+	NormalUID                       uint32
+	NormalGID                       uint32
 }
 
 type inittabCommand struct {
@@ -220,6 +224,9 @@ func main() {
 	if *normalPrepareConfigsOnly && *normalManifestRoot == "" {
 		log.Fatal("configuration preparation requires explicit image root")
 	}
+	if e := validateNormalNativeHelperContract(*normalNativeBirthVersion, *normalNativeArrayHelperContract, *normalNativeArrayHelperSHA); e != nil {
+		log.Fatal(e)
+	}
 	if e := validateNormalNativePGSelection(*systemModeFlag, *targetArch, *normalOrdinaryControls, *normalNativeBirthVersion, *normalNativePGMajor, *normalNativePostgresSHA); e != nil {
 		log.Fatal(e)
 	}
@@ -230,7 +237,7 @@ func main() {
 			log.Fatal("normal plan unavailable")
 		}
 		if *normalReadback {
-			receipt, e := readbackNormalImage(*normalManifestRoot, raw, *normalBaseDigest, uint32(*normalNativePGMajor), *normalNativePostgresSHA)
+			receipt, e := readbackNormalImageForArrayHelper(*normalManifestRoot, raw, *normalBaseDigest, uint32(*normalNativePGMajor), *normalNativePostgresSHA, uint32(*normalNativeArrayHelperContract), *normalNativeArrayHelperSHA)
 			if e != nil {
 				log.Fatal(e)
 			}
@@ -292,7 +299,7 @@ func main() {
 			log.Fatal(e)
 		}
 		if *normalNativeBirthVersion == 1 {
-			if e := publishCompleteNormalNativeBirthImageForPG(*normalManifestRoot, b, uint32(*normalNativePGMajor), *normalNativePostgresSHA); e != nil {
+			if e := publishCompleteNormalNativeBirthImageForArrayHelper(*normalManifestRoot, b, uint32(*normalNativePGMajor), *normalNativePostgresSHA, uint32(*normalNativeArrayHelperContract), *normalNativeArrayHelperSHA); e != nil {
 				log.Fatal(e)
 			}
 			return
@@ -553,6 +560,8 @@ func main() {
 		tmplArgs.NormalSplit = true
 		tmplArgs.NormalSystemMode = *systemModeFlag
 		tmplArgs.NormalOrdinaryControlsVersion = uint32(*normalOrdinaryControls)
+		tmplArgs.NormalNativeArrayHelperContract = uint32(*normalNativeArrayHelperContract)
+		tmplArgs.NormalNativeArrayHelperSHA = *normalNativeArrayHelperSHA
 		tmplArgs.NormalNativeBirthVersion = uint32(*normalNativeBirthVersion)
 		tmplArgs.NormalNativePGMajor = uint32(*normalNativePGMajor)
 		tmplArgs.NormalNativePostgresSHA = *normalNativePostgresSHA

@@ -585,6 +585,12 @@ func (k *nativeBirthTraceKernel) compile(ctx context.Context, request nativeBirt
 	for _, r := range request.Ranges {
 		args = append(args, strconv.FormatUint(r.Base, 10), strconv.FormatUint(r.ReservedBytes, 10))
 	}
+	if request.Original.wireVersion() == 2 {
+		args[0] = "--neon-dsga-audit-filter-v2"
+		for i := range request.Ranges {
+			args = append(args, strconv.FormatUint(request.Original.granule(i), 10))
+		}
+	}
 	cmd := exec.CommandContext(ctx, "/proc/self/fd/3", args...)
 	cmd.ExtraFiles = []*os.File{k.binary}
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}

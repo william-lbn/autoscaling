@@ -8,7 +8,7 @@ import (
 
 const nativeAuditHeaderBytes = 144
 const nativeAuditMaxInstructions = 1024
-const nativeAuditMaxBytes = nativeAuditHeaderBytes + 3*(8+8*nativeAuditMaxInstructions)
+const nativeAuditMaxBytes = nativeAuditHeaderBytes + 32 + 3*(8+8*nativeAuditMaxInstructions)
 
 // audit输出是固定可信二进制对原几何的纯编译结果，不是PG安装状态自报。
 // Root还须在原出生停点独立读取内核全部程序；本组件本身不生成出生或normal许可。
@@ -32,22 +32,9 @@ const (
 
 // 复用唯一wire几何验证器检查内部typed对象，不能让内部调用者通过自造range绕过。
 func validateNativeBirthRequestValue(request nativeBirthRequest) error {
-	header, err := encodeNativeBirthACK(request.Original)
+	raw, err := encodeNativeBirthRequestValue(request)
 	if err != nil {
 		return err
-	}
-	raw := make([]byte, nativeBirthRequestBytes)
-	copy(raw, header[:])
-	binary.BigEndian.PutUint32(raw[12:16], 1)
-	binary.BigEndian.PutUint64(raw[112:120], request.Original.AddressSpaceBytes)
-	binary.BigEndian.PutUint32(raw[120:124], request.Original.MaxBuffers)
-	binary.BigEndian.PutUint32(raw[124:128], request.Original.PageBytes)
-	binary.BigEndian.PutUint64(raw[128:136], request.TotalReservedBytes)
-	for i, r := range request.Ranges {
-		offset := 136 + 24*i
-		binary.BigEndian.PutUint64(raw[offset:offset+8], r.Base)
-		binary.BigEndian.PutUint64(raw[offset+8:offset+16], r.ReservedBytes)
-		binary.BigEndian.PutUint64(raw[offset+16:offset+24], r.ElementBytes)
 	}
 	decoded, err := decodeNativeBirthRequest(raw, request.Original)
 	if err != nil {
@@ -66,8 +53,13 @@ func decodeNativeFilterAudit(raw []byte, request nativeBirthRequest) (nativeFilt
 	if err := validateNativeBirthRequestValue(request); err != nil {
 		return zero, err
 	}
-	if len(raw) < nativeAuditHeaderBytes || len(raw) > nativeAuditMaxBytes || string(raw[:8]) != "NDSGFP01" ||
-		binary.BigEndian.Uint32(raw[8:12]) != 1 || binary.BigEndian.Uint32(raw[12:16]) != 0xc000003e ||
+	headerBytes, magic := nativeAuditHeaderBytes, "NDSGFP01"
+	if request.Original.wireVersion() == 2 {
+		headerBytes = 176
+		magic = "NDSGFP02"
+	}
+	if len(raw) < headerBytes || len(raw) > nativeAuditMaxBytes || string(raw[:8]) != magic ||
+		binary.BigEndian.Uint32(raw[8:12]) != request.Original.wireVersion() || binary.BigEndian.Uint32(raw[12:16]) != 0xc000003e ||
 		binary.BigEndian.Uint32(raw[16:20]) != 3 || binary.BigEndian.Uint32(raw[20:24]) != 0 ||
 		binary.BigEndian.Uint64(raw[24:32]) != request.Original.AddressSpaceBytes ||
 		binary.BigEndian.Uint32(raw[32:36]) != request.Original.MaxBuffers ||
@@ -76,6 +68,9 @@ func decodeNativeFilterAudit(raw []byte, request nativeBirthRequest) (nativeFilt
 		return zero, fmt.Errorf("native filter audit header or original geometry differs")
 	}
 	for i, r := range request.Ranges {
+		if request.Original.wireVersion() == 2 && binary.BigEndian.Uint64(raw[144+8*i:152+8*i]) != request.Original.granule(i) {
+			return zero, fmt.Errorf("native filter audit original provider granule differs")
+		}
 		offset := 48 + 24*i
 		if binary.BigEndian.Uint64(raw[offset:offset+8]) != r.Base ||
 			binary.BigEndian.Uint64(raw[offset+8:offset+16]) != r.ReservedBytes ||
@@ -84,7 +79,7 @@ func decodeNativeFilterAudit(raw []byte, request nativeBirthRequest) (nativeFilt
 		}
 	}
 	result := nativeFilterAuditBundle{Request: request, EncodedSHA256: sha256.Sum256(raw)}
-	offset := nativeAuditHeaderBytes
+	offset := headerBytes
 	for i := range result.Programs {
 		if len(raw)-offset < 8 {
 			return zero, fmt.Errorf("native filter audit program prefix truncated")

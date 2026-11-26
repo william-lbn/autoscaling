@@ -89,12 +89,22 @@ func startArrayNativeServicesWithOwner(parent context.Context, g *Guard, sealed 
 	if err != nil {
 		return nil, err
 	}
+	if !source.binding.Policy.ArrayProvider.empty() {
+		abi, e := nativeArrayProviderELFABI(pg)
+		if e != nil || abi != 1 {
+			pg.Close()
+			return nil, errors.Join(ErrUnknown, e, fmt.Errorf("original HugeTLB provider ABI1 missing"))
+		}
+	}
 	pg.Close()
 	if source.resource.Config != g.config || source.resource.ControlPublicKey != sealed.ControlPublicKey || validateNativeArrayHelperPolicy(source.binding.Policy, true) != nil {
 		return nil, fmt.Errorf("native services original source differs")
 	}
 	split, err := g.normalSplitRuntimeInputs(parent)
 	if err != nil {
+		return nil, err
+	}
+	if err = g.installHugeArrayCgroup(parent, source); err != nil {
 		return nil, err
 	}
 	birth, err := arrayFixedListener(fixedArrayBirthSocketPath)
@@ -252,14 +262,19 @@ func (s *arrayNativeServices) handleBirth(ctx context.Context, conn *net.UnixCon
 	if magic == arrayPreexecMagic {
 		return s.handlePreexec(ctx, conn)
 	}
-	if magic != nativeBirthWireMagic {
+	birthMagic, birthBytes := nativeBirthWireMagic, nativeBirthRequestBytes
+	if !s.source.binding.Policy.ArrayProvider.empty() {
+		birthMagic = "NDSGBR02"
+		birthBytes = nativeBirthRequestV2Bytes
+	}
+	if magic != birthMagic {
 		return fmt.Errorf("unknown native birth action")
 	}
-	peek, err := arrayServicePacket(conn, deadline, nativeBirthRequestBytes, true)
+	peek, err := arrayServicePacket(conn, deadline, birthBytes, true)
 	if err != nil {
 		return err
 	}
-	if string(peek[:8]) != nativeBirthWireMagic {
+	if string(peek[:8]) != birthMagic {
 		return fmt.Errorf("native birth magic invalid")
 	}
 	nonce := hex.EncodeToString(peek[16:48])

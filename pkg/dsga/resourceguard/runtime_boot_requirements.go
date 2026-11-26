@@ -11,6 +11,7 @@ import (
 // 字段私有，调用者不能把BootUpper改成观察值或修改必要参数；每次都从原准确文档
 // 与完整有效资产派生。它不证明QMP base、Guest实际内核/阶段或normal许可已成立。
 type RuntimeBootRequirements struct {
+	guestPagePool             guestPagePoolEffectivePolicy
 	version                   uint32
 	profile                   string
 	runtimeSHA                string
@@ -78,6 +79,12 @@ func DeriveRuntimeBootRequirements(raw []byte, assets map[string][]byte) (Runtim
 		}
 	}
 	next := RuntimeBootRequirements{version: 1, runtimeSHA: runtimePolicyDigest(raw), sourceSHA: d.SourceSHA256, secretUID: d.ConfigSecretUID}
+	if d.ProtocolVersion == 4 {
+		next.guestPagePool, err = deriveGuestPagePoolEffective(raw, d, source)
+		if err != nil {
+			return zero, err
+		}
+	}
 	if d.ProtocolVersion == 1 {
 		return next, nil
 	}

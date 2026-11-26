@@ -219,7 +219,7 @@ func (g *Guard) captureNormalPGMemoryControlSourceLocked(ctx context.Context, s 
 		out.bundle.Programs[i] = append([]nativeFilterInstruction(nil), p...)
 	}
 	for i, f := range current.files {
-		if err := normalPGMemoryControlOriginalFile(f, current.identities[i]); err != nil {
+		if err := normalPGMemoryControlOriginalFileFor(f, current.identities[i], original.reservation.Original.granule(i)); err != nil {
 			return fail(err)
 		}
 		d, err := normalFilesystemDuplicateFile(f)
@@ -253,13 +253,22 @@ func (g *Guard) captureNormalPGMemoryControlSourceLocked(ctx context.Context, s 
 	return out, nil
 }
 func normalPGMemoryControlOriginalFile(f *os.File, want arrayPopulateFile) error {
+	return normalPGMemoryControlOriginalFileFor(f, want, 4096)
+}
+func normalPGMemoryControlOriginalFileFor(f *os.File, want arrayPopulateFile, page uint64) error {
 	if f == nil {
 		return fmt.Errorf("original PG array descriptor missing")
 	}
 	var st unix.Stat_t
 	var fs unix.Statfs_t
-	if unix.Fstat(int(f.Fd()), &st) != nil || unix.Fstatfs(int(f.Fd()), &fs) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || fs.Type != unix.TMPFS_MAGIC || st.Dev != uint64(want.Device) || st.Ino != uint64(want.Inode) || st.Size < 0 || uint64(st.Size) != uint64(want.FileBytes) {
+	if unix.Fstat(int(f.Fd()), &st) != nil || unix.Fstatfs(int(f.Fd()), &fs) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || (page == 4096 && fs.Type != unix.TMPFS_MAGIC || page != 4096 && (page < 2<<20 || page > 1<<30 || page&(page-1) != 0 || fs.Type != unix.HUGETLBFS_MAGIC || uint64(fs.Bsize) != page)) || st.Dev != uint64(want.Device) || st.Ino != uint64(want.Inode) || st.Size < 0 || uint64(st.Size) != uint64(want.FileBytes) {
 		return fmt.Errorf("original PG array inode changed")
+	}
+	if page != 4096 {
+		seals, e := unix.FcntlInt(f.Fd(), unix.F_GET_SEALS, 0)
+		if e != nil || seals&(unix.F_SEAL_GROW|unix.F_SEAL_SHRINK) != (unix.F_SEAL_GROW|unix.F_SEAL_SHRINK) {
+			return fmt.Errorf("original HugeTLB array size seals differ")
+		}
 	}
 	return nil
 }
@@ -336,7 +345,7 @@ func (o *normalPGMemoryControlSource) referenceLocked(ctx context.Context, s *lo
 		}
 	}
 	for i, f := range o.files {
-		if err := normalPGMemoryControlOriginalFile(f, o.reference.Files[i]); err != nil {
+		if err := normalPGMemoryControlOriginalFileFor(f, o.reference.Files[i], o.bundle.Request.Original.granule(i)); err != nil {
 			return zero, err
 		}
 	}

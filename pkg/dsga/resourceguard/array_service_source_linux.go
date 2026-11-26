@@ -17,7 +17,7 @@ func verifyNativeArrayHelperOriginal(source nativeBirthSource) error {
 	if err := validateNativeArrayHelperPolicy(p, true); err != nil {
 		return err
 	}
-	if m.ArrayHelper == nil || m.ArrayHelper.validate() != nil || m.ArrayHelper.Path != p.ArrayHelperPath || m.ArrayHelper.SHA256 != p.ArrayHelperELFSHA256 {
+	if m.ArrayHelper == nil || m.ArrayHelper.validate() != nil || m.ArrayHelper.Path != p.ArrayHelperPath || m.ArrayHelper.SHA256 != p.ArrayHelperELFSHA256 || m.ArrayHelper.ProtocolVersion != p.ArrayHelperProtocolVersion {
 		return fmt.Errorf("native helper original build/policy mismatch")
 	}
 	f, err := nativeBirthOpenRO(fixedArrayHelperPath)
@@ -28,6 +28,12 @@ func verifyNativeArrayHelperOriginal(source nativeBirthSource) error {
 	hash, err := nativeBirthFileHash(f)
 	if err != nil || hash != p.ArrayHelperELFSHA256 {
 		return fmt.Errorf("native fixed helper original ELF digest differs")
+	}
+	if m.ArrayHelper.ProtocolVersion == 2 {
+		abi, e := NativeArrayHelperELFABIVersion(f)
+		if e != nil || abi != 2 {
+			return fmt.Errorf("original helper ABI2 actual readonly data absent: %v", e)
+		}
 	}
 	metadata, err := nativeBirthParseELF(f)
 	if err != nil || metadata.Interpreter != "" || len(metadata.Needed) != 0 {
@@ -43,7 +49,11 @@ func verifyNativeArrayHelperOriginal(source nativeBirthSource) error {
 	}
 	size := uint64(st.Size())
 	fileUpper := (size + 4095) &^ uint64(4095)
-	if fileUpper > uint64(p.ArrayHelperReserveBytes-p.ArrayHelperAddressSpaceMaxBytes) {
+	workingSet := p.ArrayHelperAddressSpaceMaxBytes
+	if !p.ArrayProvider.empty() {
+		workingSet = p.ArrayHelperMemlockUpperBytes
+	}
+	if p.ArrayHelperReserveBytes < workingSet || fileUpper > uint64(p.ArrayHelperReserveBytes-workingSet) {
 		return fmt.Errorf("native helper original A reserve lacks full file upper")
 	}
 	return nil
@@ -111,6 +121,12 @@ func deriveArrayAuthorityRuntimeProtocol(raw []byte, sealed SourceConfig) (uint3
 	initialBytes := uint64(0)
 	for _, element := range policy.ElementBytes {
 		initialBytes += (uint64(policy.StartupBuffers)*element + 4095) &^ uint64(4095)
+	}
+	if !policy.ArrayProvider.empty() {
+		initialBytes = 0
+		if err := policy.ArrayProvider.validateBudget(policy.StartupBuffers, policy.ElementBytes, sealed.Limits); err != nil {
+			return 0, err
+		}
 	}
 	if uint64(policy.ArrayHelperReserveBytes) > uint64(split.InitialArraysMemoryMaxBytes) || initialBytes > uint64(split.InitialArraysMemoryMaxBytes-policy.ArrayHelperReserveBytes) {
 		return 0, fmt.Errorf("original arrays cap lacks startup and fixed helper reserve")

@@ -41,14 +41,24 @@ func boundRuntime(vm *vmv1.VirtualMachine, secret *corev1.Secret, initial bool) 
 	}
 	d = resourceguard.RuntimeDocument{ProtocolVersion: 1, Incarnation: vm.Spec.DSGABootstrap.Incarnation, ConfigSecretUID: string(secret.UID), SourceJSON: append([]byte(nil), raw...)}
 	if templates, present := secret.Data[resourceguard.PolicyTemplatesSecretKey]; present {
-		d.ProtocolVersion = 2
+		_, hasCompute := secret.Data[resourceguard.ComputeStartupSecretKey]
+		version, err := resourceguard.RuntimeProtocolForPolicyTemplates(templates, hasCompute)
+		if err != nil {
+			return d, err
+		}
+		d.ProtocolVersion = version
 		d.PolicyTemplatesJSON = append([]byte(nil), templates...)
 		h := sha256.Sum256(templates)
 		d.PolicyTemplatesSHA256 = hex.EncodeToString(h[:])
 	}
 	sum := sha256.Sum256(raw)
 	d.SourceSHA256 = hex.EncodeToString(sum[:])
-	source, err := d.Source()
+	// 先严格读取同一份完整原resource.json；Compute字段尚未组装时不伪造旧Runtime。
+	var source resourceguard.SourceConfig
+	err := json.Unmarshal(raw, &source)
+	if err == nil {
+		err = source.Validate()
+	}
 	if err != nil {
 		return d, err
 	}
@@ -85,8 +95,13 @@ func boundRuntime(vm *vmv1.VirtualMachine, secret *corev1.Secret, initial bool) 
 		return d, err
 	}
 	upper, err := source.Limits.TotalUpperBytes()
-	if err != nil || upper > native.Spec.Dynamic.MinimumGuestMemoryBytes || native.Spec.Dynamic.BootstrapBufferBytes == 0 || uint64(source.Limits.MemoryMaxBytes) < native.Spec.Dynamic.BootstrapBufferBytes {
+	if err != nil || upper > native.Spec.Dynamic.MinimumGuestMemoryBytes || native.Spec.Dynamic.BootstrapBufferBytes == 0 || d.ProtocolVersion != 4 && uint64(source.Limits.MemoryMaxBytes) < native.Spec.Dynamic.BootstrapBufferBytes {
 		return d, fmt.Errorf("resource source does not fit original native bootstrap")
+	}
+	if d.ProtocolVersion == 4 {
+		if err := resourceguard.ValidateGuestPagePoolBootstrapBuffers(d.PolicyTemplatesJSON, source.Limits, native.Spec.Dynamic.BootstrapBufferBytes); err != nil {
+			return d, err
+		}
 	}
 	keys := native.Control.JWKS.Keys
 	if len(keys) != 1 || keys[0].Use != "sig" || len(keys[0].Ops) != 1 || keys[0].Ops[0] != "verify" || keys[0].Algorithm != "EdDSA" || keys[0].Type != "OKP" || keys[0].Curve != "Ed25519" || keys[0].X != source.ControlPublicKey {
@@ -101,15 +116,17 @@ func boundRuntime(vm *vmv1.VirtualMachine, secret *corev1.Secret, initial bool) 
 			return d, fmt.Errorf("generic Compute runtime does not mount Guest TLS material")
 		}
 		var selected resourceguard.ComputeStartupSelection
-		if len(selection) > 1024 || json.Unmarshal(selection, &selected) != nil || selected.Validate() != nil || d.ProtocolVersion != 2 {
+		if len(selection) > 1024 || json.Unmarshal(selection, &selected) != nil || selected.Validate() != nil || d.ProtocolVersion != 3 && d.ProtocolVersion != 4 {
 			return d, fmt.Errorf("invalid original generic Compute selection")
 		}
 		sum := sha256.Sum256(config)
-		d.ProtocolVersion = 3
 		d.ComputeStartup = &resourceguard.RuntimeComputeStartup{ProtocolVersion: 1, WorkloadName: vm.Name, NativeConfigSHA256: hex.EncodeToString(sum[:]), ControlKeyID: keys[0].KeyID}
 		if _, err := d.Source(); err != nil {
 			return d, err
 		}
+	}
+	if _, err := d.Source(); err != nil {
+		return d, err
 	}
 	// 原Secret身份与原预算先核完，再以已分配UID的canonical文档渲染。
 	// 有效policy不回填文档/Secret，避免Runtime SHA与Secret UID自引用。

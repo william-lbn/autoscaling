@@ -9,7 +9,27 @@ import (
 
 // 只复用原严格策略类型，不复制其ABI/build白名单或放宽既有资格。
 // 此处校验静态依赖/额度一致性，不制造需要真实内核与原WAL的Origin对象。
-func validateRenderedRuntimePolicyAssets(raw []byte, _ RuntimeDocument, source SourceConfig, assets map[string][]byte) error {
+func validateRenderedRuntimePolicyAssets(raw []byte, document RuntimeDocument, source SourceConfig, assets map[string][]byte) error {
+	effective, e := deriveGuestPagePoolEffective(raw, document, source)
+	if e != nil {
+		return e
+	}
+	for _, name := range runtimePolicyAssetOrder {
+		a, present := assets[name]
+		if !present {
+			continue
+		}
+		var refs struct {
+			Version uint32 `json:"guest_page_pool_protocol_version"`
+			Digest  string `json:"guest_page_pool_policy_sha256"`
+		}
+		if e = json.Unmarshal(a, &refs); e != nil {
+			return e
+		}
+		if e = guestPagePoolPolicyReference(effective, refs.Version, refs.Digest); e != nil {
+			return e
+		}
+	}
 	var physical PhysicalKernelOriginPolicy
 	if err := json.Unmarshal(assets["dsga-physical-kernel.json"], &physical); err != nil {
 		return err
@@ -39,7 +59,7 @@ func validateRenderedRuntimePolicyAssets(raw []byte, _ RuntimeDocument, source S
 			return fmt.Errorf("pre-system template differs from original physical/System source")
 		}
 		for _, pool := range source.Limits.HugePools {
-			if pool.Pages != 0 {
+			if !effective.enabled() && pool.Pages != 0 {
 				return fmt.Errorf("pre-system template requires original zero HugeTLB pools")
 			}
 		}
@@ -63,6 +83,12 @@ func validateRenderedRuntimePolicyAssets(raw []byte, _ RuntimeDocument, source S
 		}
 		if err := p.validate(); err != nil {
 			return err
+		}
+		if err := validateGuestPagePoolNativeRuntime(raw, source, p); err != nil {
+			return err
+		}
+		if e := validateNativePrewarmBudget(p, source.Limits); e != nil {
+			return e
 		}
 		// 原ABI/地址空间几何仍由现有reader校验；不在纯模板阶段生成nonce/ProcessIdentity。
 		if source.Limits.AddressSpaceMaxBytes == 0 {
