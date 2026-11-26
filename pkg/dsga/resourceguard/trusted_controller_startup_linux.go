@@ -172,7 +172,7 @@ func trustedControllerImageContract() error {
 	if err = json.Unmarshal(runtimeRaw, &runtime); err != nil {
 		return err
 	}
-	if (plan.ComputeIdentitySource == RuntimeComputeIdentitySource) != (runtime.ProtocolVersion == 3 && runtime.ComputeStartup != nil) {
+	if (plan.ComputeIdentitySource == RuntimeComputeIdentitySource) != ((runtime.ProtocolVersion == 3 || runtime.ProtocolVersion == 4) && runtime.ComputeStartup != nil) {
 		return fmt.Errorf("image and original runtime Compute startup contract differ")
 	}
 	f, e = rootFile("/etc/inittab", false)
@@ -201,7 +201,7 @@ func RuntimeComputeWorkload() (string, error) {
 		return "", err
 	}
 	var d RuntimeDocument
-	if err = json.Unmarshal(raw, &d); err != nil || d.ProtocolVersion != 3 || d.ComputeStartup == nil {
+	if err = json.Unmarshal(raw, &d); err != nil || (d.ProtocolVersion != 3 && d.ProtocolVersion != 4) || d.ComputeStartup == nil {
 		return "", ErrUnknown
 	}
 	if err = validateRuntimeComputeStartup(d, source); err != nil {

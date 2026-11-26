@@ -69,7 +69,7 @@ func (s RuntimeComputeStartup) validate() error {
 	return nil
 }
 func validateRuntimeComputeStartup(d RuntimeDocument, source SourceConfig) error {
-	if d.ProtocolVersion != 3 {
+	if d.ProtocolVersion != 3 && d.ProtocolVersion != 4 {
 		if d.ComputeStartup != nil {
 			return fmt.Errorf("Compute startup requires runtime v3")
 		}

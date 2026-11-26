@@ -13,13 +13,20 @@ const fixedArrayHelperPath = "/neonvm/bin/neon-dsga-array-populate"
 // 纯原创建策略检查，不读取packet，不从RSS/一次current生成AS或收费余量。
 func validateNativeArrayHelperPolicy(p nativeBirthPolicy, required bool) error {
 	empty := p.ArrayHelperProtocolVersion == 0 && p.ArrayHelperPath == "" && p.ArrayHelperELFSHA256 == "" && p.ArrayHelperAddressSpaceMaxBytes == 0 && p.ArrayHelperMemlockUpperBytes == 0 && p.ArrayHelperReserveBytes == 0
-	if empty && !required {
+	if empty && !required && p.ArrayProvider.empty() {
 		return nil
 	}
 	_, digestErr := nativeBirthDigest(p.ArrayHelperELFSHA256)
 	as, lock, reserve := uint64(p.ArrayHelperAddressSpaceMaxBytes), uint64(p.ArrayHelperMemlockUpperBytes), uint64(p.ArrayHelperReserveBytes)
-	if p.ArrayHelperProtocolVersion != 1 || p.ArrayHelperPath != fixedArrayHelperPath || digestErr != nil || as < 1<<20 || as >= math.MaxInt64 || as%4096 != 0 || lock < 4096 || lock > 1<<20 || lock%4096 != 0 || lock >= as || reserve <= as || reserve >= math.MaxInt64 || reserve%4096 != 0 {
+	wanted := uint32(1)
+	if !p.ArrayProvider.empty() {
+		wanted = 2
+	}
+	if p.ArrayHelperProtocolVersion != wanted || p.ArrayHelperPath != fixedArrayHelperPath || digestErr != nil || as < 1<<20 || as >= math.MaxInt64 || as%4096 != 0 || lock < 4096 || lock > 1<<20 || lock%4096 != 0 || lock >= as || (wanted == 1 && reserve <= as || wanted == 2 && reserve < lock) || reserve >= math.MaxInt64 || reserve%4096 != 0 {
 		return fmt.Errorf("original versioned array helper policy missing or unsupported")
+	}
+	if !p.ArrayProvider.empty() && as-lock < uint64(p.ArrayProvider.PageBytes[0]) {
+		return fmt.Errorf("original HugeTLB helper AS lacks one complete original granule")
 	}
 	return nil
 }
@@ -53,6 +60,15 @@ func (p *nativeBirthPolicy) UnmarshalJSON(raw []byte) error {
 			return err
 		}
 	}
+	if err := validateGuestPagePoolReferenceJSON(raw, next.GuestPagePoolProtocolVersion, next.GuestPagePoolPolicySHA256); err != nil {
+		return err
+	}
+	if e := validatePrewarmPolicyPresence(fields, nativeBirthPolicy(next)); e != nil {
+		return e
+	}
+	if err := validateNativeArrayProviderPresence(fields, nativeBirthPolicy(next)); err != nil {
+		return err
+	}
 	if err := nativeBirthPolicy(next).validate(); err != nil {
 		return err
 	}
@@ -70,7 +86,7 @@ type nativeArrayHelperBuild struct {
 
 func (h nativeArrayHelperBuild) validate() error {
 	_, err := nativeBirthDigest(h.SHA256)
-	if h.ProtocolVersion != 1 || h.Path != fixedArrayHelperPath || err != nil {
+	if (h.ProtocolVersion != 1 && h.ProtocolVersion != 2) || h.Path != fixedArrayHelperPath || err != nil {
 		return fmt.Errorf("native helper original build entry invalid")
 	}
 	return nil

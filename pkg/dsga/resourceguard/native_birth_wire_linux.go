@@ -59,7 +59,7 @@ func readNativeBirthFrame(conn *net.UnixConn, expectedPeer nativeBirthPeer, dead
 	// 多一个字节封闭非 MSG_TRUNC 的超长帧；收到任何 ancillary 均拒绝。
 	// MSG_CMSG_CLOEXEC 原子设置 fd，随后无论正常/截断都关闭可见 SCM_RIGHTS；
 	// 超过控制缓冲区的 fd 由 Linux 在 MSG_CTRUNC 路径关闭，不能遗留到 exec。
-	buffer := make([]byte, nativeBirthRequestBytes+1)
+	buffer := make([]byte, nativeBirthRequestV2Bytes+1)
 	control := make([]byte, unix.CmsgSpace(16*4))
 	var n, oobn, flags int
 	var receiveErr error
@@ -95,7 +95,7 @@ func readNativeBirthFrame(conn *net.UnixConn, expectedPeer nativeBirthPeer, dead
 	if receiveErr != nil {
 		return nil, receiveErr
 	}
-	if n != nativeBirthRequestBytes || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
+	if n != nativeBirthRequestBytes && n != nativeBirthRequestV2Bytes || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
 		return nil, fmt.Errorf("native birth packet missing or truncated")
 	}
 	if err := peer(); err != nil {

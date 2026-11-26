@@ -17,16 +17,21 @@ const nativeBirthStageScope = "neon-native-birth-stage-v1"
 // 原ISO策略只选择原构建/几何，不是PG自报profile或租户启动环境。
 // PGmajor仅选择已实现的原生ABI；上层出生阶段不按PG版本分叉。
 type nativeBirthPolicy struct {
-	ProtocolVersion       uint32    `json:"protocol_version"`
-	Scope                 string    `json:"scope"`
-	RuntimeDocumentSHA256 string    `json:"runtime_document_sha256"`
-	ResourceSourceSHA256  string    `json:"resource_source_sha256"`
-	BuildManifestSHA256   string    `json:"build_manifest_sha256"`
-	PGmajor               uint32    `json:"pg_major"`
-	MaxBuffers            uint32    `json:"max_buffers"`
-	StartupBuffers        uint32    `json:"startup_buffers"`
-	PageBytes             uint32    `json:"page_bytes"`
-	ElementBytes          [4]uint64 `json:"element_bytes"`
+	PrewarmEnvelope                PrewarmEnvelope           `json:"prewarm_envelope,omitempty"`
+	CacheAllocationProtocolVersion uint32                    `json:"cache_allocation_protocol_version,omitempty"`
+	GuestPagePoolProtocolVersion   uint32                    `json:"guest_page_pool_protocol_version,omitempty"`
+	GuestPagePoolPolicySHA256      string                    `json:"guest_page_pool_policy_sha256,omitempty"`
+	ProtocolVersion                uint32                    `json:"protocol_version"`
+	Scope                          string                    `json:"scope"`
+	RuntimeDocumentSHA256          string                    `json:"runtime_document_sha256"`
+	ResourceSourceSHA256           string                    `json:"resource_source_sha256"`
+	BuildManifestSHA256            string                    `json:"build_manifest_sha256"`
+	PGmajor                        uint32                    `json:"pg_major"`
+	MaxBuffers                     uint32                    `json:"max_buffers"`
+	StartupBuffers                 uint32                    `json:"startup_buffers"`
+	PageBytes                      uint32                    `json:"page_bytes"`
+	ElementBytes                   [4]uint64                 `json:"element_bytes"`
+	ArrayProvider                  NativeArrayProviderPolicy `json:"array_provider,omitempty"`
 	// 独立helper ABI版本只来自原只读policy/manifest。全0省略保持旧v1
 	// pre-main来源/WAL兼容；旧profile不能因此获得normal或数组收费资格。
 	ArrayHelperProtocolVersion      uint32         `json:"array_helper_protocol_version,omitempty"`
@@ -88,8 +93,14 @@ func newNativeBirthNonce() (string, error) {
 	return hex.EncodeToString(nonce[:]), nil
 }
 func (p nativeBirthPolicy) validate() error {
+	if e := validateNativePrewarm(p); e != nil {
+		return e
+	}
+	if e := guestPagePoolReferenceValid(p.GuestPagePoolProtocolVersion, p.GuestPagePoolPolicySHA256); e != nil {
+		return e
+	}
 	abi, err := nativeBirthABIForPG(p.PGmajor)
-	if err != nil || p.ProtocolVersion != 1 || p.Scope != nativeBirthPolicyScope ||
+	if err != nil || !p.providerVersionValid() ||
 		p.PageBytes != abi.pageBytes || p.ElementBytes != abi.elementBytes ||
 		p.MaxBuffers == 0 || p.MaxBuffers > 0x7fffffff || p.StartupBuffers == 0 || p.StartupBuffers > p.MaxBuffers {
 		return fmt.Errorf("unsupported original native birth ABI or geometry")
@@ -161,6 +172,13 @@ func (b nativeBirthSourceBinding) expected(nonce string, as control.Uint64) (nat
 	e.MaxBuffers = b.Policy.MaxBuffers
 	e.PageBytes = b.Policy.PageBytes
 	e.ElementBytes = b.Policy.ElementBytes
+	if !b.Policy.ArrayProvider.empty() {
+		e.ProtocolVersion = 2
+		e.ArrayProvider = "hugetlb"
+		for i, page := range b.Policy.ArrayProvider.PageBytes {
+			e.ArrayPageBytes[i] = uint64(page)
+		}
+	}
 	_, _, err = e.geometry()
 	return e, err
 }
@@ -186,6 +204,12 @@ func decodeNativeBirthSource(runtimeRaw, policyRaw, manifestRaw []byte) (nativeB
 	if p.validate() != nil || p.RuntimeDocumentSHA256 != physicalDigest(runtimeRaw) || p.ResourceSourceSHA256 != document.SourceSHA256 || p.BuildManifestSHA256 != physicalDigest(manifestRaw) {
 		return out, fmt.Errorf("native birth exact original source binding differs")
 	}
+	if err := validateGuestPagePoolNativeRuntime(runtimeRaw, source, p); err != nil {
+		return out, err
+	}
+	if e := validateNativePrewarmBudget(p, source.Limits); e != nil {
+		return out, e
+	}
 	var m nativeBirthBuildManifest
 	if err := json.Unmarshal(manifestRaw, &m); err != nil {
 		return out, err
@@ -194,7 +218,7 @@ func decodeNativeBirthSource(runtimeRaw, policyRaw, manifestRaw []byte) (nativeB
 		return out, fmt.Errorf("native birth pre-main build ABI differs")
 	}
 	if p.ArrayHelperProtocolVersion != 0 {
-		if m.ArrayHelper == nil || m.ArrayHelper.Path != p.ArrayHelperPath || m.ArrayHelper.SHA256 != p.ArrayHelperELFSHA256 {
+		if m.ArrayHelper == nil || m.ArrayHelper.Path != p.ArrayHelperPath || m.ArrayHelper.SHA256 != p.ArrayHelperELFSHA256 || m.ArrayHelper.ProtocolVersion != p.ArrayHelperProtocolVersion {
 			return out, fmt.Errorf("native helper original build entry differs from policy")
 		}
 	} else if m.ArrayHelper != nil {
@@ -210,6 +234,11 @@ func decodeNativeBirthSource(runtimeRaw, policyRaw, manifestRaw []byte) (nativeB
 	out = nativeBirthSource{resource: source, manifest: m, binding: nativeBirthSourceBinding{Policy: p, PolicySHA256: physicalDigest(policyRaw), BinarySHA256: binary}}
 	if _, err := out.binding.expected(strings.Repeat("01", 32), source.Limits.AddressSpaceMaxBytes); err != nil {
 		return nativeBirthSource{}, err
+	}
+	if !p.ArrayProvider.empty() {
+		if err := p.ArrayProvider.validateBudget(p.StartupBuffers, p.ElementBytes, source.Limits); err != nil {
+			return nativeBirthSource{}, err
+		}
 	}
 	return out, nil
 }

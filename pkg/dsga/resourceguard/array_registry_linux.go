@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strconv"
@@ -320,8 +321,17 @@ func arrayRegistryOpenMappings(procfd int, pidfd int, request arrayRegistryWireR
 		files[i] = os.NewFile(uintptr(fd), "original-array-shmem")
 		var st unix.Stat_t
 		var fs unix.Statfs_t
-		if unix.Fstat(fd, &st) != nil || unix.Fstatfs(fd, &fs) != nil || fs.Type != unix.TMPFS_MAGIC || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Ino != inode || uint64(unix.Major(st.Dev)) != major || uint64(unix.Minor(st.Dev)) != minor || st.Size != int64(r.Mapped) || seen[[2]uint64{st.Dev, st.Ino}] {
+		if unix.Fstat(fd, &st) != nil || unix.Fstatfs(fd, &fs) != nil || (request.wireVersion() == 1 && fs.Type != unix.TMPFS_MAGIC || request.wireVersion() == 2 && (fs.Type != unix.HUGETLBFS_MAGIC || uint64(fs.Bsize) != r.Page)) || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Ino != inode || uint64(unix.Major(st.Dev)) != major || uint64(unix.Minor(st.Dev)) != minor || st.Size != int64(r.Mapped) || seen[[2]uint64{st.Dev, st.Ino}] {
 			return cleanup(fmt.Errorf("array original backing identity/span differs"))
+		}
+		if request.wireVersion() == 2 {
+			seals, e := unix.FcntlInt(uintptr(fd), unix.F_GET_SEALS, 0)
+			if e != nil || seals&(unix.F_SEAL_GROW|unix.F_SEAL_SHRINK) != (unix.F_SEAL_GROW|unix.F_SEAL_SHRINK) {
+				return cleanup(fmt.Errorf("original huge backing seals differ"))
+			}
+			if e = arrayRegistryHugeSmaps(procfd, r); e != nil {
+				return cleanup(e)
+			}
 		}
 		seen[[2]uint64{st.Dev, st.Ino}] = true
 		identities[i] = arrayPopulateFile{Device: control.Uint64(st.Dev), Inode: control.Uint64(st.Ino), FileBytes: control.Uint64(st.Size)}
@@ -330,4 +340,74 @@ func arrayRegistryOpenMappings(procfd int, pidfd int, request arrayRegistryWireR
 		return cleanup(err)
 	}
 	return files, identities, nil
+}
+
+// 精确原VMA的内核页型和NORESERVE，不能从PG报文或memfd名字推断。
+func arrayRegistryHugeSmaps(procfd int, r arrayRegistryWireRange) error {
+	fd, err := unix.Openat(procfd, "smaps", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(fd), "original-array-smaps")
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, (8<<20)+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > 8<<20 {
+		return fmt.Errorf("original smaps exceeds bound")
+	}
+	return arrayRegistryHugeSmapsText(string(raw), r)
+}
+func arrayRegistryHugeSmapsText(raw string, r arrayRegistryWireRange) error {
+	name := strconv.FormatUint(r.Base, 16) + "-" + strconv.FormatUint(r.Base+r.Mapped, 16)
+	active, found, page, flags := false, 0, false, false
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if strings.Contains(fields[0], "-") && !strings.HasSuffix(fields[0], ":") {
+			active = fields[0] == name
+			if active {
+				found++
+			}
+			continue
+		}
+		if !active {
+			continue
+		}
+		if fields[0] == "KernelPageSize:" {
+			if len(fields) != 3 || fields[2] != "kB" || page {
+				return fmt.Errorf("original huge page size duplicated/malformed")
+			}
+			kb, err := strconv.ParseUint(fields[1], 10, 64)
+			if err != nil || kb != r.Page/1024 {
+				return fmt.Errorf("original huge page size differs")
+			}
+			page = true
+		}
+		if fields[0] == "VmFlags:" {
+			if flags {
+				return fmt.Errorf("original huge VMA flags duplicated")
+			}
+			ht, nr := false, false
+			for _, flag := range fields[1:] {
+				if flag == "ht" {
+					ht = true
+				}
+				if flag == "nr" {
+					nr = true
+				}
+			}
+			if !ht || !nr {
+				return fmt.Errorf("original huge VMA lacks actual HugeTLB/NORESERVE")
+			}
+			flags = true
+		}
+	}
+	if found != 1 || !page || !flags {
+		return fmt.Errorf("original huge VMA facts absent/ambiguous")
+	}
+	return nil
 }

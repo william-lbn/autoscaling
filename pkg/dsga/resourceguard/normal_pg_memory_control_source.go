@@ -157,6 +157,12 @@ func normalPGMemoryControlReviewBundle(bundle nativeFilterAuditBundle) error {
 			return err
 		}
 		for _, call := range normalPGMemoryControlDeniedSyscalls {
+			if call.Number == 319 && bundle.Request.Original.wireVersion() == 2 && kind < 2 {
+				if err := nativeArrayProviderReviewMemfd(p, bundle.Request.Original.granule(0)); err != nil {
+					return err
+				}
+				continue
+			}
 			result, reads, err := normalPGMemoryControlEvaluate(p, call.Number, [6]uint64{})
 			if err != nil || result != 0x50001 || reads != 0 {
 				return fmt.Errorf("PG program%d does not unconditionally deny %s: action=%#x args=%#x: %v", kind+1, call.Name, result, reads, err)
@@ -174,6 +180,145 @@ func normalPGMemoryControlReviewBundle(bundle nativeFilterAuditBundle) error {
 				return fmt.Errorf("PG final/child must deny recvmsg")
 			}
 		}
+	}
+	return nil
+}
+
+// 对固定nr/arch下的全部flags64路径做保守符号执行；不是args=0或单bit采样。
+// 所有ALLOW必须被两个32位精确相等约束钉到原Huge flags。允许其他参数读取、
+// flag算术/不支持指令或路径过多都拒绝；程序仍须原C完整字节+实际Kernel安装审计。
+func nativeArrayProviderReviewMemfd(p []nativeFilterInstruction, page uint64) error {
+	if page < 2<<20 || page > 1<<30 || page&(page-1) != 0 {
+		return fmt.Errorf("original provider granule invalid")
+	}
+	if e := normalPGMemoryControlValidateProgram(p); e != nil {
+		return e
+	}
+	shift := uint32(0)
+	for n := page; n > 1; n >>= 1 {
+		shift++
+	}
+	want := [2]uint32{7 | (shift << 26), 0}
+	type word struct {
+		known    bool
+		value    uint32
+		excluded map[uint32]bool
+	}
+	type state struct {
+		pc       int
+		kind     uint8
+		constant uint32
+		words    [2]word
+	}
+	queue := []state{{}}
+	allowed := false
+	visited := 0
+	cloneExclude := func(in map[uint32]bool, k uint32) map[uint32]bool {
+		next := make(map[uint32]bool, len(in)+1)
+		for n, v := range in {
+			next[n] = v
+		}
+		next[k] = true
+		return next
+	}
+	for len(queue) > 0 {
+		if visited > 65536 || len(queue) > 4096 {
+			return fmt.Errorf("provider flags proof exceeds finite bound")
+		}
+		visited++
+		s := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		if s.pc < 0 || s.pc >= len(p) {
+			return fmt.Errorf("provider flags path out of program")
+		}
+		in := p[s.pc]
+		s.pc++
+		switch in.Code {
+		case 0x20:
+			switch in.K {
+			case 0:
+				s.kind = 0
+				s.constant = 319
+			case 4:
+				s.kind = 0
+				s.constant = 0xc000003e
+			case 24:
+				s.kind = 1
+			case 28:
+				s.kind = 2
+			default:
+				return fmt.Errorf("provider flags path reads foreign argument/IP")
+			}
+			queue = append(queue, s)
+		case 0x00:
+			s.kind = 0
+			s.constant = in.K
+			queue = append(queue, s)
+		case 0x05:
+			s.pc += int(in.K)
+			queue = append(queue, s)
+		case 0x15, 0x25, 0x35, 0x45:
+			if s.kind == 0 {
+				yes := false
+				switch in.Code {
+				case 0x15:
+					yes = s.constant == in.K
+				case 0x25:
+					yes = s.constant > in.K
+				case 0x35:
+					yes = s.constant >= in.K
+				case 0x45:
+					yes = s.constant&in.K != 0
+				}
+				if yes {
+					s.pc += int(in.JT)
+				} else {
+					s.pc += int(in.JF)
+				}
+				queue = append(queue, s)
+				continue
+			}
+			if in.Code != 0x15 {
+				return fmt.Errorf("provider flags are not exact equality")
+			}
+			i := int(s.kind - 1)
+			w := s.words[i]
+			if w.known {
+				if w.value == in.K {
+					s.pc += int(in.JT)
+				} else {
+					s.pc += int(in.JF)
+				}
+				queue = append(queue, s)
+				continue
+			}
+			if !w.excluded[in.K] {
+				yes := s
+				yes.pc += int(in.JT)
+				yes.words[i] = word{known: true, value: in.K}
+				queue = append(queue, yes)
+			}
+			no := s
+			no.pc += int(in.JF)
+			no.words[i].excluded = cloneExclude(w.excluded, in.K)
+			queue = append(queue, no)
+		case 0x06:
+			if in.K == 0x7fff0000 {
+				for i, w := range s.words {
+					if !w.known || w.value != want[i] {
+						return fmt.Errorf("provider memfd allows non-original flags")
+					}
+				}
+				allowed = true
+			} else if in.K != 0x50001 {
+				return fmt.Errorf("provider memfd terminal unsupported")
+			}
+		default:
+			return fmt.Errorf("provider flags proof unsupported instruction")
+		}
+	}
+	if !allowed {
+		return fmt.Errorf("provider exact original memfd unavailable")
 	}
 	return nil
 }
