@@ -94,7 +94,7 @@ func TestReadyBootstrapStillCannotEnterLegacyScalingSideEffects(t *testing.T) {
 	p := newTestParams(t)
 	_, vm, secret := controllerBootstrapInputs(t)
 	vm.Status.Phase = vmv1.VmScaling
-	p.r.APIReader = fake.NewClientBuilder().WithScheme(p.r.Scheme).WithObjects(secret).Build()
+	p.r.APIReader = fake.NewClientBuilder().WithScheme(p.r.Scheme).WithObjects(secret, vm).Build()
 	require.ErrorContains(t, p.r.doReconcile(p.ctx, vm), "sysfs CPU mode")
 }
 

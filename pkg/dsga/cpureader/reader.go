@@ -74,8 +74,13 @@ func (r *Reader) frame(ctx context.Context, binding journal.Binding, compute str
 		(vm.Status.Phase != vmv1.VmRunning && vm.Status.Phase != vmv1.VmScaling && vm.Status.Phase != vmv1.VmPending) {
 		return f, errors.Join(heldErr, fmt.Errorf("current original CPU VM is absent, historical or changing identity"))
 	}
-	if _, err = journal.Inspect(vm, binding); err != nil {
-		return f, err
+	original, inspectErr := journal.Inspect(vm, binding)
+	if inspectErr != nil {
+		return f, inspectErr
+	}
+	originalState := original.State()
+	if originalState.Migration != nil && originalState.Migration.SourceNoResumeIntentSequence != 0 {
+		return f, ErrPending
 	}
 	maximum, committed, err := vm.Spec.DSGARuntimeCPUBudget()
 	if err != nil {

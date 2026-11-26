@@ -332,6 +332,11 @@ func (r *VMReconciler) doReconcile(ctx context.Context, vm *vmv1.VirtualMachine)
 	} else if held {
 		return nil
 	}
+	if blocked, err := r.fenceLegacyMigrationSource(ctx, vm); err != nil {
+		return err
+	} else if blocked {
+		return nil
+	}
 	if vm.Spec.DSGABootstrap != nil {
 		if err := readyBootstrapInputs(ctx, r.APIReader, vm, false); err != nil {
 			return err
