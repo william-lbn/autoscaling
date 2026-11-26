@@ -31,6 +31,9 @@ type NormalSplitTopologyPolicy struct {
 	RuntimeDocumentSHA256       string         `json:"runtime_document_sha256"`
 	ResourceSourceSHA256        string         `json:"resource_source_sha256"`
 	PrivateMemoryMaxBytes       control.Uint64 `json:"private_memory_max_bytes"`
+	// policy5：原可信P0，已包括静态预热PG reserve；不是RSS，也不能再相加一次。
+	// 私有cap的后续变化必须经过原quota v3；本字段自身不授予任何写入/释放资格。
+	PrivateBaseFloorBytes       control.Uint64 `json:"private_base_floor_bytes,omitempty"`
 	InitialArraysMemoryMaxBytes control.Uint64 `json:"initial_arrays_memory_max_bytes"`
 	PrivatePidsMaxTasks         control.Uint64 `json:"private_pids_max_tasks"`
 }
@@ -38,12 +41,19 @@ type NormalSplitTopologyPolicy struct {
 func (p NormalSplitTopologyPolicy) validate() error {
 	legacy := (p.ProtocolVersion == 1 && p.MemoryOriginProtocolVersion == 0 || p.ProtocolVersion == 2 && p.MemoryOriginProtocolVersion == 1 || p.ProtocolVersion == 3 && p.MemoryOriginProtocolVersion == 2) && p.PhysicalProfileID == NormalSplitV1PhysicalKernelProfileID
 	metaRef, metaErr := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
-	metadata := p.ProtocolVersion == 4 && p.MemoryOriginProtocolVersion == 2 && p.PhysicalProfileID == NormalSplitMetadataV1PhysicalKernelProfileID && metaErr == nil && metaRef.StrictPageCounterIRQBoundary() && metaRef.ControlMetadataGuard()
+	metadata := (p.ProtocolVersion == 4 || p.ProtocolVersion == 5) && p.MemoryOriginProtocolVersion == 2 && p.PhysicalProfileID == NormalSplitMetadataV1PhysicalKernelProfileID && metaErr == nil && metaRef.StrictPageCounterIRQBoundary() && metaRef.ControlMetadataGuard()
 	if !(legacy || metadata) || p.Scope != normalSplitScope ||
 		!physicalDigestValid(p.RuntimeDocumentSHA256) || !physicalDigestValid(p.ResourceSourceSHA256) ||
 		p.PrivateMemoryMaxBytes == 0 || p.InitialArraysMemoryMaxBytes == 0 || uint64(p.PrivateMemoryMaxBytes)%(64<<10) != 0 || uint64(p.InitialArraysMemoryMaxBytes)%(64<<10) != 0 ||
 		uint64(p.PrivateMemoryMaxBytes) >= math.MaxInt64 || uint64(p.InitialArraysMemoryMaxBytes) >= math.MaxInt64 || p.PrivatePidsMaxTasks == 0 || p.PrivatePidsMaxTasks >= control.Uint64(math.MaxInt64) || uint64(p.PrivateMemoryMaxBytes) > math.MaxInt64-uint64(p.InitialArraysMemoryMaxBytes) {
 		return fmt.Errorf("invalid original normal split topology policy")
+	}
+	if p.ProtocolVersion == 5 {
+		if p.PrivateBaseFloorBytes == 0 || p.PrivateBaseFloorBytes > p.PrivateMemoryMaxBytes || uint64(p.PrivateBaseFloorBytes)%(64<<10) != 0 {
+			return fmt.Errorf("cache policy5 requires original finite aligned private floor")
+		}
+	} else if p.PrivateBaseFloorBytes != 0 {
+		return fmt.Errorf("legacy split policy cannot carry cache private floor")
 	}
 	return nil
 }
@@ -59,8 +69,12 @@ func (p *NormalSplitTopologyPolicy) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	_, hasOrigin := fields["memory_origin_protocol_version"]
-	if n.ProtocolVersion == 1 && hasOrigin || (n.ProtocolVersion == 2 || n.ProtocolVersion == 3 || n.ProtocolVersion == 4) && !hasOrigin {
+	if n.ProtocolVersion == 1 && hasOrigin || (n.ProtocolVersion == 2 || n.ProtocolVersion == 3 || n.ProtocolVersion == 4 || n.ProtocolVersion == 5) && !hasOrigin {
 		return fmt.Errorf("memory origin protocol requires explicit original versioned policy")
+	}
+	_, hasFloor := fields["private_base_floor_bytes"]
+	if n.ProtocolVersion == 5 && !hasFloor || n.ProtocolVersion != 5 && hasFloor {
+		return fmt.Errorf("private floor requires explicit cache policy5")
 	}
 	if err := n.validate(); err != nil {
 		return err
@@ -342,7 +356,7 @@ func (g *Guard) normalSplitLocked(ctx context.Context, in normalSplitInputs, op 
 		if e != nil || string(canonical) != string(done) || complete.ProtocolVersion != 1 || complete.Scope != normalSplitScope || complete.IntentSHA256 != physicalDigest(raw) || splitStable(intent.Original, complete.Observed) != nil || splitEmpty(complete.Observed) != nil || splitPlaced(in.policy, complete.Observed) != nil || complete.Observed.Arrays.MemoryMaxBytes != in.policy.InitialArraysMemoryMaxBytes {
 			return unknown(fmt.Errorf("original split completion differs"))
 		}
-		if err := splitPlaced(in.policy, current); err != nil {
+		if err := normalSplitRuntimePlacedLocked(s, history, in.policy, current); err != nil {
 			return unknown(err)
 		}
 		if !splitSameNode(*complete.Observed.Private, *current.Private) || !splitSameNode(*complete.Observed.Arrays, *current.Arrays) {

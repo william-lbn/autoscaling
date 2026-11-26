@@ -23,7 +23,7 @@ func (r *record) validateNormalSplitQuotaState() error {
 		return nil
 	}
 	q := r.NormalSplitQuota
-	if r.Version != 3 || q.ProtocolVersion != 1 || q.Command.Validate() != nil || !physicalDigestValid(q.IntentSHA256) || r.Original == nil || r.Bootstrap == nil || !r.Bootstrap.Applied || q.Command.Identity != r.Identity || q.Command.IssuerEpoch > r.Floor || q.Command.Revision > r.Original.Revision {
+	if r.Version != 3 || (q.ProtocolVersion != 1 && q.ProtocolVersion != 3) || q.Command.Validate() != nil || !physicalDigestValid(q.IntentSHA256) || r.Original == nil || r.Bootstrap == nil || !r.Bootstrap.Applied || q.Command.Identity != r.Identity || q.Command.IssuerEpoch > r.Floor || q.Command.Revision > r.Original.Revision {
 		return fmt.Errorf("quota record original reference differs")
 	}
 	if q.Command.PidsMaxTasks != r.taskLimit() || q.Command.SystemMemoryMaxBytes != r.systemLimit() || q.Command.AddressSpaceMaxBytes != r.addressSpaceLimit() {

@@ -27,16 +27,17 @@ var normalSplitQuotaStages = [...]string{"pending", "first-applied", "second-app
 // 全部字段是Root完整来源检查后固定的原意图，不能直接由HTTP/PG JSON构造授权。
 // P固定；缩容先A再N，扩容先N再A。F与counter是连续来源上界，不是current/RSS。
 type normalSplitQuotaOriginal struct {
-	Command               Command                     `json:"command"`
-	SourceSHA256          string                      `json:"source_sha256"`
-	SplitIntentSHA256     string                      `json:"split_intent_sha256"`
-	SplitCompletionSHA256 string                      `json:"split_completion_sha256"`
-	PGRequestSHA256       string                      `json:"pg_request_sha256"`
-	MappingGeneration     control.Uint64              `json:"mapping_generation"`
-	Original              NormalSplitTopologySnapshot `json:"original"`
-	TargetArraysBytes     control.Uint64              `json:"target_arrays_bytes"`
-	ForceUpperBytes       control.Uint64              `json:"force_upper_bytes"`
-	CounterGapBytes       control.Uint64              `json:"counter_gap_bytes"`
+	CacheAllocation       *normalSplitCacheQuotaOriginal `json:"cache_allocation,omitempty"`
+	Command               Command                        `json:"command"`
+	SourceSHA256          string                         `json:"source_sha256"`
+	SplitIntentSHA256     string                         `json:"split_intent_sha256"`
+	SplitCompletionSHA256 string                         `json:"split_completion_sha256"`
+	PGRequestSHA256       string                         `json:"pg_request_sha256"`
+	MappingGeneration     control.Uint64                 `json:"mapping_generation"`
+	Original              NormalSplitTopologySnapshot    `json:"original"`
+	TargetArraysBytes     control.Uint64                 `json:"target_arrays_bytes"`
+	ForceUpperBytes       control.Uint64                 `json:"force_upper_bytes"`
+	CounterGapBytes       control.Uint64                 `json:"counter_gap_bytes"`
 }
 
 func (v normalSplitQuotaOriginal) validate() error {
@@ -59,6 +60,9 @@ func (v normalSplitQuotaOriginal) validate() error {
 	}
 	if v.TargetArraysBytes == 0 || uint64(v.TargetArraysBytes) >= math.MaxInt64 || uint64(v.TargetArraysBytes)%(64<<10) != 0 || uint64(v.Command.MemoryMaxBytes)%(64<<10) != 0 || v.Command.PidsMaxTasks != n.PidsMaxTasks {
 		return fmt.Errorf("quota target changes original task profile or alignment")
+	}
+	if v.CacheAllocation != nil {
+		return normalSplitCacheQuotaValidate(v)
 	}
 	sum, e := normalInflightSum(uint64(p.MemoryMaxBytes), uint64(v.TargetArraysBytes), uint64(v.ForceUpperBytes), uint64(v.CounterGapBytes))
 	if e != nil || sum > uint64(v.Command.MemoryMaxBytes) {
@@ -109,8 +113,8 @@ type normalSplitQuotaEntry struct {
 }
 type normalSplitQuotaWitness struct {
 	Directory [4]uint64
-	FileIDs   [4][3]uint64
-	SHA       [4]string
+	FileIDs   [5][3]uint64
+	SHA       [5]string
 }
 type normalSplitQuotaJournal struct{ durable sync.Map }
 
@@ -145,16 +149,39 @@ func normalSplitQuotaRead(s *lockedState, key string) (normalSplitQuotaOriginal,
 		return fail(fmt.Errorf("quota original state identity invalid"))
 	}
 	w.Directory = [4]uint64{dir.Dev, dir.Ino, lock.Dev, lock.Ino}
+	pending, has, e := s.readPhysicalFile(normalSplitQuotaName(key, "pending"))
+	if e != nil {
+		return fail(e)
+	}
+	if !has {
+		for _, stage := range []string{"first-applied", "second-applied", "third-applied", "complete"} {
+			if _, exists, e := s.readPhysicalFile(normalSplitQuotaName(key, stage)); e != nil || exists {
+				return fail(errors.Join(e, fmt.Errorf("quota phase lacks original pending")))
+			}
+		}
+		return original, 0, w, nil
+	}
+	var first normalSplitQuotaEntry
+	if control.UnmarshalObjectBounded(pending, &first, 256<<10, 65536) != nil || first.Original.validate() != nil {
+		return fail(fmt.Errorf("quota pending source invalid"))
+	}
+	original = first.Original
+	stages := normalSplitQuotaStageList(original)
+	if original.CacheAllocation == nil {
+		if _, found, e := s.readPhysicalFile(normalSplitQuotaName(key, "third-applied")); e != nil || found {
+			return fail(errors.Join(e, fmt.Errorf("legacy quota cannot carry P phase")))
+		}
+	}
 	count := 0
 	prev := ""
 	gap := false
-	for i, stage := range normalSplitQuotaStages {
+	for i, stage := range stages {
 		name := normalSplitQuotaName(key, stage)
-		raw, found, e := s.readPhysicalFile(name)
+		raw, has, e := s.readPhysicalFile(name)
 		if e != nil {
 			return fail(e)
 		}
-		if !found {
+		if !has {
 			gap = true
 			continue
 		}
@@ -162,21 +189,16 @@ func normalSplitQuotaRead(s *lockedState, key string) (normalSplitQuotaOriginal,
 			return fail(fmt.Errorf("quota phase has missing original prefix"))
 		}
 		var entry normalSplitQuotaEntry
-		if control.UnmarshalObjectBounded(raw, &entry, 256<<10, 65536) != nil || entry.ProtocolVersion != 1 || entry.Scope != normalSplitQuotaScope || entry.Stage != stage || entry.PreviousSHA256 != prev || entry.Original.validate() != nil || normalSplitQuotaKey(entry.Original) != key {
-			return fail(fmt.Errorf("quota phase binding invalid"))
+		if control.UnmarshalObjectBounded(raw, &entry, 256<<10, 65536) != nil || entry.ProtocolVersion != normalSplitQuotaEntryVersion(original) || entry.Scope != normalSplitQuotaEntryScope(original) || entry.Stage != stage || entry.PreviousSHA256 != prev || entry.Original.validate() != nil || normalSplitQuotaKey(entry.Original) != key || !reflect.DeepEqual(original, entry.Original) {
+			return fail(fmt.Errorf("quota phase original binding invalid"))
 		}
 		canonical, e := json.Marshal(entry)
 		if e != nil || !bytes.Equal(raw, canonical) {
 			return fail(fmt.Errorf("quota phase bytes not canonical"))
 		}
-		if i == 0 {
-			original = entry.Original
-		} else if !reflect.DeepEqual(original, entry.Original) {
-			return fail(fmt.Errorf("quota phase changed original intent"))
-		}
 		var st unix.Stat_t
 		if unix.Fstatat(int(s.dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Uid != 0 || st.Mode&0077 != 0 {
-			return fail(fmt.Errorf("quota phase inode is not private"))
+			return fail(fmt.Errorf("quota phase inode not private"))
 		}
 		w.FileIDs[i] = [3]uint64{st.Dev, st.Ino, uint64(st.Size)}
 		w.SHA[i] = physicalDigest(raw)
@@ -214,7 +236,7 @@ func normalSplitQuotaKeys(s *lockedState) ([]string, error) {
 			return nil, errors.Join(ErrUnknown, fmt.Errorf("foreign quota journal"))
 		}
 		valid := false
-		for _, stage := range normalSplitQuotaStages {
+		for _, stage := range []string{"pending", "first-applied", "second-applied", "third-applied", "complete"} {
 			valid = valid || stage == parts[1]
 		}
 		if !valid {
@@ -236,11 +258,11 @@ func (g *Guard) rejectNormalSplitQuotaPendingLocked(s *lockedState) error {
 	}
 	j := g.normalSplitQuotaJournal()
 	for _, key := range keys {
-		_, count, w, e := normalSplitQuotaRead(s, key)
+		original, count, w, e := normalSplitQuotaRead(s, key)
 		if e != nil {
 			return e
 		}
-		if count != 4 {
+		if count != normalSplitQuotaCompleteCount(original) {
 			return errors.Join(ErrUnknown, fmt.Errorf("original quota is pending"))
 		}
 		if _, ok := j.durable.Load(w); !ok {
@@ -251,6 +273,18 @@ func (g *Guard) rejectNormalSplitQuotaPendingLocked(s *lockedState) error {
 }
 
 func normalSplitQuotaMatches(v normalSplitQuotaOriginal, now NormalSplitTopologySnapshot, firstDone, secondDone bool) error {
+	if v.CacheAllocation != nil {
+		if !firstDone || !secondDone {
+			return ErrUnknown
+		}
+		return normalSplitCacheQuotaMatches(v, now, 3)
+	}
+	if v.CacheAllocation != nil {
+		if !firstDone || !secondDone {
+			return fmt.Errorf("P/A/N requires exact three-domain stage")
+		}
+		return normalSplitCacheQuotaMatches(v, now, 3)
+	}
 	if splitStable(v.Original, now) != nil || now.Private == nil || now.Arrays == nil || !splitSameNode(*v.Original.Private, *now.Private) || !splitSameNode(*v.Original.Arrays, *now.Arrays) {
 		return fmt.Errorf("quota original cgroup inode drift")
 	}
@@ -288,9 +322,15 @@ func normalSplitQuotaMatches(v normalSplitQuotaOriginal, now NormalSplitTopology
 // 私有有界事务，只由完整normal生产信封消费者交入opaque授权，不输出VM许可。
 // 普通Apply的原降限拒绝保持；本函数不改state.json/Held，交接由独立handoff完成。
 func (g *Guard) normalSplitQuotaLocked(ctx context.Context, s *lockedState, r *record, auth normalSplitQuotaAuthorization, mode string, disk normalSplitQuotaIO) (NormalSplitTopologySnapshot, error) {
+	if auth.original.CacheAllocation != nil {
+		return g.normalSplitCacheQuotaLocked(ctx, s, r, auth, mode, disk)
+	}
 	var zero NormalSplitTopologySnapshot
 	unknown := func(e error) (NormalSplitTopologySnapshot, error) { return zero, errors.Join(ErrUnknown, e) }
 	v := auth.original
+	if v.CacheAllocation != nil {
+		return g.normalSplitCacheQuotaLocked(ctx, s, r, auth, mode, disk)
+	}
 	if ctx == nil || auth.check == nil || v.validate() != nil || mode != "apply" && mode != "observe" && mode != "replay" {
 		return unknown(fmt.Errorf("quota original authorization or action missing"))
 	}
@@ -320,7 +360,7 @@ func (g *Guard) normalSplitQuotaLocked(ctx context.Context, s *lockedState, r *r
 			continue
 		}
 		prior, count, w, e := normalSplitQuotaRead(s, other)
-		if e != nil || count != 4 {
+		if e != nil || count != normalSplitQuotaCompleteCount(prior) {
 			return unknown(fmt.Errorf("another quota intent is pending: %v", e))
 		}
 		if _, ok := j.durable.Load(w); !ok {

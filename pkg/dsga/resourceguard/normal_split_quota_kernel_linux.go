@@ -15,12 +15,20 @@ import (
 // 固定路径+原inode目录FD下打开memory.max；不改P/pids/swap，不接任何请求路径。
 // 调用者必须持原resource flock。同步write期间不提前返回或放锁。
 func (k *linuxKernel) normalSplitQuotaWrite(name string, expected normalSplitNode, target control.Uint64) error {
+	return k.normalSplitQuotaWriteFile(name, expected, target, false)
+}
+func (k *linuxKernel) normalSplitCacheQuotaWrite(name string, expected normalSplitNode, target control.Uint64) error {
+	return k.normalSplitQuotaWriteFile(name, expected, target, true)
+}
+func (k *linuxKernel) normalSplitQuotaWriteFile(name string, expected normalSplitNode, target control.Uint64, private bool) error {
 	if target == 0 || uint64(target) >= math.MaxInt64 || uint64(target)%(64<<10) != 0 {
 		return fmt.Errorf("quota target outside finite aligned profile")
 	}
 	path := pgCgroup
 	if name == "arrays" {
 		path += "/arrays"
+	} else if private && name == "private" {
+		path += "/private"
 	} else if name != "normal" {
 		return fmt.Errorf("quota cannot write private or arbitrary cgroup")
 	}
