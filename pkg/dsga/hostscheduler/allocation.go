@@ -29,7 +29,7 @@ func (s *Service) allocation(ctx context.Context, n NodeConfig, expected *core.P
 	if expected == nil || expected.UID == "" || expected.ResourceVersion == "" {
 		return nil, none, nil, fmt.Errorf("original Pod UID/resourceVersion is required")
 	}
-	pod, err := s.core.Pods(expected.Namespace).Get(ctx, expected.Name, metav1.GetOptions{})
+	pod, err := s.readAllocationPod(ctx, n, expected.Namespace, expected.Name)
 	if err != nil {
 		return nil, none, nil, err
 	}
@@ -73,6 +73,9 @@ func (s *Service) allocation(ctx context.Context, n NodeConfig, expected *core.P
 		if err != nil {
 			return nil, none, nil, err
 		}
+		if err := deriveHostMemoryAllocation(n, pod, nil, &p); err != nil {
+			return nil, none, nil, err
+		}
 		return pod.DeepCopy(), p, nil, nil
 	}
 	controller := metav1.GetControllerOf(pod)
@@ -97,7 +100,7 @@ func (s *Service) allocation(ctx context.Context, n NodeConfig, expected *core.P
 	if !exact || slot <= 0 || slots.Min == 0 || slots.Use < slots.Min || slots.Max < slots.Use || uint64(slots.Max) > uint64(math.MaxInt64)/uint64(slot) {
 		return nil, none, nil, fmt.Errorf("original VM memory geometry is invalid")
 	}
-	if vm.Spec.DSGABootstrap != nil && vm.Spec.DSGABootstrap.RuntimeContractVersion == vmv1.RuntimeContractFixedCPU &&
+	if vm.Spec.DSGABootstrap != nil && vmv1.RuntimeHasFixedCPU(vm.Spec.DSGABootstrap.RuntimeContractVersion) &&
 		n.Profile.CPUAccountingVersion != hostguard.CPUAccountingVersion {
 		return nil, none, nil, fmt.Errorf("strict Runtime CPU requires original v11 CPU-accounted Host domain")
 	}
@@ -116,7 +119,7 @@ func (s *Service) allocation(ctx context.Context, n NodeConfig, expected *core.P
 			return nil, none, nil, err
 		}
 		maximum := control.Uint64(uint64(slot) * uint64(slots.Max))
-		if p.HostOverheadBytes > control.Uint64(math.MaxUint64)-maximum || p.PodMemoryLimitBytes < maximum+p.HostOverheadBytes {
+		if vm.Spec.DSGABootstrap.RuntimeContractVersion != vmv1.RuntimeContractHostHuge && (p.HostOverheadBytes > control.Uint64(math.MaxUint64)-maximum || p.PodMemoryLimitBytes < maximum+p.HostOverheadBytes) {
 			return nil, none, nil, fmt.Errorf("managed Pod hardlimit must cover maximum VM plus fixed Host overhead")
 		}
 		if target != 0 {
@@ -169,6 +172,9 @@ func (s *Service) allocation(ctx context.Context, n NodeConfig, expected *core.P
 	p.MemoryBytes = max(p.MemoryBytes, target)
 	if p.MemoryBytes > control.Uint64(uint64(slot)*uint64(slots.Max)) {
 		return nil, none, nil, fmt.Errorf("VM allocation exceeds original maximum memory")
+	}
+	if err := deriveHostMemoryAllocation(n, pod, vm, &p); err != nil {
+		return nil, none, nil, err
 	}
 	copyPod := pod.DeepCopy()
 	if copyPod.Annotations == nil {

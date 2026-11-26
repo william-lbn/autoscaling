@@ -241,6 +241,9 @@ func (e *AutoscaleEnforcer) filterCheck(
 		tmpNode.AddPod(pod)
 	}
 
+	if len(previews) > 0 && !applyHostMemoryPreview(tmpNode, filterPod, previews[0]) {
+		return false
+	}
 	if len(previews) > 0 && !applyHostCPUPreview(tmpNode, filterPod, previews[0]) {
 		return false
 	}

@@ -41,10 +41,13 @@ type Pod struct {
 	Migrating bool
 
 	// Host固定CPU承诺与Guest目标独立；普通Pod已确认0request也由显式版本区分。
-	HostCPUAccountingVersion uint32
-	HostCommittedCPU         vmv1.MilliCPU
-	CPU                      PodResources[vmv1.MilliCPU]
-	Mem                      PodResources[api.Bytes]
+	HostMemoryAccountingVersion uint32
+	HostNormalCommitted         api.Bytes
+	HostGuestMaximum            api.Bytes
+	HostCPUAccountingVersion    uint32
+	HostCommittedCPU            vmv1.MilliCPU
+	CPU                         PodResources[vmv1.MilliCPU]
+	Mem                         PodResources[api.Bytes]
 }
 
 // MarshalLogObject implements zapcore.ObjectMarshaler so that Pod can be used with zap.Object.

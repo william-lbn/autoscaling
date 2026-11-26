@@ -30,6 +30,7 @@ func (s *PluginState) hostCallContext() (context.Context, context.CancelFunc) {
 // 不含Host开销；普通Pod按完整硬limit而非requests。容量不打折memory
 // overcommit；受管VM不再经旧批准/自动迁移流程，防止两套写者相互越过许可。
 func applyHostAllocation(p *state.Pod, allocation hostguard.Placement) {
+	applyHostMemoryAllocation(p, allocation)
 	p.HostCPUAccountingVersion = allocation.CPUAccountingVersion
 	p.HostCommittedCPU = vmv1.MilliCPU(allocation.CommittedCPUMillicores)
 	p.Mem.Reserved = api.Bytes(allocation.MemoryBytes)

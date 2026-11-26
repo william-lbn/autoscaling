@@ -13,11 +13,14 @@ import (
 // resourceVersion 是单次快照的 CAS 条件，不是部署期间必须保持不变的身份。
 const KubernetesSnapshotBootstrap = "kubernetes-current-snapshot-v1"
 const CPUAccountingUpgradeSnapshot = "original-placement-snapshot-v1"
+const MemoryAccountingUpgradeSnapshot = "original-physical-placement-snapshot-v1"
 
 type NodeConfig struct {
-	CPUAccountingUpgradeMode string            `json:"cpu_accounting_upgrade_mode,omitempty"`
-	Binding                  hostguard.Binding `json:"binding"`
-	Profile                  hostguard.Profile `json:"profile"`
+	MemoryAccountingUpgradeMode string                     `json:"memory_accounting_upgrade_mode,omitempty"`
+	SystemHugePools             *[]hostguard.HugePoolBytes `json:"system_huge_pools,omitempty"`
+	CPUAccountingUpgradeMode    string                     `json:"cpu_accounting_upgrade_mode,omitempty"`
+	Binding                     hostguard.Binding          `json:"binding"`
+	Profile                     hostguard.Profile          `json:"profile"`
 	// 旧模式为原持续硬约束系统域；显式 KubernetesBudget 模式下仅为
 	// Allocatable 内额外系统预算，不声称整台 Host 内核绝对硬上界。
 	SystemBytes      control.Uint64                    `json:"system_bytes"`
@@ -38,6 +41,9 @@ func (c Config) Validate(schedulerName string) error {
 		return fmt.Errorf("host domains must contain 1..128 explicit original Nodes")
 	}
 	for i, n := range c.Nodes {
+		if err := validateHostMemoryConfig(n); err != nil {
+			return err
+		}
 		if n.Binding.Validate() != nil || n.Profile.Validate() != nil || n.Profile.SchedulerName != schedulerName || n.SystemBytes == 0 {
 			return fmt.Errorf("invalid original Node domain/profile/system upper bound")
 		}
@@ -49,7 +55,7 @@ func (c Config) Validate(schedulerName string) error {
 			return fmt.Errorf("CPU upgrade requires explicit original-placement snapshot mode")
 		}
 		if n.Profile.CPUAccountingVersion == hostguard.CPUAccountingVersion &&
-			(n.KubernetesBudget == nil || n.KubernetesBudget.ProtocolVersion != 2) {
+			(n.KubernetesBudget == nil || (n.KubernetesBudget.ProtocolVersion != 2 && n.KubernetesBudget.ProtocolVersion != 3)) {
 			return fmt.Errorf("fixed CPU Host profile requires explicit Kubernetes budget policy v2")
 		}
 		if n.KubernetesBudget != nil {

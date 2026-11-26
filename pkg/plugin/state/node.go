@@ -302,7 +302,8 @@ func (n *Node) AddPod(pod Pod) {
 
 	cpu := pod.hostCPU()
 	n.CPU.add(&cpu, pod.Migrating)
-	n.Mem.add(&pod.Mem, pod.Migrating)
+	memory := pod.hostMemory()
+	n.Mem.add(&memory, pod.Migrating)
 	n.pods.Set(pod.UID, pod)
 	if pod.Migratable {
 		n.migratablePods.Set(pod.UID, struct{}{})
@@ -357,7 +358,15 @@ func (n *Node) ReconcilePodReserved(pod *Pod) (done bool) {
 	} else {
 		cpuDone = n.CPU.reconcilePod(&pod.CPU, pod.Migrating)
 	}
-	memDone := n.Mem.reconcilePod(&pod.Mem, pod.Migrating)
+	memDone := false
+	if pod.HostMemoryAccountingVersion == 1 {
+		memDone = pod.Mem.Requested <= pod.HostGuestMaximum
+		if memDone {
+			pod.Mem.Reserved = pod.Mem.Requested
+		}
+	} else {
+		memDone = n.Mem.reconcilePod(&pod.Mem, pod.Migrating)
+	}
 	n.pods.Set(pod.UID, *pod)
 
 	return cpuDone && memDone
@@ -376,7 +385,7 @@ func (n *Node) RemovePod(uid types.UID) (exists bool) {
 	n.pods.Delete(uid)
 	n.migratablePods.Delete(uid)
 	n.CPU.remove(pod.hostCPU(), pod.Migrating)
-	n.Mem.remove(pod.Mem, pod.Migrating)
+	n.Mem.remove(pod.hostMemory(), pod.Migrating)
 	return true
 }
 
