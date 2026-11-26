@@ -141,15 +141,17 @@ type Record struct {
 }
 
 type Model struct {
-	ProtocolVersion uint32         `json:"protocol_version"`
-	VMUID           string         `json:"vm_uid"`
-	Incarnation     string         `json:"incarnation"`
-	Sequence        control.Uint64 `json:"sequence"`
-	Owner           Owner          `json:"owner"`
-	HighWater       *control.Key   `json:"high_water"`
-	Active          *Operation     `json:"active"`
-	History         []Record       `json:"history"`
-	ExpiredResults  control.Uint64 `json:"expired_results"`
+	Migration       *MigrationOperation `json:"migration,omitempty"`
+	RuntimeBinding  *RuntimeBinding     `json:"runtime_binding,omitempty"`
+	ProtocolVersion uint32              `json:"protocol_version"`
+	VMUID           string              `json:"vm_uid"`
+	Incarnation     string              `json:"incarnation"`
+	Sequence        control.Uint64      `json:"sequence"`
+	Owner           Owner               `json:"owner"`
+	HighWater       *control.Key        `json:"high_water"`
+	Active          *Operation          `json:"active"`
+	History         []Record            `json:"history"`
+	ExpiredResults  control.Uint64      `json:"expired_results"`
 	// Guest资源生命周期独立于PG boot。首次只读发现后永久绑定本incarnation；
 	// 历史淘汰/PG重启/接管不能清空。缺字段兼容旧未启用账本，不允许带旧操作
 	// 的账本自动收养当前Guest；跨Guest恢复须显式证明旧资源/VM效果已经关闭。
@@ -415,6 +417,9 @@ func (model Model) Validate() error {
 // validateCore只供顶层和已去除生命周期嵌套的冻结上下文调用。上下文不赋
 // 当前许可；其字节摘要、归属和有界性必须先由validateServiceLifecycle核验。
 func (model Model) validateCore() error {
+	if err := model.validateMigration(); err != nil {
+		return err
+	}
 	if model.RetainedContextSHA256 != "" && (model.ProtocolVersion != 20 || model.ServiceLifecycle != nil || !lifecycleDigest(model.RetainedContextSHA256)) {
 		return fmt.Errorf("retained context digest is not a current model field")
 	}
@@ -572,6 +577,11 @@ func cloneOperation(operation Operation) Operation {
 }
 
 func (model Model) Clone() Model {
+	model.Migration = cloneMigration(model.Migration)
+	if model.RuntimeBinding != nil {
+		copy := *model.RuntimeBinding
+		model.RuntimeBinding = &copy
+	}
 	model.RetainedCoverage = cloneRetainedCoverage(model.RetainedCoverage)
 	if model.ServiceLifecycle != nil {
 		lifecycle := *model.ServiceLifecycle
@@ -833,6 +843,9 @@ func (model Model) Begin(actor Owner, request control.Request, now uint64) (Mode
 	// 只返回已保存事实，不给旧动作新派发权；actor身份仍需上层认证，不来自请求自报。
 	if disposition := model.Lookup(request); disposition != Stale {
 		return model.Clone(), disposition, nil
+	}
+	if model.MigrationBlocksResources() {
+		return model, Busy, nil
 	}
 	if model.ServiceClosure != nil {
 		return model, Busy, nil
