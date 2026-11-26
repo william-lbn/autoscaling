@@ -167,7 +167,7 @@ func inspectClaim(n *core.Node, p Plan, source string, ref budget.ObjectRef, exp
 	if err != nil || h.SourceID != source {
 		return fmt.Errorf("original Host claim is not the complete published Node hold")
 	}
-	if err := m.CheckCPUCapacity(n); err != nil {
+	if err := m.CheckResourceCapacity(n); err != nil {
 		return err
 	}
 	used, usedErr := m.UsedBytes()
@@ -353,21 +353,21 @@ func (s *Store) write(ctx context.Context, n *core.Node, m Model, initialize boo
 // Initialize是明确的分配域引导，不由Load/Reserve失败调用。域外保留必须由
 // 可信Scheduler/平台另行确定；本方法只原子冻结给定值，不给它认证资格。
 func (s *Store) Initialize(ctx context.Context, expectedVersion string, outside control.Uint64) (*Snapshot, error) {
-	return s.initialize(ctx, expectedVersion, outside, nil, nil)
+	return s.initialize(ctx, expectedVersion, outside, nil, nil, nil)
 }
 
 // InitializeAllocations只供显式引导：expectedVersion来自所有者固定的原Node
 // 快照，不在重试中换成当前RV。域内全部已运行Pod必须先按原API来源恢复入参，
 // 同一CAS写完整v3容量域。旧v1/v2的Outside含义不同，不做隐式在线改义升级。
 func (s *Store) InitializeAllocations(ctx context.Context, expectedVersion string, outside control.Uint64, profile Profile, placements []Placement) (*Snapshot, error) {
-	if profile.Validate() != nil || placements == nil || outside == 0 {
+	if profile.Validate() != nil || profile.HostMemoryAccountingVersion != 0 || placements == nil || outside == 0 {
 		return nil, fmt.Errorf("host allocation bootstrap requires complete original profile/Pod snapshot")
 	}
 	rows := slices.Clone(placements)
-	return s.initialize(ctx, expectedVersion, outside, &profile, &rows)
+	return s.initialize(ctx, expectedVersion, outside, &profile, &rows, nil)
 }
 
-func (s *Store) initialize(ctx context.Context, expectedVersion string, outside control.Uint64, profile *Profile, placements *[]Placement) (*Snapshot, error) {
+func (s *Store) initialize(ctx context.Context, expectedVersion string, outside control.Uint64, profile *Profile, placements *[]Placement, systemHugePools *[]HugePoolBytes) (*Snapshot, error) {
 	n, err := s.node(ctx)
 	if err != nil {
 		return nil, err
@@ -404,7 +404,11 @@ func (s *Store) initialize(ctx context.Context, expectedVersion string, outside 
 	if profile != nil && profile.CPUAccountingVersion == CPUAccountingVersion {
 		m.ProtocolVersion = 11
 	}
-	if err := m.CheckCPUCapacity(n); err != nil {
+	if profile != nil && profile.HostMemoryAccountingVersion == HostMemoryAccountingVersion {
+		m.ProtocolVersion = 12
+		m.SystemHugePools = systemHugePools
+	}
+	if err := m.CheckResourceCapacity(n); err != nil {
 		return nil, err
 	}
 	used, err := m.UsedBytes()
@@ -436,12 +440,17 @@ func (s *Store) holdPlacementFor(ctx context.Context, snapshot *Snapshot, p Plac
 		// v5允许已停止Pod的行收敛；所有容量写者必须重读不可复用的
 		// 原Pod UID/终态，不能把旧队列项在释放后重新加回。旧v4读者
 		// 不接受v5账本，不能依赖其尚未实现的关闭语义。
-		pod, err := s.core.Pods(p.Namespace).Get(ctx, p.PodName, metav1.GetOptions{})
+		pod, err := s.placementPod(ctx, snapshot.model, p.Namespace, p.PodName)
 		if err != nil {
 			return nil, none, err
 		}
 		if string(pod.UID) != p.PodUID || pod.ResourceVersion == "" || pod.DeletionTimestamp != nil || pod.Status.Phase == core.PodSucceeded || pod.Status.Phase == core.PodFailed || pod.Spec.NodeName != "" && pod.Spec.NodeName != s.binding.NodeName || !slices.Contains(pod.Finalizers, PodProtectionFinalizer) {
 			return nil, none, fmt.Errorf("original Pod is closed, replaced or lacks allocation protection")
+		}
+		if snapshot.model.ProtocolVersion == 12 {
+			if err := validatePlacementPodMemory(p, pod); err != nil {
+				return nil, none, err
+			}
 		}
 		if p.PodMemoryLimitBytes != 0 {
 			actual, err := PodMemoryLimit(pod)
@@ -462,7 +471,7 @@ func (s *Store) holdPlacementFor(ctx context.Context, snapshot *Snapshot, p Plac
 	}
 	m, err := snapshot.model.reservePlacementFor(p, key, total)
 	if err == nil {
-		err = m.CheckCPUCapacity(n)
+		err = m.CheckResourceCapacity(n)
 	}
 	if err != nil {
 		return nil, none, err
@@ -483,7 +492,7 @@ func (s *Store) CheckPlacement(ctx context.Context, snapshot *Snapshot, p Placem
 	if snapshot == nil || snapshot.model.Binding != s.binding || snapshot.model.ProtocolVersion < 3 {
 		return fmt.Errorf("pod allocation requires original initialized v3 Node snapshot")
 	}
-	pod, err := s.core.Pods(p.Namespace).Get(ctx, p.PodName, metav1.GetOptions{})
+	pod, err := s.placementPod(ctx, snapshot.model, p.Namespace, p.PodName)
 	if err != nil {
 		return err
 	}
@@ -494,6 +503,11 @@ func (s *Store) CheckPlacement(ctx context.Context, snapshot *Snapshot, p Placem
 		o := metav1.GetControllerOf(pod)
 		if len(pod.OwnerReferences) != 1 || o == nil || o.APIVersion != "vm.neon.tech/v1" || o.Kind != "VirtualMachine" || o.Name != p.VMName || string(o.UID) != p.VMUID {
 			return fmt.Errorf("original candidate VM controller changed")
+		}
+	}
+	if snapshot.model.ProtocolVersion == 12 {
+		if err := validatePlacementPodMemory(p, pod); err != nil {
+			return err
 		}
 	}
 	if p.PodMemoryLimitBytes != 0 {
@@ -514,7 +528,7 @@ func (s *Store) CheckPlacement(ctx context.Context, snapshot *Snapshot, p Placem
 	}
 	next, err := snapshot.model.reservePlacementFor(p, key, total)
 	if err == nil {
-		err = next.CheckCPUCapacity(node)
+		err = next.CheckResourceCapacity(node)
 	}
 	return err
 }
@@ -606,7 +620,7 @@ func (s *Store) Reserve(ctx context.Context, snapshot *Snapshot, p Plan) (*Snaps
 	if err != nil {
 		return nil, none, err
 	}
-	if err := snapshot.model.CheckCPUCapacity(snapshot.node); err != nil {
+	if err := snapshot.model.CheckResourceCapacity(snapshot.node); err != nil {
 		return nil, none, err
 	}
 	next, held, err := snapshot.model.reserve(actor, p, total)

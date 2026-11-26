@@ -75,7 +75,7 @@ func (s *Store) UpgradeCPUAccounting(ctx context.Context, snapshot *Snapshot, pr
 	if err = next.Validate(); err != nil {
 		return nil, err
 	}
-	if err = next.CheckCPUCapacity(snapshot.node); err != nil {
+	if err = next.CheckResourceCapacity(snapshot.node); err != nil {
 		return nil, err
 	}
 	return s.write(ctx, snapshot.node, next, false)

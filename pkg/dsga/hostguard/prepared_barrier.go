@@ -36,14 +36,15 @@ func barrierPlan(b budget.HostReservationBarrier) Plan {
 func barrierPlanForPlacement(b budget.HostReservationBarrier, p Placement) Plan {
 	plan := barrierPlan(b)
 	plan.PodMemoryLimitBytes = p.PodMemoryLimitBytes
-	return plan
+	return plan.withHostMemory(p)
 }
 
 func samePreparedClosureForPlacement(b budget.HostReservationBarrier, in PreparedClosure, p Placement) bool {
-	if in.Plan.PodMemoryLimitBytes != p.PodMemoryLimitBytes {
+	if in.Plan.PodMemoryLimitBytes != p.PodMemoryLimitBytes || !in.Plan.matchesHostMemory(p) {
 		return false
 	}
 	legacy := in
+	legacy.Plan = legacy.Plan.clearHostMemory()
 	legacy.Plan.PodMemoryLimitBytes = 0
 	return samePreparedClosure(b, legacy)
 }

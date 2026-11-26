@@ -32,7 +32,7 @@ func (p Profile) validateCPU() error {
 
 func (m Model) validateCPUAccounting() error {
 	enabled := m.Profile != nil && m.Profile.CPUAccountingVersion == CPUAccountingVersion
-	if enabled && m.ProtocolVersion < 11 || m.ProtocolVersion == 11 && !enabled {
+	if enabled && m.ProtocolVersion < 11 || (m.ProtocolVersion == 11 || m.ProtocolVersion == 12) && !enabled {
 		return fmt.Errorf("fixed CPU accounting requires explicit Host model v11")
 	}
 	if m.Placements != nil {
@@ -133,10 +133,10 @@ func InspectCPUCommitment(node *core.Node, vm journal.Binding, podName, podUID s
 		return none, err
 	}
 	snapshot, err := inspect(node, model.Binding)
-	if err != nil || model.ProtocolVersion != 11 || model.Profile == nil || model.Profile.CPUAccountingVersion != CPUAccountingVersion {
+	if err != nil || (model.ProtocolVersion != 11 && model.ProtocolVersion != 12) || model.Profile == nil || model.Profile.CPUAccountingVersion != CPUAccountingVersion {
 		return none, fmt.Errorf("original protected v11 CPU domain is not qualified")
 	}
-	if err = model.CheckCPUCapacity(node); err != nil {
+	if err = model.CheckResourceCapacity(node); err != nil {
 		return none, err
 	}
 	row, err := snapshot.model.Placement(podUID)

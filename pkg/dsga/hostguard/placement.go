@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 
 	core "k8s.io/api/core/v1"
@@ -21,15 +22,19 @@ const MaxPlacements = 256
 // ID须对应目标平台实际认证；本代码认证持有和算术，不从ID猜测物理上界。
 // v3的OutsideBytes只覆盖固定系统域，其余普通Pod/旧VM/DSGA VM全部入Placements。
 type Profile struct {
-	CPUAccountingVersion uint32         `json:"cpu_accounting_version,omitempty"`
-	SystemCPUMillicores  control.Uint64 `json:"system_cpu_millicores,omitempty"`
-	ID                   string         `json:"id"`
-	SchedulerName        string         `json:"scheduler_name"`
-	VMOverheadBytes      control.Uint64 `json:"vm_overhead_bytes"`
-	PodOverheadBytes     control.Uint64 `json:"pod_overhead_bytes"`
+	HostMemoryAccountingVersion uint32         `json:"host_memory_accounting_version,omitempty"`
+	CPUAccountingVersion        uint32         `json:"cpu_accounting_version,omitempty"`
+	SystemCPUMillicores         control.Uint64 `json:"system_cpu_millicores,omitempty"`
+	ID                          string         `json:"id"`
+	SchedulerName               string         `json:"scheduler_name"`
+	VMOverheadBytes             control.Uint64 `json:"vm_overhead_bytes"`
+	PodOverheadBytes            control.Uint64 `json:"pod_overhead_bytes"`
 }
 
 func (p Profile) Validate() error {
+	if err := p.validateHostMemory(); err != nil {
+		return err
+	}
 	if err := p.validateCPU(); err != nil {
 		return err
 	}
@@ -53,17 +58,18 @@ func (p *Profile) UnmarshalJSON(raw []byte) error {
 // 重启从原Node账本恢复，Pod/VM传播注解不能降低它。普通Pod的MemoryBytes必须
 // 来自完整硬限额，VM来自原VM的Use/已批准/实际值与本次目标最大值，不打折overcommit。
 type Placement struct {
-	CPUAccountingVersion   uint32         `json:"cpu_accounting_version,omitempty"`
-	CommittedCPUMillicores control.Uint64 `json:"committed_cpu_millicores,omitempty"`
-	Namespace              string         `json:"namespace"`
-	PodName                string         `json:"pod_name"`
-	PodUID                 string         `json:"pod_uid"`
-	VMName                 string         `json:"vm_name"`
-	VMUID                  string         `json:"vm_uid"`
-	Incarnation            string         `json:"incarnation"`
-	Managed                bool           `json:"managed"`
-	MemoryBytes            control.Uint64 `json:"memory_bytes"`
-	HostOverheadBytes      control.Uint64 `json:"host_overhead_bytes"`
+	HostMemory             *HostMemoryAllocation `json:"host_memory,omitempty"`
+	CPUAccountingVersion   uint32                `json:"cpu_accounting_version,omitempty"`
+	CommittedCPUMillicores control.Uint64        `json:"committed_cpu_millicores,omitempty"`
+	Namespace              string                `json:"namespace"`
+	PodName                string                `json:"pod_name"`
+	PodUID                 string                `json:"pod_uid"`
+	VMName                 string                `json:"vm_name"`
+	VMUID                  string                `json:"vm_uid"`
+	Incarnation            string                `json:"incarnation"`
+	Managed                bool                  `json:"managed"`
+	MemoryBytes            control.Uint64        `json:"memory_bytes"`
+	HostOverheadBytes      control.Uint64        `json:"host_overhead_bytes"`
 	// 与真实VM值分开：只表示完整原Pod硬限的保守计费floor。
 	PodMemoryLimitBytes control.Uint64 `json:"pod_memory_limit_bytes,omitempty"`
 	// 仅v4原owner结清时设置；普通容量写者不可构造或清除它。
@@ -100,7 +106,7 @@ func (p Placement) Bytes() (control.Uint64, error) {
 	if p.PodMemoryLimitBytes != 0 && !p.Managed {
 		return 0, fmt.Errorf("Pod floor is only defined for original managed VM")
 	}
-	return max(p.MemoryBytes+p.HostOverheadBytes, p.PodMemoryLimitBytes), nil
+	return p.memoryNormalBytes()
 }
 
 func (p *Placement) UnmarshalJSON(raw []byte) error {
@@ -118,7 +124,7 @@ func (p Placement) sameOriginal(q Placement) bool {
 	p.MemoryBytes, q.MemoryBytes = 0, 0
 	p.Settled, q.Settled = nil, nil
 	p.Barrier, q.Barrier = nil, nil
-	return p == q
+	return reflect.DeepEqual(p, q)
 }
 
 func (m Model) validatePlacements() error {
@@ -220,6 +226,7 @@ func (m Model) Placement(podUID string) (Placement, error) {
 	if m.ProtocolVersion >= 3 && m.Placements != nil {
 		for _, p := range *m.Placements {
 			if p.PodUID == podUID {
+				p.HostMemory = cloneHostMemory(p.HostMemory)
 				if p.Settled != nil {
 					copySettlement := *p.Settled
 					p.Settled = &copySettlement
@@ -253,6 +260,9 @@ func (m Model) reservePlacementFor(p Placement, key *control.Key, capacity contr
 	}
 	if key != nil && (key.Validate() != nil || !p.Managed || key.Instance.VMUID != p.VMUID) {
 		return m, fmt.Errorf("keyed placement requires complete original managed VM request")
+	}
+	if m.ProtocolVersion == 12 && p.HostMemory == nil {
+		return m, fmt.Errorf("original v12 allocation requires full Host memory vector")
 	}
 	if used, err := m.UsedBytes(); err != nil || used > capacity {
 		return m, fmt.Errorf("existing Host allocations exceed current Node capacity")
@@ -315,6 +325,7 @@ func clonePlacements(p *[]Placement) *[]Placement {
 	}
 	copyRows := slices.Clone(*p)
 	for i := range copyRows {
+		copyRows[i].HostMemory = cloneHostMemory(copyRows[i].HostMemory)
 		if copyRows[i].Barrier != nil {
 			barrier := copyRows[i].Barrier.Clone()
 			copyRows[i].Barrier = &barrier
@@ -344,6 +355,9 @@ func InspectInitialVM(node *core.Node, vm journal.Binding, podName, podUID strin
 	p, err := m.Placement(podUID)
 	if err != nil || !p.Managed || p.Namespace != vm.Namespace || p.PodName != podName || p.VMName != vm.Name || p.VMUID != string(vm.VMUID) || p.Incarnation != vm.Incarnation || p.MemoryBytes < memory {
 		return fmt.Errorf("initial Runner memory is not held for its original Pod/VM")
+	}
+	if err := m.CheckResourceCapacity(node); err != nil {
+		return err
 	}
 	used, usedErr := m.UsedBytes()
 	available, capErr := capacity(node)
