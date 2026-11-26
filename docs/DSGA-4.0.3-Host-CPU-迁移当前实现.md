@@ -47,3 +47,8 @@ Host backing现有新命令绑定接口为 `Geometry.ReplaceNormalArguments`、`
 只关闭原已NoResume源的Runner分支允许同原Lease UID且更高真实Owner消费原关闭选择，保留原memory/CPU floor，不让自报代次提高floor；旧Owner或同代异Owner仍拒绝，原pending必须结清。普通资源/CPU动作并未获得新权限。
 
 118相关生产编译PASS；r28a原source/Agent20通过事件，r28b其余Owner6通过事件，r28c仅重跑实际原Store CAS正向与丢回复未知/原读回两项通过。首轮夹具裸Model缺原zlib-v1 envelope，以及错误期待丢回复直接成功均保留原日志；修夹具/断言，没有放宽原业务门。真实Runner+Agent Linux ELF构建随后完成。没有真实迁移/Target执行/228验收，NoResume failed/cancelled原生停止围栏、目标预算/初启/重绑定/单Ready/SQL仍未完成。
+
+
+迁移失败/cancelled源端分支已接原Runner实际执行链：原NoResume/RouteClosed与完整原WAL/Lease/Node/进程认证后，实际query-migrate只对failed/cancelled选择停止；run-state字符串与running布尔必须一致。原flock内fsync完整stop intent（原migration/source SHA/NoResume序列/RouteClosed/floor/LeaseUID/内存WAL/初启尾/argv/launch/container/PID/start），旧绑定不匹配一律不覆盖。确认仍为同原authority与peer后才stop，已paused只观察不重发。真正读回paused/runningfalse且原peer仍在才返回独立Stopped状态。
+
+该暂停不是IO完全结清、不是Wait/SourceExit、不是目标许可，也不释放任何Host/Guest持有；completed仍沿原quit+唯一Wait封存链。QEMU内部恢复与异步时序可能影响持续停止，当前未在真实QEMU失败/cancel现场验收，不能把一次paused观察写成未来绝不运行；两端业务恢复与目标专属handoff仍未完成。118本地实际fsync/重开原锁/同字节恢复、不同PID/start/floor/source/NoResume/route/migration/container不覆盖、symlink拒绝及严格状态19通过事件无skip；QMP/进程事实在这批单元中明确是模型。

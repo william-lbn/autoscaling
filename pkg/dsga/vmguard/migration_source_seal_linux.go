@@ -186,6 +186,9 @@ func (r *Runner) advanceMigrationSource(ctx context.Context) (bool, error) {
 		return true, err
 	}
 	migrated, err = canonicalMigrationResult(migrated)
+	if err == nil && migrationFailedOrCancelled(migrated) {
+		return true, r.stopFailedMigrationLocked(ctx, l, src, p, s, rec, recordRaw, current, c, migrated)
+	}
 	if err != nil || migrationCompletedResult(migrated) != nil {
 		return true, errors.Join(err, ErrUnknown)
 	}
