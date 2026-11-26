@@ -89,25 +89,30 @@ func (r OutsideReservation) ValidateFor(p Prepared, incarnation string) error {
 // UID引用由外层记录；源绑定原VM/Guest/Runner/Node及完整请求，必须不早于目标
 // 内存持有并持续到显式结清。新owner不能重命名此对象或把它改成新epoch的命令。
 type HostReservation struct {
-	ProtocolVersion             uint32                 `json:"protocol_version"`
-	VMShrinkPermit              bool                   `json:"vm_shrink_permit"`
-	Request                     control.Request        `json:"request"`
-	Identity                    resourceguard.Identity `json:"identity"`
-	Incarnation                 string                 `json:"incarnation"`
-	SourceID                    string                 `json:"source_id"`
-	RunnerPodName               string                 `json:"runner_pod_name"`
-	RunnerPodUID                string                 `json:"runner_pod_uid"`
-	NodeName                    string                 `json:"node_name"`
-	NodeUID                     string                 `json:"node_uid"`
-	ReservedMemoryBytes         control.Uint64         `json:"reserved_memory_bytes"`
-	HostOverheadBytes           control.Uint64         `json:"host_overhead_bytes"`
-	HoldUntilExplicitSettlement bool                   `json:"hold_until_explicit_settlement"`
+	// 新v3才可提供，均为Host物理域；不替代原Request里的Guest VM容量。
+	HostMemoryAccountingVersion   uint32                 `json:"host_memory_accounting_version,omitempty"`
+	HostNormalReservedMemoryBytes control.Uint64         `json:"host_normal_reserved_memory_bytes,omitempty"`
+	HostHugePageSizeBytes         control.Uint64         `json:"host_huge_page_size_bytes,omitempty"`
+	HostHugeReservedMemoryBytes   control.Uint64         `json:"host_huge_reserved_memory_bytes,omitempty"`
+	ProtocolVersion               uint32                 `json:"protocol_version"`
+	VMShrinkPermit                bool                   `json:"vm_shrink_permit"`
+	Request                       control.Request        `json:"request"`
+	Identity                      resourceguard.Identity `json:"identity"`
+	Incarnation                   string                 `json:"incarnation"`
+	SourceID                      string                 `json:"source_id"`
+	RunnerPodName                 string                 `json:"runner_pod_name"`
+	RunnerPodUID                  string                 `json:"runner_pod_uid"`
+	NodeName                      string                 `json:"node_name"`
+	NodeUID                       string                 `json:"node_uid"`
+	ReservedMemoryBytes           control.Uint64         `json:"reserved_memory_bytes"`
+	HostOverheadBytes             control.Uint64         `json:"host_overhead_bytes"`
+	HoldUntilExplicitSettlement   bool                   `json:"hold_until_explicit_settlement"`
 }
 
 func (h HostReservation) ValidateFor(p Prepared, incarnation string) error {
 	// v1仅保留旧历史/纯合同读取。生产Reader另要求v2并真实核Node账本中
 	// 固定的原Claim UID，不能因本结构数字合法就把旧声明当持续持有。
-	if (h.ProtocolVersion != 1 && h.ProtocolVersion != 2) || h.VMShrinkPermit || !h.HoldUntilExplicitSettlement || h.Request != p.Request || h.Identity != p.Identity || h.Incarnation != incarnation || control.ValidateIncarnation(h.Incarnation) != nil || h.RunnerPodName != p.RunnerPodName || h.HostOverheadBytes == 0 || uint64(h.HostOverheadBytes) > math.MaxUint64-uint64(p.Request.TargetVMMemoryBytes) || h.ReservedMemoryBytes < p.Request.TargetVMMemoryBytes+h.HostOverheadBytes {
+	if !h.validHostMemoryEnvelope(p) || h.VMShrinkPermit || !h.HoldUntilExplicitSettlement || h.Request != p.Request || h.Identity != p.Identity || h.Incarnation != incarnation || control.ValidateIncarnation(h.Incarnation) != nil || h.RunnerPodName != p.RunnerPodName || h.HostOverheadBytes == 0 || uint64(h.HostOverheadBytes) > math.MaxUint64-uint64(p.Request.TargetVMMemoryBytes) || h.ReservedMemoryBytes < p.Request.TargetVMMemoryBytes+h.HostOverheadBytes {
 		return fmt.Errorf("host reservation differs from original VM/Guest/Runner/target")
 	}
 	for _, s := range []string{h.SourceID, h.RunnerPodName, h.RunnerPodUID, h.NodeName, h.NodeUID} {
@@ -175,6 +180,9 @@ func (r *HostReservation) UnmarshalJSON(b []byte) error {
 	type plain HostReservation
 	var p plain
 	if err := control.UnmarshalObject(b, &p); err != nil {
+		return err
+	}
+	if err := validateHostMemoryWire(b, p.ProtocolVersion); err != nil {
 		return err
 	}
 	*r = HostReservation(p)
