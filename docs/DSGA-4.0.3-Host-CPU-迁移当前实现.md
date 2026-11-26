@@ -33,3 +33,10 @@ Host kernel事实读回已接原Runner执行观察协议2（协议1历史输入�
 
 
 Host backing现有新命令绑定接口为 `Geometry.ReplaceNormalArguments`、`Backing.Attach` 与 `Backing.VerifyAttachment`：只接原低base/完整max/唯一virtio设备的原Runner命令，保留原machine类型及加速器，在同一machine中增加base backing；不追加第二套machine，不接受memory别名、额外NUMA、未知后端或global override。Attach逐一核原sealed hugetlb FD/原inode与base真实分配后，固定原ExtraFiles编号与完整argv SHA，失败不改cmd。Verify在原Start前再核同一未启动cmd及真实两个FD。本接口尚须由原Runtime2启动/内存WAL和独立Host origin选择器接入；本轮没有把normal origin2放宽，也没有启动QEMU或授予物理资格。118新命令转换与真实普通FS拒绝测试通过，原未改矩阵未重复。
+
+
+迁移源封存的新生产路径已接原Runner长驻循环与唯一RunQEMU Wait：只处理原VM WAL已接受的同原迁移，核NoResumeIntent、目标持有/paused Birth、源路由关闭、同冻结VM spec/generation、原VM Lease、Birth/Pod/Node完整CPU与normal/huge持有；原Pod Ready须明确False。完整初启WAL、原内存Pending已结清和原pidfd/QMP peer前后复核后，实际query-migrate=completed且query-status=postmigrate/running=false才fsync固定quit意图，再仅发原QMP quit。断线/EOF不算退出，不调用第二个Wait、不发cont。
+
+原唯一Wait完成后先发布既有ProcessExit，再发布绑定同launch/原内存WAL/完整QMP完成材料的不可变MigrationSourceSeal；`ReadMigrationSourceSeal`复核原Exit真实UID，`JournalEvidence(originalOperation)`严格匹配原已接受WAL后才给原Owner输入。SourceSeal不退wholePod/native或Node预算、不证明正常PG停机，也不启动目标。普通无迁移退出保持原语义。缺原锁不创建，回复丢失只恢复同原文；非法/缺失保unknown。
+
+实际验证：118相关生产包编译及受影响34 PASS事件、无skip；包含真实文件锁/写一次WAL/不可变来源传输与UID替换拒绝，QMP和Wait内容在此组件测试中明确为模型。尚未执行真实双Host QEMU迁移，原Owner消费/目标创建/传输/重绑定/单Ready/public SQL/WAL仍继续；新begin仍关闭。迁移failed/cancelled时QEMU内部可能恢复source，强NoResume失败状态的原生暂停/隔离与受控恢复还须接入，不能以当前完成分支宣称覆盖失败矩阵。此阶段未授新迁移资格。

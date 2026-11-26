@@ -330,6 +330,9 @@ func (r *Runner) finishProcess(launch processLaunch, version uint32, pid uint32,
 		// 短暂故障/CREATE丢回复可在退出宽限内恢复，超时保留本地事实。
 		for {
 			closeErr = r.publishProcessExit(closeCtx, exited)
+			if closeErr == nil {
+				closeErr = r.publishMigrationSourceSeal(closeCtx, exited)
+			}
 			if closeErr == nil || closeCtx.Err() != nil {
 				break
 			}
