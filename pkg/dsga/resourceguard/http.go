@@ -228,6 +228,26 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(evidence)
 		return
 	}
+	if r.URL.Path == "/dsg/v1/resource/migration-idle" {
+		if h.source.Config.ExecutionModel != TrustedControllerExecutionModel || h.arrayProtocolVersion != 1 || r.Method != http.MethodGet || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			deny(http.StatusForbidden)
+			return
+		}
+		backend, ok := h.guard.(interface {
+			ObserveMigrationIdle(context.Context) (MigrationIdleReadback, error)
+		})
+		if !ok {
+			deny(http.StatusConflict)
+			return
+		}
+		idle, e := backend.ObserveMigrationIdle(r.Context())
+		if e != nil || idle.Validate() != nil || idle.Identity.VMUID != claims.VMUID || idle.Identity.ComputeInstanceID != claims.ComputeInstanceID || idle.IssuerFloorEpoch != claims.IssuerEpoch {
+			deny(http.StatusConflict)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(idle)
+		return
+	}
 	var result any
 	if r.URL.Path == "/dsg/v1/resource/identity" && r.Method == http.MethodGet {
 		result, err = h.guard.InspectIdentity()
