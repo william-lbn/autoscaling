@@ -102,7 +102,7 @@ func arraySplitKernelLayout(config Config) (NormalSplitTopologySnapshot, error) 
 	if e != nil {
 		return zero, e
 	}
-	if splitStable(intent.Original, current) != nil || splitPlaced(policy, current) != nil || !splitSameNode(*complete.Observed.Private, *current.Private) || !splitSameNode(*complete.Observed.Arrays, *current.Arrays) || complete.Observed.Arrays.MemoryMaxBytes != policy.InitialArraysMemoryMaxBytes {
+	if splitStable(intent.Original, current) != nil || normalSplitRuntimePlacedFromOriginalFilesLocked(config, policy, current) != nil || !splitSameNode(*complete.Observed.Private, *current.Private) || !splitSameNode(*complete.Observed.Arrays, *current.Arrays) || complete.Observed.Arrays.MemoryMaxBytes != policy.InitialArraysMemoryMaxBytes {
 		return zero, fmt.Errorf("array split current topology/caps differ")
 	}
 	for _, name := range []string{"private", "arrays"} {

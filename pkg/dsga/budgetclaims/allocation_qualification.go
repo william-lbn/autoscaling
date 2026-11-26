@@ -39,7 +39,7 @@ func (v *QualificationRead) Allocation() (budget.AllocationObservation, error) {
 		return budget.AllocationObservation{}, fmt.Errorf("legacy qualification has no allocation observation")
 	}
 	a := *v.allocation
-	a.Candidate.Limits.HugePools = append([]resourceguard.HugePool(nil), a.Candidate.Limits.HugePools...)
+	a.Candidate = a.Candidate.Clone()
 	a.RetainedTarget.Limits.HugePools = append([]resourceguard.HugePool(nil), a.RetainedTarget.Limits.HugePools...)
 	return a, nil
 }

@@ -22,3 +22,22 @@ cgroup/inode、硬限和预算后才完成。未知写入保持原预算；只�
 metadata boot/严格 Native2 门及 PAN/NormalSplitQuota 单元通过。此前 r13 已
 覆盖原 WAL 各阶段未知、原身份和实际 kernel writer 的有界单元。上述结果均为
 单元/编译，不能替代合格 Root Source、物理释放或集群业务验收。
+
+
+资格3与动态P读链：QualifiedAllocation.normal_partition 显式保存 protocol3、
+P0/private cap/F/counter及原 memory Source、split intent/complete SHA。
+旧资格2不接受该体（含null），旧legacy三项不与新分项重复计账。P为向上对齐的
+P0+LFC数据，N覆盖P+A+F+counter，可保留已承诺余量。外域及WholePool仍为同一
+Base全向量，不作为可返还额度。selector/source hash明确分域v3；复制与原序列化
+不共享可变分项指针。Report3/原immutable GET保护继续核完整原文与Base。
+
+QualifiedAllocation.MatchNormalQuota 接收SDK已认证的原normal信封/实际回执，
+复用完整native/Root校验，再逐项核PG/SB/LFC、完整Limits、P/A/F/counter及原
+Source/Split SHA。结构或当前LFC状态不能单独结算。旧AllocationPlan1明确拒绝
+资格3；后续Owner全峰值事务完成前不可用新来源绕过P/A/N执行。
+
+动态P后原array kernel reader经无写、无新flock的原保护FD读取完整原state/WAL，
+复用同一PAN3代次/限额/inode验证；初始complete仍校验出生固定P，pending/fsync
+Unknown门保持。r25在118实际通过预算/来源/签发三个完整Go包和新增原WAL读链
+定向单元；包含完整Root/native协议模型正向和字段缺失/原来源变化的拒绝回归。
+模型不代表Linux物理资格，完整Owner结算和228真实业务验收仍待完成。

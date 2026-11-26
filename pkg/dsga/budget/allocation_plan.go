@@ -48,6 +48,9 @@ func (t ExactAllocationTransition) Validate() error {
 		t.From.BackingProfileSHA256 != t.To.BackingProfileSHA256 {
 		return fmt.Errorf("allocation transition lacks exact same-VM original parent")
 	}
+	if (t.From.NormalPartition == nil) != (t.To.NormalPartition == nil) || t.From.NormalPartition != nil && !sameNormalAllocationSource(*t.From.NormalPartition, *t.To.NormalPartition) {
+		return fmt.Errorf("allocation transition changed original normal Source family")
+	}
 	for _, item := range []QualifiedAllocation{t.From, t.To} {
 		retained := t.Parent.Limits
 		retained.MemoryMaxBytes = item.Limits.MemoryMaxBytes
@@ -76,7 +79,7 @@ type AllocationPlan struct {
 
 func (p AllocationPlan) Validate() error {
 	r, t := p.Request, p.Transition
-	if p.ProtocolVersion != 1 || p.Scope != "retained_parent_normal" || r.Validate() != nil || p.Resource.Validate() != nil || t.Validate() != nil ||
+	if t.From.NormalPartition != nil || t.To.NormalPartition != nil || p.ProtocolVersion != 1 || p.Scope != "retained_parent_normal" || r.Validate() != nil || p.Resource.Validate() != nil || t.Validate() != nil ||
 		!p.HoldCompleteParent || r.Key.Instance.VMUID != p.Resource.VMUID ||
 		r.Key.Instance.ComputeInstanceID != p.Resource.ComputeInstanceID ||
 		r.TargetVMMemoryBytes != t.To.VMMemoryBytes || r.TargetBuffers != t.To.Buffers ||
@@ -159,8 +162,8 @@ func (p *AllocationPlan) UnmarshalJSON(raw []byte) error {
 }
 
 func (p AllocationPlan) Clone() AllocationPlan {
-	p.Transition.From.Limits.HugePools = append([]resourceguard.HugePool(nil), p.Transition.From.Limits.HugePools...)
-	p.Transition.To.Limits.HugePools = append([]resourceguard.HugePool(nil), p.Transition.To.Limits.HugePools...)
+	p.Transition.From = p.Transition.From.Clone()
+	p.Transition.To = p.Transition.To.Clone()
 	p.Transition.Parent.Limits.HugePools = append([]resourceguard.HugePool(nil), p.Transition.Parent.Limits.HugePools...)
 	p.Transition.PeakLimits.HugePools = append([]resourceguard.HugePool(nil), p.Transition.PeakLimits.HugePools...)
 	return p

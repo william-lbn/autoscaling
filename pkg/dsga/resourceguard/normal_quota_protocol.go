@@ -154,6 +154,9 @@ type NormalQuotaEvidence struct {
 	Actual          Evidence                  `json:"actual"`
 }
 
+// ValidateFor复用SDK完整检查；外层Owner不能自行弱化原信封hash/实际域比较。
+func (v NormalQuotaEvidence) ValidateFor(q NormalQuotaEnvelope) error { return v.validateFor(q) }
+
 func (v NormalQuotaEvidence) validateFor(q NormalQuotaEnvelope) error {
 	raw, e := json.Marshal(q)
 	if e != nil || q.Validate() != nil || (q.ProtocolVersion == 3 && v.ProtocolVersion != 3 || q.ProtocolVersion != 3 && v.ProtocolVersion != 1) || v.VMShrinkPermit || v.EnvelopeSHA256 != physicalDigest(raw) || !reflect.DeepEqual(v.Command, q.Command) {
