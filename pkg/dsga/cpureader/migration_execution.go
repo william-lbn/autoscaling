@@ -102,5 +102,13 @@ func (r *Reader) ObserveMigrationExecution(ctx context.Context, binding journal.
 		cpu.NodeCommitment.CommittedMillicores != after.nodeCPU.CommittedMillicores || cpu.NodeCommitment.LedgerSequence < before.nodeCPU.LedgerSequence || cpu.NodeCommitment.LedgerSequence > after.nodeCPU.LedgerSequence {
 		return nil, ErrPending
 	}
+	if execution.HostKernel != nil && (execution.HostKernel.CgroupDevice != cpu.CgroupDevice || execution.HostKernel.CgroupInode != cpu.CgroupInode) {
+		return nil, ErrPending
+	}
+	if k := execution.HostKernel; k != nil {
+		if k.CgroupDevice != cpu.CgroupDevice || k.CgroupInode != cpu.CgroupInode || k.QEMUPID != cpu.QEMUPID || k.QEMUStartTicks != cpu.QEMUStartTicks {
+			return nil, ErrPending
+		}
+	}
 	return &MigrationSourceObservation{CPU: *cpu, Execution: execution}, nil
 }

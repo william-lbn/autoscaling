@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/neondatabase/autoscaling/pkg/dsga/budget"
+	"github.com/neondatabase/autoscaling/pkg/dsga/hostbacking"
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
 	"github.com/neondatabase/autoscaling/pkg/dsga/vmguard"
 	"github.com/stretchr/testify/require"
@@ -16,7 +17,7 @@ import (
 )
 
 func TestMigrationExecutionReaderCombinesOnlyCurrentSameOriginalProcess(t *testing.T) {
-	for _, mode := range []string{"valid", "foreign-nonce", "foreign-process", "source-changed", "historical-lifecycle"} {
+	for _, mode := range []string{"valid", "foreign-nonce", "foreign-process", "source-changed", "historical-lifecycle", "host-valid", "host-foreign-group", "host-foreign-process", "host-claims-qualification"} {
 		t.Run(mode, func(t *testing.T) {
 			var f *fixture
 			var execution vmguard.MigrationExecutionReadback
@@ -63,8 +64,22 @@ func TestMigrationExecutionReaderCombinesOnlyCurrentSameOriginalProcess(t *testi
 			snap, err := journal.Inspect(f.vm, f.binding)
 			require.NoError(t, err)
 			execution = vmguard.MigrationExecutionReadback{ProtocolVersion: 1, Scope: "original-runner-migration-execution-readback-v1", ObservationNonce: strings.Repeat("e", 32), ObservedBootTimeNS: 20, Identity: birth.Identity, BirthClaim: budget.ObjectRef{Name: f.birth.Name, UID: string(f.birth.UID)}, StateClaim: birth.StateClaim, Owner: snap.State().Owner, VMGeneration: f.vm.Generation, MemoryRecordSequence: 1, MemoryRecordSHA256: strings.Repeat("a", 64), InitialSourceSHA256: strings.Repeat("b", 64), InitialCompletionSHA256: strings.Repeat("c", 64), FrozenCommandSHA256: strings.Repeat("d", 64), QEMUExecutableSHA256: strings.Repeat("e", 64), CPUModelExpansionSHA256: strings.Repeat("f", 64), ConfigurationSHA256: strings.Repeat("1", 64), QEMUPID: 42, QEMUStartTicks: 7, QEMUVersion: [3]uint32{8, 1, 5}, MachineArgument: "q35", CPUArgument: "max", MaximumVCPUs: 2, BaseBytes: 512 << 20, Memory: vmguard.Observation{RequestedBytes: 1 << 30, ActualBytes: 1 << 30}, Status: "running", Running: true}
+			if strings.HasPrefix(mode, "host-") {
+				execution.ProtocolVersion = 2
+				execution.Scope = "original-runner-migration-execution-readback-v2"
+				execution.HostKernel = &hostbacking.KernelFacts{ProtocolVersion: 1, Scope: hostbacking.KernelFactsScope, ObservedBootTimeNS: 30, QEMUPID: execution.QEMUPID, QEMUStartTicks: execution.QEMUStartTicks, CgroupDevice: 1, CgroupInode: 2, KernelRelease: "fixture-only-not-runtime-qualified", MountInfoSHA256: strings.Repeat("a", 64), MemoryMaximum: hostbacking.KernelLimit{Bytes: 1 << 30}, MemoryStatistics: map[string]uint64{"anon": 1}, Pools: []hostbacking.KernelHugePool{{PageSizeBytes: 2 << 20}}}
+				if mode == "host-foreign-group" {
+					execution.HostKernel.CgroupInode++
+				}
+				if mode == "host-foreign-process" {
+					execution.HostKernel.QEMUPID++
+				}
+				if mode == "host-claims-qualification" {
+					execution.HostKernel.Qualified = true
+				}
+			}
 			observed, err := f.reader.ObserveMigrationExecution(context.Background(), f.binding, f.id.ComputeInstanceID)
-			if mode == "valid" {
+			if mode == "valid" || mode == "host-valid" {
 				require.NoError(t, err)
 				require.NotNil(t, observed)
 				require.Equal(t, execution.QEMUPID, observed.CPU.QEMUPID)

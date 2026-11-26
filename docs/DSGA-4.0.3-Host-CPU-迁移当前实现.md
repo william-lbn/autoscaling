@@ -27,3 +27,6 @@ Runner.ObserveMigrationExecution(ctx, nonce) 通过原锁、完整初启/内存 
 目标须保留原 VM/Compute、Guest boot、PG boot、Service/Config/凭据 UID，使用独立 target Birth 与 immutable handoff 受控重绑定 Host origin、原生资源与 CPU 读者。source 与 target 不能同时是业务 Ready 端点；原 Source Hold 只在 whole Pod/native 真实退出后退回。WAL Completed 和只读 SDK 的 ReadyForSQLAcceptance 仅进入验收阶段，最终必须在同一公开 SQL 入口验证数据、WAL 与连接恢复。
 
 当前验证包含相关 API/严格 codec/原 CAS、Node 三轴和 Scheduler、原持有来源、hugetlb FD/VMA 组件、CPU 原 cgroup 组件、原迁移 WAL/NoResume 消费者、只读 nonce 与 Owner 接线。无 huge 供给时实际分配得到 ENOSPC，这证明拒绝路径，不证明正向 physical backing。全部业务构建与测试在 Linux 构建环境完成；没有用隔离组件或 Windows 产物冒充真实 Kubernetes 端到端资格。最终固定候选、最新 Helm/CI/镜像与现场公开 SQL/生命周期/一键部署由顶层集成验收记录关联。
+
+
+Host kernel事实读回已接原Runner执行观察协议2（协议1历史输入保持原格式）：原CPUGroup固定FD与原QEMU pidfd/成员窗口关联，读取normal max/high/current/swap/stat、全部hstate的hugetlb max/current/rsvd，以及真实sysfs total/free/resv/surplus/overcommit、实际kernel release和同superblock mount option。每个虚拟内核文件须与原目录保持同FS/device/mount ID，不跟随symlink或另一个bind文件；normal/huge硬限和池计数前后漂移均保unknown。sysfs nr已经含surplus，不再相加；max保留为unlimited，不补0，current与rsvd分开报告。组合reader另核回执同一cgroup、原进程和观察窗口，Qualified始终false。118实际全hstate sysfs读取已通过；这不是原Runner/真实QEMU正向、独立计费、平台未来写者或Node额度返还资格，Runtime2完整初启与Root origin接线继续未完成。

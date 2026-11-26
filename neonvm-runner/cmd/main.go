@@ -707,6 +707,25 @@ func runQEMU(
 	}
 	if cfg.managedMemory != nil {
 		callbacks.migration = cfg.managedMemory.ObserveMigrationExecution
+		if managedCPUState != nil {
+			callbacks.migration = func(ctx context.Context, nonce string) (*vmguard.MigrationExecutionReadback, error) {
+				v, err := cfg.managedMemory.ObserveMigrationExecution(ctx, nonce)
+				if err != nil {
+					return nil, err
+				}
+				facts, err := managedCPUState.observeHostKernel(ctx)
+				if err != nil {
+					return nil, err
+				}
+				v.ProtocolVersion = 2
+				v.Scope = "original-runner-migration-execution-readback-v2"
+				v.HostKernel = facts
+				if err = v.Validate(); err != nil {
+					return nil, err
+				}
+				return v, nil
+			}
+		}
 	}
 	wg.Add(1)
 	monitoring := vmSpec.EnableNetworkMonitoring != nil && *vmSpec.EnableNetworkMonitoring
