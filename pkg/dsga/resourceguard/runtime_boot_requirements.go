@@ -95,13 +95,13 @@ func DeriveRuntimeBootRequirements(raw []byte, assets map[string][]byte) (Runtim
 // 新profile不能与旧auto-movable字符串叠加，追加参数也不能重复/别名覆盖原参数。
 // 不验证QMP实际base，也不把命令行通过当内核原来源或任何预算阶段完成。
 func (r RuntimeBootRequirements) ValidateKernelCommandLine(cmdline string) error {
-	if r.version != 1 && r.version != 2 {
+	if r.version != 1 && r.version != 2 && r.version != 3 {
 		return fmt.Errorf("unknown runtime boot requirements version")
 	}
 	if strings.IndexByte(cmdline, 0) >= 0 {
 		return fmt.Errorf("NUL in kernel command line")
 	}
-	if r.version == 2 && !r.Enabled() {
+	if (r.version == 2 || r.version == 3) && !r.Enabled() {
 		return fmt.Errorf("metadata boot plan is incomplete")
 	}
 	if !r.Enabled() {
@@ -115,7 +115,7 @@ func (r RuntimeBootRequirements) ValidateKernelCommandLine(cmdline string) error
 		return nil
 	}
 	legacy := r.version == 1 && r.profile == NormalSplitV1PhysicalKernelProfileID
-	metadata := r.version == 2 && r.profile == NormalSplitMetadataV1PhysicalKernelProfileID && r.kernelPreparationProtocol == 2 && r.memoryOriginProtocol == 2 && r.initialWALFamily == "initial8-kernel-prep-userns-v2" && r.build.ControlMetadataGuard()
+	metadata := (r.version == 2 && r.memoryOriginProtocol == 2 || r.version == 3 && r.memoryOriginProtocol == 3) && r.profile == NormalSplitMetadataV1PhysicalKernelProfileID && r.kernelPreparationProtocol == 2 && r.initialWALFamily == "initial8-kernel-prep-userns-v2" && r.build.ControlMetadataGuard()
 	if !(legacy || metadata) || !r.build.StrictPageCounterIRQBoundary() || len(r.args) != 8 || r.bootUpper == 0 || r.pidLimit == 0 {
 		return fmt.Errorf("incomplete runtime boot requirements")
 	}

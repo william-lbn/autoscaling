@@ -451,10 +451,10 @@ func (k *linuxKernel) ReadBounds(expected Identity, c Limits) (e Evidence, err e
 		if err != nil {
 			return e, err
 		}
-		if surplus > math.MaxUint64-nr || uint64(p.PageSizeKB) > math.MaxUint64/1024 || nr+surplus > math.MaxUint64/(uint64(p.PageSizeKB)*1024) || surplus > math.MaxUint64-uint64(e.HugeSurplusPages) {
-			return e, fmt.Errorf("HugeTLB observation overflows")
+		bytes, err := hugetlbSysfsPoolBytes(uint64(p.PageSizeKB), nr, surplus)
+		if err != nil || surplus > math.MaxUint64-uint64(e.HugeSurplusPages) {
+			return e, fmt.Errorf("HugeTLB observation invalid or overflows: %v", err)
 		}
-		bytes := (nr + surplus) * uint64(p.PageSizeKB) * 1024
 		if bytes > math.MaxUint64-uint64(e.WholePoolUpperBytes) {
 			return e, fmt.Errorf("whole pool overflows")
 		}
@@ -587,8 +587,9 @@ func (k *linuxKernel) applyWholeHugePoolBounds(c Limits) error {
 		if err != nil {
 			return err
 		}
-		if surplus > math.MaxUint64-nr || free > nr+surplus || reserved > free || reserved > math.MaxUint64-(nr+surplus-free) || uint64(p.Pages) < nr+surplus-free+reserved {
-			return fmt.Errorf("HugeTLB used/reserved pages do not fit target")
+		floor, err := hugetlbSysfsUsedReservedPages(nr, surplus, free, reserved)
+		if err != nil || uint64(p.Pages) < floor {
+			return fmt.Errorf("HugeTLB used/reserved pages do not fit target: %v", err)
 		}
 	}
 	for _, p := range c.HugePools {

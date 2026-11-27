@@ -375,7 +375,7 @@ func initialGuestExchangeWithRequirements(ctx context.Context, port io.ReadWrite
 	if ctx == nil || ctx.Err() != nil || port == nil || g == nil || c.Validate() != nil {
 		return fmt.Errorf("live fixed original Guest exchange inputs required")
 	}
-	if plan.MemoryOriginProtocolVersion() > 2 {
+	if plan.MemoryOriginProtocolVersion() > 3 {
 		return fmt.Errorf("unsupported original memory origin plan")
 	}
 	if plan.Enabled() {
@@ -440,6 +440,10 @@ func initialGuestExchangeWithRequirements(ctx context.Context, port io.ReadWrite
 	if plan.MemoryOriginProtocolVersion() == 1 {
 		// 原selector1准确6/7数据与原返回边界不变。
 		return normalMemoryGuestExchange(ctx, port, g, prepared, receipt, done)
+	}
+	if plan.MemoryOriginProtocolVersion() == 3 {
+		_, e := hostBackingGuestExchangeV1(ctx, port, g, prepared, receipt, done)
+		return e
 	}
 	if plan.MemoryOriginProtocolVersion() == 2 {
 		// 仅真实8接受且原11文件持久后，函数才安装本Guard的原R1指针并返回。

@@ -145,11 +145,14 @@ func publishCompleteNormalNativeBirthImage(root string, input []byte) error {
 }
 
 func publishCompleteNormalNativeBirthImageForPG(root string, input []byte, major uint32, postgresSHA string) error {
+	return publishCompleteNormalNativeBirthImageForArrayHelper(root, input, major, postgresSHA, 0, "")
+}
+func publishCompleteNormalNativeBirthImageForArrayHelper(root string, input []byte, major uint32, postgresSHA string, helperContract uint32, helperSHA string) error {
 	finalSystem, e := completeNormalSystemBuildManifest(root, input)
 	if e != nil {
 		return e
 	}
-	return publishNormalNativeBirthImageForPG(root, append(finalSystem, '\n'), major, postgresSHA)
+	return publishNormalNativeBirthImageForArrayHelper(root, append(finalSystem, '\n'), major, postgresSHA, helperContract, helperSHA)
 }
 
 func publishNormalNativeBirthImage(root string, finalSystem []byte) (err error) {
@@ -157,6 +160,9 @@ func publishNormalNativeBirthImage(root string, finalSystem []byte) (err error) 
 }
 
 func publishNormalNativeBirthImageForPG(root string, finalSystem []byte, major uint32, postgresSHA string) (err error) {
+	return publishNormalNativeBirthImageForArrayHelper(root, finalSystem, major, postgresSHA, 0, "")
+}
+func publishNormalNativeBirthImageForArrayHelper(root string, finalSystem []byte, major uint32, postgresSHA string, helperContract uint32, helperSHA string) (err error) {
 	im, e := newNormalNativeImage(root)
 	if e != nil {
 		return e
@@ -165,7 +171,7 @@ func publishNormalNativeBirthImageForPG(root string, finalSystem []byte, major u
 	if e != nil {
 		return e
 	}
-	raw, e := resourceguard.BuildNativeBirthManifestJSON(seed, finalSystem, im.canonical, im.open, im.lstat)
+	raw, e := resourceguard.BuildNativeBirthManifestJSONForArrayHelper(seed, finalSystem, helperContract, helperSHA, im.canonical, im.open, im.lstat)
 	if e != nil {
 		return e
 	}

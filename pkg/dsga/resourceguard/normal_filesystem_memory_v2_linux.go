@@ -13,13 +13,19 @@ import (
 const normalFilesystemOriginScopeV2 = "original-normal-filesystem-origin-v2"
 
 func normalFilesystemProtocolMatches(version uint32, scope string) bool {
-	return version == 1 && scope == normalFilesystemOriginScope || version == 2 && scope == normalFilesystemOriginScopeV2
+	return version == 1 && scope == normalFilesystemOriginScope || version == 2 && scope == normalFilesystemOriginScopeV2 || version == 3 && scope == normalFilesystemOriginScopeV3
 }
 
 // 协议版本是合同选择；仅历史投影不产生当前Root/进程/VM权限。
 func normalFilesystemValidateMemoryReference(in normalFilesystemOriginIntent) error {
 	if !normalFilesystemProtocolMatches(in.ProtocolVersion, in.Scope) {
 		return errors.Join(ErrUnknown, fmt.Errorf("filesystem origin protocol/scope differs"))
+	}
+	if in.ProtocolVersion == 3 {
+		return normalFilesystemHostBackingReferenceValid(in)
+	}
+	if in.HostBackingMemory != nil {
+		return errors.Join(ErrUnknown, fmt.Errorf("legacy filesystem cannot adopt Host backing reference"))
 	}
 	if in.ProtocolVersion == 1 {
 		if in.Memory != nil {
@@ -44,6 +50,9 @@ func normalFilesystemMemoryReferenceSHA(in normalFilesystemOriginIntent) (string
 	if e := normalFilesystemValidateMemoryReference(in); e != nil {
 		return "", e
 	}
+	if in.ProtocolVersion == 3 {
+		return in.HostBackingMemory.referenceSHA256()
+	}
 	if in.Memory == nil {
 		return "", nil
 	}
@@ -59,7 +68,7 @@ func normalFilesystemValidateReferenceVersion(ref normalFilesystemOriginReferenc
 		if ref.MemorySourceSHA256 == "" {
 			return nil
 		}
-	case 2:
+	case 2, 3:
 		if physicalDigestValid(ref.MemorySourceSHA256) {
 			return nil
 		}

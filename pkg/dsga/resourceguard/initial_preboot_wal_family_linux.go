@@ -50,7 +50,7 @@ func normalInitialWALFamilyForRequirements(plan RuntimeBootRequirements) (string
 		if plan.version == 1 && plan.Enabled() && plan.memoryOriginProtocol <= 2 {
 			return "", nil
 		}
-	} else if plan.version == 2 && plan.kernelPreparationProtocol == 2 && plan.memoryOriginProtocol == 2 && plan.initialWALFamily == family {
+	} else if (plan.version == 2 && plan.memoryOriginProtocol == 2 || plan.version == 3 && plan.memoryOriginProtocol == 3) && plan.kernelPreparationProtocol == 2 && plan.initialWALFamily == family {
 		return family, nil
 	}
 	return "", errors.Join(ErrUnknown, fmt.Errorf("initial-WAL family differs from explicit boot plan"))
@@ -102,6 +102,18 @@ func normalFilesystemSyncFilesForWitness(w normalFilesystemOriginWitnessKey) ([]
 		}
 		family = w.Memory.InitialWALFamily
 	}
+	if w.HostBackingMemory.ProtocolVersion != 0 {
+		if w.Memory.ProtocolVersion != 0 {
+			return nil, ErrUnknown
+		}
+		if _, e := w.HostBackingMemory.referenceSHA256(); e != nil {
+			return nil, e
+		}
+		family = w.HostBackingMemory.InitialWALFamily
+		if family != normalInitialWALFamilyKernelPrepV2 {
+			return nil, ErrUnknown
+		}
+	}
 	initial, e := normalInitialWALFiles(family)
 	if e != nil {
 		return nil, e
@@ -109,6 +121,11 @@ func normalFilesystemSyncFilesForWitness(w normalFilesystemOriginWitnessKey) ([]
 	names := append(append([]string(nil), initial[:]...), normalFilesystemOriginIntentName, normalFilesystemOriginCompleteName)
 	if w.Memory.ProtocolVersion == 2 {
 		for _, n := range normalMemoryConfirmedFiles() {
+			names = append(names, n)
+		}
+	}
+	if w.HostBackingMemory.ProtocolVersion == 1 {
+		for _, n := range hostBackingGuestConfirmedFiles() {
 			names = append(names, n)
 		}
 	}

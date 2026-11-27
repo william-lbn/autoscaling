@@ -16,6 +16,11 @@
 #include <linux/capability.h>
 #include <asm/unistd.h>
 
+/* 构建/strip后由原只读ELF实际数据声明helper ABI2；不是预算或运行资格。
+ * ABI2代码同时保留normal wire1和Huge wire2，调用方仍按原policy逐项核完整BPF。 */
+const uint32_t NeonDsgaArrayHelperABI
+ __attribute__((section(".neon_dsga_array_helper_abi"),used,aligned(4),visibility("default"))) = 2;
+
 #define PLAN_BYTES 368
 #define STATUS_BYTES 256
 #define CTRL 9

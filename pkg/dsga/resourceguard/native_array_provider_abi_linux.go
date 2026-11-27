@@ -13,6 +13,15 @@ const nativeArrayProviderABISection = ".neon_dsga_provider_abi"
 // 读取原固定只读、已核SHA的ELF数据，不通过版本字符串/符号名授予页型。
 // section和实际唯一只读PT_LOAD逐地址/文件偏移配对；所有读取有界，拒压缩。
 func nativeArrayProviderELFABI(f *os.File) (uint32, error) {
+	return nativeReadOnlyELFABI(f, nativeArrayProviderABISection, 1)
+}
+
+// 只返回原ELF数据，不证明来源/版本号自报或预算。缺section返回0；新构建合同必须明确==2。
+func NativeArrayHelperELFABIVersion(f *os.File) (uint32, error) {
+	return nativeReadOnlyELFABI(f, ".neon_dsga_array_helper_abi", 2)
+}
+
+func nativeReadOnlyELFABI(f *os.File, sectionName string, expectedVersion uint32) (uint32, error) {
 	fail := func() (uint32, error) {
 		return 0, fmt.Errorf("native array provider ELF data malformed or unsupported")
 	}
@@ -88,7 +97,7 @@ func nativeArrayProviderELFABI(f *os.File) (uint32, error) {
 		if end == uint64(len(names)) {
 			return fail()
 		}
-		if string(names[n:end]) != nativeArrayProviderABISection {
+		if string(names[n:end]) != sectionName {
 			continue
 		}
 		if target != nil {
@@ -148,7 +157,7 @@ func nativeArrayProviderELFABI(f *os.File) (uint32, error) {
 		return 0, err
 	}
 	version := o.Uint32(raw)
-	if version != 1 {
+	if version != expectedVersion {
 		return fail()
 	}
 	return version, nil

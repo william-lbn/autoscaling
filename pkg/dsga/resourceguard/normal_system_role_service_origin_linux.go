@@ -69,7 +69,7 @@ func normalSystemRoleServiceStageName(nonce, stage string) string {
 	return "role-broker-start-" + nonce + "-" + stage + ".json"
 }
 func (o normalSystemRoleServiceOrigin) validate() error {
-	validVersion := o.ProtocolVersion == 1 && o.Scope == normalSystemRoleServiceStartScope && o.KernelPreparationSHA256 == "" || o.ProtocolVersion == 2 && o.Scope == normalSystemRoleServiceStartV2Scope && normalSystemRoleDeclarationDigest(o.KernelPreparationSHA256) && o.Filesystem.ProtocolVersion == 2
+	validVersion := o.ProtocolVersion == 1 && o.Scope == normalSystemRoleServiceStartScope && o.KernelPreparationSHA256 == "" || o.ProtocolVersion == 2 && o.Scope == normalSystemRoleServiceStartV2Scope && normalSystemRoleDeclarationDigest(o.KernelPreparationSHA256) && (o.Filesystem.ProtocolVersion == 2 || o.Filesystem.ProtocolVersion == 3)
 	if !validVersion || !normalSystemRoleDeclarationDigest(o.Nonce) || !normalSystemRoleDeclarationDigest(o.DeclarationSHA256) || !normalSystemRoleDeclarationDigest(o.ResourceStageSHA256) || o.ResourceFloor == 0 || o.StateDevice == 0 || o.StateInode == 0 || o.Parent.RootConsumer.PID <= 1 || o.Parent.RootConsumer.StartTicks == 0 || !normalSystemRoleDeclarationDigest(o.Parent.RootConsumer.InstanceNonce) || !validGuestBoot(o.Parent.GuestBootID) {
 		return fmt.Errorf("original broker origin malformed")
 	}

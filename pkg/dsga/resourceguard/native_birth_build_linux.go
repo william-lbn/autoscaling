@@ -29,12 +29,31 @@ func NativeBirthBuildFileUnchanged(a, b os.FileInfo) bool {
 // 不产生运行来源/PG出生/normal资格；实际Guest仍逐阶段走原只读来源验证。
 // 复用原raw ELF parser、清单validator和固定默认目录，不执行输入ELF。
 func BuildNativeBirthManifestJSON(seedRaw, systemRaw []byte, canonical func(string) (string, error), open func(string) (*os.File, error), lstat func(string) (os.FileInfo, error)) ([]byte, error) {
+	return BuildNativeBirthManifestJSONForArrayHelper(seedRaw, systemRaw, 0, "", canonical, open, lstat)
+}
+
+// helperContract2只能由受信发行构建输入选择，同时要求独立helper SHA与实际ELF ABI2。
+// 其能力包含normal1/Huge2；不从旧seed声明或版本字符串授予页型/资源资格。
+func BuildNativeBirthManifestJSONForArrayHelper(seedRaw, systemRaw []byte, helperContract uint32, helperSHA string, canonical func(string) (string, error), open func(string) (*os.File, error), lstat func(string) (os.FileInfo, error)) ([]byte, error) {
 	if runtime.GOARCH != "amd64" || len(seedRaw) == 0 || len(seedRaw) > 32<<10 || canonical == nil || open == nil || lstat == nil {
 		return nil, fmt.Errorf("bounded native image seed and concrete rootfs readers required")
 	}
 	var m nativeBirthBuildManifest
 	if e := json.Unmarshal(seedRaw, &m); e != nil {
 		return nil, e
+	}
+	if helperContract == 0 {
+		if helperSHA != "" || m.ArrayHelper != nil && m.ArrayHelper.ProtocolVersion != 1 {
+			return nil, fmt.Errorf("new helper image requires explicit original build contract")
+		}
+	} else if helperContract != 2 || !physicalDigestValid(helperSHA) || m.ArrayHelper == nil {
+		return nil, fmt.Errorf("explicit helper2 build lacks independent original digest")
+	}
+	if helperContract == 2 {
+		h := *m.ArrayHelper
+		h.ProtocolVersion = 2
+		h.SHA256 = helperSHA
+		m.ArrayHelper = &h
 	}
 	system, e := DecodeNormalSystemSourceManifest(systemRaw)
 	if e != nil {
@@ -133,6 +152,20 @@ func BuildNativeBirthManifestJSON(seedRaw, systemRaw []byte, canonical func(stri
 		}
 		if before.Mode&unix.S_IFMT != unix.S_IFREG || before.Uid != 0 || before.Mode&0022 != 0 || before.Size <= 0 || before.Size > 256<<20 || executable && before.Mode&0111 == 0 {
 			return z, "", fmt.Errorf("native image bounded root-controlled regular file differs: %s", path)
+		}
+		if helperContract == 2 {
+			if path == pg {
+				abi, e := nativeArrayProviderELFABI(f)
+				if e != nil || abi != 1 {
+					return z, "", fmt.Errorf("new helper2 image needs actual PG provider ABI1: %v", e)
+				}
+			}
+			if path == fixedArrayHelperPath {
+				abi, e := NativeArrayHelperELFABIVersion(f)
+				if e != nil || abi != 2 {
+					return z, "", fmt.Errorf("new helper2 image actual ABI data differs: %v", e)
+				}
+			}
 		}
 		meta, e := nativeBirthParseELF(f)
 		if e != nil {
