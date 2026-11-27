@@ -29,39 +29,40 @@ import (
 // Source只由原Runner固定客户端/原flock读取，非HTTP schema/自报预算。
 // VM/Node RV只用于本次读取一致性；持久身份不随无关心跳RV重造。
 type initialBootSource struct {
-	ProtocolVersion   uint32            `json:"protocol_version"`
-	Identity          Identity          `json:"identity"`
-	BirthClaim        budget.ObjectRef  `json:"birth_claim"`
-	StateClaim        budget.ObjectRef  `json:"state_claim"`
-	Owner             journal.Owner     `json:"owner"`
-	LeaseUID          string            `json:"lease_uid"`
-	OriginalBase      control.Uint64    `json:"original_base_bytes"`
-	RuntimeSHA256     string            `json:"runtime_document_sha256"`
-	ResourceSHA256    string            `json:"resource_source_sha256"`
-	ConfigSecretUID   string            `json:"config_secret_uid"`
-	TemplatesSHA256   string            `json:"templates_sha256"`
-	KernelBuildSHA256 string            `json:"kernel_build_sha256"`
-	HostBinding       hostguard.Binding `json:"host_binding"`
-	HostOrigin        string            `json:"host_origin"`
-	HostProfile       string            `json:"host_profile"`
-	PlacementSHA256   string            `json:"placement_sha256"`
-	ReservedBytes     control.Uint64    `json:"reserved_bytes"`
-	HostOverheadBytes control.Uint64    `json:"host_overhead_bytes"`
-	CommandSHA256     string            `json:"command_sha256"`
-	LaunchNonce       string            `json:"launch_nonce"`
-	ContainerID       string            `json:"container_id"`
-	QEMUPath          string            `json:"qemu_path"`
-	QEMUDevice        uint64            `json:"qemu_device"`
-	QEMUInode         uint64            `json:"qemu_inode"`
-	SMPMaximum        uint32            `json:"smp_maximum_cpus"`
-	SMPArgument       string            `json:"smp_argument"`
-	ProcessUID        uint32            `json:"process_uid"`
-	ProcessGID        uint32            `json:"process_gid"`
-	QEMUSHA256        string            `json:"qemu_sha256"`
+	ProtocolVersion         uint32            `json:"protocol_version"`
+	HostBackingLaunchSHA256 string            `json:"host_backing_launch_sha256,omitempty"`
+	Identity                Identity          `json:"identity"`
+	BirthClaim              budget.ObjectRef  `json:"birth_claim"`
+	StateClaim              budget.ObjectRef  `json:"state_claim"`
+	Owner                   journal.Owner     `json:"owner"`
+	LeaseUID                string            `json:"lease_uid"`
+	OriginalBase            control.Uint64    `json:"original_base_bytes"`
+	RuntimeSHA256           string            `json:"runtime_document_sha256"`
+	ResourceSHA256          string            `json:"resource_source_sha256"`
+	ConfigSecretUID         string            `json:"config_secret_uid"`
+	TemplatesSHA256         string            `json:"templates_sha256"`
+	KernelBuildSHA256       string            `json:"kernel_build_sha256"`
+	HostBinding             hostguard.Binding `json:"host_binding"`
+	HostOrigin              string            `json:"host_origin"`
+	HostProfile             string            `json:"host_profile"`
+	PlacementSHA256         string            `json:"placement_sha256"`
+	ReservedBytes           control.Uint64    `json:"reserved_bytes"`
+	HostOverheadBytes       control.Uint64    `json:"host_overhead_bytes"`
+	CommandSHA256           string            `json:"command_sha256"`
+	LaunchNonce             string            `json:"launch_nonce"`
+	ContainerID             string            `json:"container_id"`
+	QEMUPath                string            `json:"qemu_path"`
+	QEMUDevice              uint64            `json:"qemu_device"`
+	QEMUInode               uint64            `json:"qemu_inode"`
+	SMPMaximum              uint32            `json:"smp_maximum_cpus"`
+	SMPArgument             string            `json:"smp_argument"`
+	ProcessUID              uint32            `json:"process_uid"`
+	ProcessGID              uint32            `json:"process_gid"`
+	QEMUSHA256              string            `json:"qemu_sha256"`
 }
 
 func (s initialBootSource) validate() error {
-	if s.ProtocolVersion != 2 || s.Identity.Validate() != nil || s.Identity.BlockBytes != VirtioBlockBytes || s.BirthClaim.Validate() != nil || s.StateClaim.Validate() != nil || s.OriginalBase == 0 || s.OriginalBase > s.Identity.MinimumBytes || s.OriginalBase%s.Identity.BlockBytes != 0 || (s.Identity.MinimumBytes-s.OriginalBase)%s.Identity.BlockBytes != 0 || s.Identity.MaximumBytes == s.OriginalBase || s.HostBinding.Validate() != nil || string(s.HostBinding.NodeUID) != s.Identity.NodeUID || control.ValidateIncarnation(s.HostOrigin) != nil || control.ValidateIncarnation(s.LaunchNonce) != nil || s.QEMUDevice == 0 || s.QEMUInode == 0 || !filepath.IsAbs(s.QEMUPath) || filepath.Clean(s.QEMUPath) != s.QEMUPath {
+	if (s.ProtocolVersion != 2 && s.ProtocolVersion != 3) || (s.ProtocolVersion == 2 && s.HostBackingLaunchSHA256 != "") || (s.ProtocolVersion == 3 && !digestValid(s.HostBackingLaunchSHA256)) || s.Identity.Validate() != nil || s.Identity.BlockBytes != VirtioBlockBytes || s.BirthClaim.Validate() != nil || s.StateClaim.Validate() != nil || s.OriginalBase == 0 || s.OriginalBase > s.Identity.MinimumBytes || s.OriginalBase%s.Identity.BlockBytes != 0 || (s.Identity.MinimumBytes-s.OriginalBase)%s.Identity.BlockBytes != 0 || s.Identity.MaximumBytes == s.OriginalBase || s.HostBinding.Validate() != nil || string(s.HostBinding.NodeUID) != s.Identity.NodeUID || control.ValidateIncarnation(s.HostOrigin) != nil || control.ValidateIncarnation(s.LaunchNonce) != nil || s.QEMUDevice == 0 || s.QEMUInode == 0 || !filepath.IsAbs(s.QEMUPath) || filepath.Clean(s.QEMUPath) != s.QEMUPath {
 		return fmt.Errorf("incomplete original initial bootstrap source")
 	}
 	if s.SMPMaximum == 0 {
@@ -241,7 +242,7 @@ func (r *Runner) freezeInitialBootstrap(ctx context.Context, runtimeRaw []byte, 
 		if e != nil {
 			return e
 		}
-		qemu, e := initialBootArgv(cmd, r.birth.Identity, base)
+		qemu, e := r.initialCommandArgv(cmd, r.birth.Identity, base)
 		if e != nil {
 			return e
 		}
@@ -276,6 +277,14 @@ func (r *Runner) freezeInitialBootstrap(ctx context.Context, runtimeRaw []byte, 
 			return e
 		}
 		source := initialBootSource{ProtocolVersion: 2, Identity: r.birth.Identity, BirthClaim: r.engine.binding, StateClaim: r.birth.StateClaim, Owner: last.Owner, LeaseUID: last.LeaseUID, OriginalBase: base, RuntimeSHA256: initialBootSHA(runtimeRaw), ResourceSHA256: doc.SourceSHA256, ConfigSecretUID: doc.ConfigSecretUID, TemplatesSHA256: doc.PolicyTemplatesSHA256, KernelBuildSHA256: plan.KernelBuildReference().KernelArtifactSHA256, HostBinding: last.Host.Binding, HostOrigin: last.Host.Origin, HostProfile: last.Host.Profile.ID, PlacementSHA256: initialBootSHA(initialBootCanonical(last.Placement)), ReservedBytes: last.Placement.MemoryBytes, HostOverheadBytes: last.Placement.HostOverheadBytes, CommandSHA256: digest, LaunchNonce: launch.Nonce, ContainerID: launch.ContainerID, QEMUPath: qemu, QEMUDevice: device, QEMUInode: inode, QEMUSHA256: qemuSHA, ProcessUID: uid, ProcessGID: gid, SMPMaximum: smp, SMPArgument: smpArg}
+		hostLaunch, e := r.freezeHostBackingLaunchLocked(ctx, s, vm, cmd, launch, last, plan)
+		if e != nil {
+			return e
+		}
+		if hostLaunch != "" {
+			source.ProtocolVersion = 3
+			source.HostBackingLaunchSHA256 = hostLaunch
+		}
 		if r.birth.InitialMode != nil && !initialSourceMatchesMode(source, r.birth, r.engine.binding) {
 			return fmt.Errorf("initial Source differs from original static mode")
 		}

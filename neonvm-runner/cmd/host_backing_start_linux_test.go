@@ -57,7 +57,7 @@ func TestHostBackingLaunchKeepsLegacyAndRequiresOriginalRunner(t *testing.T) {
 		s := &vmv1.VirtualMachineSpec{DSGABootstrap: &vmv1.DSGABootstrap{RuntimeContractVersion: version}}
 		command := exec.Command("/bin/true")
 		before := append([]string(nil), command.Args...)
-		closeFDs, err := prepareOriginalHostBacking(context.Background(), s, nil, command)
+		closeFDs, err := prepareOriginalHostBacking(context.Background(), s, nil, nil, command)
 		require.NoError(t, err)
 		closeFDs()
 		require.Equal(t, before, command.Args)
@@ -65,7 +65,7 @@ func TestHostBackingLaunchKeepsLegacyAndRequiresOriginalRunner(t *testing.T) {
 	}
 	s, _ := hostBackingLaunchFixture(t)
 	command := exec.Command("/bin/true")
-	closeFDs, err := prepareOriginalHostBacking(context.Background(), s, nil, command)
+	closeFDs, err := prepareOriginalHostBacking(context.Background(), s, nil, nil, command)
 	require.Error(t, err)
 	require.Nil(t, closeFDs)
 	require.Empty(t, command.ExtraFiles)

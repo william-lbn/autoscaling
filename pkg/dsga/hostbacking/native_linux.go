@@ -216,6 +216,9 @@ func exactKB(fields []string) (uint64, error) {
 	return value * 1024, nil
 }
 func inspectMappings(raw []byte, file FileIdentity) (Mapping, error) {
+	return inspectMappingsForAddress(raw, file, 0)
+}
+func inspectMappingsForAddress(raw []byte, file FileIdentity, expectedAddress uint64) (Mapping, error) {
 	var result Mapping
 	if len(raw) == 0 || len(raw) > 8<<20 || file.Device == 0 || file.Inode == 0 || file.SizeBytes == 0 || file.PageSizeBytes == 0 {
 		return result, fmt.Errorf("complete bounded original smaps/inode required")
@@ -256,6 +259,9 @@ func inspectMappings(raw []byte, file FileIdentity) (Mapping, error) {
 			}
 			if len(parts) >= 64 || end <= start || offset > file.SizeBytes || end-start > file.SizeBytes-offset || fields[1] != "rw-s" {
 				return result, fmt.Errorf("original huge VMA is aliased, excessive or not shared read-write")
+			}
+			if expectedAddress != 0 && (offset > ^uint64(0)-expectedAddress || start != expectedAddress+offset) {
+				return result, fmt.Errorf("actual RAMBlock HVA differs from original file VMA")
 			}
 			parts = append(parts, mappingPart{offset: offset, end: offset + (end - start), seen: map[string]bool{}})
 			current = &parts[len(parts)-1]

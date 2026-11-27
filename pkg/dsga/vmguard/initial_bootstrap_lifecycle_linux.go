@@ -34,6 +34,7 @@ type linuxInitialLifecycle struct {
 	source       *initialBootSource
 	process      *initialBootProcess
 	ready        *InitialBootstrapPublication
+	hostBacking  *hostBackingLaunch
 	memoryOrigin *normalMemoryHostOriginSource
 	stopped      bool
 }
@@ -56,6 +57,9 @@ func (l *linuxInitialLifecycle) arguments() []string {
 	return []string{"-chardev", "socket,id=dsga_boot,path=" + filepath.Join(l.r.engine.dir, initialBootSocketName) + ",server=on,wait=off", "-device", "virtio-serial-pci,id=dsga_boot_bus", "-device", "virtserialport,bus=dsga_boot_bus.0,chardev=dsga_boot,name=" + initialBootPortName}
 }
 func (l *linuxInitialLifecycle) freeze(ctx context.Context, cmd *exec.Cmd) error {
+	if err := l.verifyHostBackingLaunch(ctx, cmd); err != nil {
+		return err
+	}
 	if e := validateInitialBootLaunch(cmd, l.r, l.arguments()); e != nil {
 		return e
 	}
@@ -246,7 +250,7 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 			if e != nil {
 				return e
 			}
-			before, e := decodeOriginalMemoryGeometry(source.Identity, source.OriginalBase, in)
+			before, e := initialGeometryForSource(source, in)
 			if e != nil {
 				return e
 			}
@@ -505,7 +509,7 @@ func (l *linuxInitialLifecycle) Set(ctx context.Context, target control.Uint64) 
 	if e != nil {
 		return &notSentError{e}
 	}
-	v, e := decodeOriginalMemoryGeometry(source.Identity, source.OriginalBase, in)
+	v, e := initialGeometryForSource(source, in)
 	if e != nil {
 		return &notSentError{e}
 	}

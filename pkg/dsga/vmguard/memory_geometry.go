@@ -82,6 +82,9 @@ func retainOriginalGeometryFailure(stage string, frame int, id Identity, base co
 }
 
 func decodeOriginalMemoryGeometry(id Identity, expectedBase control.Uint64, in memoryGeometryInputs) (originalMemoryGeometry, error) {
+	return decodeOriginalMemoryGeometryWithBaseBackend(id, expectedBase, in, "pc.ram")
+}
+func decodeOriginalMemoryGeometryWithBaseBackend(id Identity, expectedBase control.Uint64, in memoryGeometryInputs, baseBackend string) (originalMemoryGeometry, error) {
 	stage, frameIndex := "identity", -1
 	fail := func() (originalMemoryGeometry, error) {
 		return originalMemoryGeometry{}, retainOriginalGeometryFailure(stage, frameIndex, id, expectedBase, in)
@@ -161,7 +164,7 @@ func decodeOriginalMemoryGeometry(id Identity, expectedBase control.Uint64, in m
 	seen := map[string]bool{}
 	for _, b := range backends {
 		want := backend
-		if b.ID == "pc.ram" {
+		if b.ID == baseBackend {
 			want = uint64(expectedBase)
 		} else if b.ID != "vmem0" {
 			return fail()
