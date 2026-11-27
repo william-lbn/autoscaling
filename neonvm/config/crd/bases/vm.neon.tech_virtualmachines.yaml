@@ -1227,6 +1227,34 @@ spec:
                     minLength: 32
                     pattern: ^[0-9a-f]{32}$
                     type: string
+                  migrationProfile:
+                    description: 创建时冻结的同namespace原immutable ConfigMap引用；不授迁移资格。
+                    properties:
+                      protocolVersion:
+                        format: int32
+                        minimum: 1
+                        maximum: 1
+                        type: integer
+                      name:
+                        minLength: 1
+                        maxLength: 253
+                        type: string
+                      uid:
+                        minLength: 1
+                        maxLength: 128
+                        pattern: ^[!-~]+$
+                        type: string
+                      sha256:
+                        minLength: 64
+                        maxLength: 64
+                        pattern: ^[0-9a-f]{64}$
+                        type: string
+                    required:
+                    - protocolVersion
+                    - name
+                    - uid
+                    - sha256
+                    type: object
                   hostMemoryBacking:
                     description: 与Guest PG页池独立的原Host大页合同；不自证真实供给或映射。
                     properties:
@@ -1281,6 +1309,8 @@ spec:
                   rule: has(self.runtimeContractVersion) == has(oldSelf.runtimeContractVersion) && (!has(self.runtimeContractVersion) || self.runtimeContractVersion == oldSelf.runtimeContractVersion)
                 - message: DSGA Host memory backing is immutable from creation
                   rule: has(self.hostMemoryBacking) == has(oldSelf.hostMemoryBacking) && (!has(self.hostMemoryBacking) || self.hostMemoryBacking == oldSelf.hostMemoryBacking)
+                - message: DSGA migration profile is immutable from creation
+                  rule: has(self.migrationProfile) == has(oldSelf.migrationProfile) && (!has(self.migrationProfile) || self.migrationProfile == oldSelf.migrationProfile)
                 - message: ready DSGA bootstrap cannot change
                   rule: '!oldSelf.ready || self == oldSelf'
                 - message: DSGA release requires both immutable UIDs

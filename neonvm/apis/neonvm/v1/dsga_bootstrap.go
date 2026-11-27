@@ -18,7 +18,10 @@ import (
 // +kubebuilder:validation:XValidation:rule="!oldSelf.ready || self == oldSelf",message="ready DSGA bootstrap cannot change"
 // +kubebuilder:validation:XValidation:rule="self.ready ? size(self.vmUID) > 0 && size(self.configSecretUID) > 0 : size(self.vmUID) == 0 && size(self.configSecretUID) == 0",message="DSGA release requires both immutable UIDs"
 // +kubebuilder:validation:XValidation:rule="self.incarnation != '00000000000000000000000000000000'",message="DSGA incarnation cannot be zero"
+// +kubebuilder:validation:XValidation:rule="has(self.migrationProfile) == has(oldSelf.migrationProfile) && (!has(self.migrationProfile) || self.migrationProfile == oldSelf.migrationProfile)",message="DSGA migration profile is immutable from creation"
 type DSGABootstrap struct {
+	// MigrationProfile与CPU/Host Runtime版本正交，必须在创建时明确冻结。
+	MigrationProfile *DSGAMigrationProfileReference `json:"migrationProfile,omitempty"`
 	// 0原历史；1整个Runner固定CPU；2继承CPU1并固定独立Host大页。创建时冻结。
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=2
@@ -68,6 +71,11 @@ func (vm *VirtualMachine) DSGABootstrapHeld() (bool, error) {
 		}
 		return false, nil
 	}
+	if bootstrap.MigrationProfile != nil {
+		if err := bootstrap.MigrationProfile.Validate(); err != nil {
+			return true, err
+		}
+	}
 	if err := vm.Spec.validateDSGARuntimeContract(); err != nil {
 		return true, err
 	}
@@ -101,7 +109,7 @@ func (vm *VirtualMachine) validateDSGABootstrapUpdate(before *VirtualMachine) er
 	if old == nil || next == nil {
 		return fmt.Errorf("DSGA bootstrap cannot be added or removed after creation")
 	}
-	if vm.UID != before.UID || vm.Name != before.Name || vm.Namespace != before.Namespace || old.ProtocolVersion != next.ProtocolVersion || old.RuntimeContractVersion != next.RuntimeContractVersion || !reflect.DeepEqual(old.HostMemoryBacking, next.HostMemoryBacking) || old.Incarnation != next.Incarnation || old.ComputeInstanceID != next.ComputeInstanceID {
+	if vm.UID != before.UID || vm.Name != before.Name || vm.Namespace != before.Namespace || old.ProtocolVersion != next.ProtocolVersion || old.RuntimeContractVersion != next.RuntimeContractVersion || !reflect.DeepEqual(old.HostMemoryBacking, next.HostMemoryBacking) || !reflect.DeepEqual(old.MigrationProfile, next.MigrationProfile) || old.Incarnation != next.Incarnation || old.ComputeInstanceID != next.ComputeInstanceID {
 		return fmt.Errorf("DSGA bootstrap identity is immutable")
 	}
 	if old.Ready && !reflect.DeepEqual(old, next) {
