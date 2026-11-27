@@ -59,3 +59,8 @@ Host backing现有新命令绑定接口为 `Geometry.ReplaceNormalArguments`、`
 新Backing包含原Host source/policy/Node claim/Birth/kernel/cgroup摘要，base/virtio各自BackendID与独立RegionID，以及Guest logical bytes、Host页型/fileSpan/offset/mapping/dev/inode/seals。Host file/mapping span不能反投影为Guest Mmax，Metadata18c/Guest kernel2并不因Host页型升级。codec只有语法/绑定能力，JSON/SHA不能自证物理供给、独立计费或持续控制写者。
 
 新wire只存一次完整Movable（内含Prepared），Completion共享同一Challenge；Go API保完整原1..5语义，写入先匹配，读取严格重建并逐项认证；没有放大原frame长度或增加压缩。初版超帧失败日志保留；修复后两项3通过事件，原36通过事件保留。Host/Guest新opaque生产消费、selector3/topology6与站点资格尚未激活，交由原Runner/Root全链继续接线，不能发布Runtime2假通过。
+
+
+Host原启动FD接线：显式Runtime2由原Runner `InspectHostBackingBirth` 只读原VM/Owner/Lease与Node12同原Placement完整最大包，分别回显Guest逻辑最大、Host普通内存上界与hstate。返回值是预算观察，不是物理资格或Start许可。原启动入口准备真实sealed huge base/virtio FDs、绑定原cmd后再核同原VM全spec、Owner/Lease/Host binding/origin/Placement，其他Pod推进台账不改变该原持有。FD仅在原 `RunQEMU` 唯一Start/Wait实际返回后关闭；失败无普通页fallback，不写Host全局pool、不提前退Node/Pod预算。
+
+118生产vmguard/Runner编译与10个受影响测试事件通过，覆盖全spec漂移、Guest target/资源/服务账户/页型变化、历史Runtime不升级和缺原Runner前置拒绝。r31a脚本只在文本定位检查失败，业务源码未修改、测试未开始；r31b仅新增相关单元而未重新应用业务改动。真实供给/独立Host计费、完整初启Source3/原FD+VMA与Host确认WAL尚需接通，Runtime2目前仍在原Source2准确拒绝，不能依据这些模型或预算读回声称实物资格。
