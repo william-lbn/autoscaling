@@ -1,0 +1,13 @@
+# 原可移植迁移定义
+
+本包只冻结和读取迁移要求，不签发Node、预算或执行资格。VM创建时通过DSGABootstrap.MigrationProfile Ref1固定同namespace的ConfigMap名称、真实UID和完整内容SHA；ConfigMap必须immutable，唯一Data键为migration-profile.json。nil保留历史业务，不随新Runner自动升级。
+
+Definition1固定architecture、精确RuntimeContractVersion、QEMU二进制SHA/版本、版本化机器类型、命名CPU、full expansion摘要与明确accelerator，以及Guest内核SHA、full-precopy、single-ready-service-v1和unique-wait-before-target-cont。首机器族是amd64 pc-q35与固定版本，拒别名q35/pc、CPU host/max/base、自由追加CPU属性和隐式accelerator。KVM不可用不能退为TCG。Source/Target报告各独立绑定同一原定义，报告SHA不能因为同一profile而相同。
+
+Reader.Observe只从原journal.Store真实Load、同namespace原CM GET和第二次Load取得私有Snapshot；UID、generation、冻结spec、原引用和字节摘要不一致则未知。getter只给副本，序列化JSON不能恢复Snapshot。Snapshot是定义来源，不是Owner租约、当前CPU、Host持有或迁移许可。调用者仍按原Owner/WAL/双Host/实际Runner核查，不能单靠本包打开迁移。
+
+ExpandedCPUModelSHA256固定scope qemu-named-full-cpu-model-v1、requested_model与完整规范化model{name,props}，属性只允许bool/string/精确整数，拒重复键、未知结构和有损浮点。这个展开描述模型定义，可能含phys-bits=0或tsc-frequency=0这样的自动值，绝不能当成当前vCPU实际CPUID。原源/目标执行器还须核实际有效CPU、机器和Guest事实。
+
+真实固定QEMU8.1.5组件已核：命名qemu64没有host专用migratable属性，原-only-migratable加qemu64,enforce=on可以运行；/machine的type实读为pc-q35-8.1-machine。此qemu64和TCG只是组件输入，产品无默认模型，Guest用户态ISA及KVM源/目标资格由实际候选另行验收。testdata中的456属性来自精确二进制SHA8d8d8ee83471749d0b882ce34344638e0ac0fa2390cd822b98d9b6314e2f9cb5的只读探针；没有VM/Node/Host池或集群资格。
+
+后续生产链须由原Runner在出生前固定该Snapshot与原命令/WAL，实际ABI匹配后才接受迁移；目标暂停接收、源NoResume、源唯一Wait后目标执行、Guest/Root/CPU受控重绑定、单Ready切换及SQL/WAL/连接恢复仍由完整产品链验收。
