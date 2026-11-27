@@ -27,6 +27,11 @@ func TestMigrationObservationLockNeverCreatesOrRepairs(t *testing.T) {
 				require.NoError(t, os.Mkdir(name, 0700))
 			case "shared-mode":
 				require.NoError(t, os.WriteFile(name, []byte("unchanged"), 0644))
+				// 运行进程可能继承077；必须显式设置共享mode才能真正覆盖拒绝门。
+				require.NoError(t, os.Chmod(name, 0644))
+				actual, statErr := os.Stat(name)
+				require.NoError(t, statErr)
+				require.Equal(t, os.FileMode(0644), actual.Mode().Perm())
 			case "existing", "contended":
 				require.NoError(t, os.WriteFile(name, []byte("unchanged"), 0600))
 			}
