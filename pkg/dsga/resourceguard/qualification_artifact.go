@@ -54,26 +54,27 @@ type GuestQualificationOutside struct {
 }
 
 type GuestQualificationArtifact struct {
-	ProtocolVersion            uint32                    `json:"protocol_version"`
-	Scope                      string                    `json:"scope"`
-	VMShrinkPermit             bool                      `json:"vm_shrink_permit"`
-	Identity                   Identity                  `json:"identity"`
-	Incarnation                string                    `json:"incarnation"`
-	ConfigSecretUID            string                    `json:"config_secret_uid"`
-	ResourceSourceSHA256       string                    `json:"resource_source_sha256"`
-	RuntimeDocumentSHA256      string                    `json:"runtime_document_sha256"`
-	OriginalSourceSHA256       string                    `json:"original_source_sha256"`
-	RootStateSHA256            string                    `json:"root_state_sha256"`
-	RootBootstrapSHA256        string                    `json:"root_bootstrap_sha256"`
-	MinimumVMBytes             control.Uint64            `json:"minimum_vm_bytes"`
-	MaximumVMBytes             control.Uint64            `json:"maximum_vm_bytes"`
-	BlockBytes                 control.Uint64            `json:"block_bytes"`
-	ObservedGuestMemTotalBytes control.Uint64            `json:"observed_guest_mem_total_bytes"`
-	MaximumVCPUs               uint32                    `json:"maximum_vcpus"`
-	PrivateMemoryMaxBytes      control.Uint64            `json:"private_memory_max_bytes"`
-	ArraysMemoryMaxBytes       control.Uint64            `json:"arrays_memory_max_bytes"`
-	CurrentLimits              Limits                    `json:"current_limits"`
-	OriginalPhysical           PhysicalKernelObservation `json:"original_physical"`
+	CacheSource                *GuestCacheAllocationSource `json:"cache_source,omitempty"`
+	ProtocolVersion            uint32                      `json:"protocol_version"`
+	Scope                      string                      `json:"scope"`
+	VMShrinkPermit             bool                        `json:"vm_shrink_permit"`
+	Identity                   Identity                    `json:"identity"`
+	Incarnation                string                      `json:"incarnation"`
+	ConfigSecretUID            string                      `json:"config_secret_uid"`
+	ResourceSourceSHA256       string                      `json:"resource_source_sha256"`
+	RuntimeDocumentSHA256      string                      `json:"runtime_document_sha256"`
+	OriginalSourceSHA256       string                      `json:"original_source_sha256"`
+	RootStateSHA256            string                      `json:"root_state_sha256"`
+	RootBootstrapSHA256        string                      `json:"root_bootstrap_sha256"`
+	MinimumVMBytes             control.Uint64              `json:"minimum_vm_bytes"`
+	MaximumVMBytes             control.Uint64              `json:"maximum_vm_bytes"`
+	BlockBytes                 control.Uint64              `json:"block_bytes"`
+	ObservedGuestMemTotalBytes control.Uint64              `json:"observed_guest_mem_total_bytes"`
+	MaximumVCPUs               uint32                      `json:"maximum_vcpus"`
+	PrivateMemoryMaxBytes      control.Uint64              `json:"private_memory_max_bytes"`
+	ArraysMemoryMaxBytes       control.Uint64              `json:"arrays_memory_max_bytes"`
+	CurrentLimits              Limits                      `json:"current_limits"`
+	OriginalPhysical           PhysicalKernelObservation   `json:"original_physical"`
 	// 私有source DTO原样保留，包括组件自身的非赋权边界，不把MissingSources改成闭合。
 	CurrentFacts       json.RawMessage           `json:"current_facts"`
 	InflightTerms      json.RawMessage           `json:"inflight_terms"`
@@ -116,12 +117,17 @@ func (a GuestQualificationArtifact) Validate() error {
 		return fmt.Errorf("Guest qualification artifact exceeds existing response envelope")
 	}
 
-	if a.ProtocolVersion != 1 || a.Scope != GuestQualificationArtifactScope || a.VMShrinkPermit || a.Identity.Validate() != nil || a.Identity.SystemCgroupInode == 0 || control.ValidateIncarnation(a.Incarnation) != nil || control.ValidateID(a.ConfigSecretUID, "artifact Config Secret") != nil || a.CurrentLimits.Validate() != nil || a.MaximumVCPUs == 0 || a.MaximumVCPUs > 64 || a.MinimumVMBytes == 0 || a.MaximumVMBytes < a.MinimumVMBytes || a.BlockBytes != 8<<20 || a.MinimumVMBytes%a.BlockBytes != 0 || a.MaximumVMBytes%a.BlockBytes != 0 || a.ObservedGuestMemTotalBytes == 0 || a.ObservedGuestMemTotalBytes > a.MaximumVMBytes || a.PrivateMemoryMaxBytes == 0 || a.ArraysMemoryMaxBytes == 0 {
+	if !((a.ProtocolVersion == 1 && a.Scope == GuestQualificationArtifactScope && a.CacheSource == nil) || (a.ProtocolVersion == 2 && a.Scope == GuestQualificationArtifactScopeV2 && a.CacheSource != nil)) || a.VMShrinkPermit || a.Identity.Validate() != nil || a.Identity.SystemCgroupInode == 0 || control.ValidateIncarnation(a.Incarnation) != nil || control.ValidateID(a.ConfigSecretUID, "artifact Config Secret") != nil || a.CurrentLimits.Validate() != nil || a.MaximumVCPUs == 0 || a.MaximumVCPUs > 64 || a.MinimumVMBytes == 0 || a.MaximumVMBytes < a.MinimumVMBytes || a.BlockBytes != 8<<20 || a.MinimumVMBytes%a.BlockBytes != 0 || a.MaximumVMBytes%a.BlockBytes != 0 || a.ObservedGuestMemTotalBytes == 0 || a.ObservedGuestMemTotalBytes > a.MaximumVMBytes || a.PrivateMemoryMaxBytes == 0 || a.ArraysMemoryMaxBytes == 0 {
 		return fmt.Errorf("incomplete original Guest qualification artifact")
 	}
 	for _, h := range []string{a.ResourceSourceSHA256, a.RuntimeDocumentSHA256, a.OriginalSourceSHA256, a.RootStateSHA256, a.RootBootstrapSHA256} {
 		if !physicalDigestValid(h) {
 			return fmt.Errorf("artifact original source digest missing")
+		}
+	}
+	if a.CacheSource != nil {
+		if e := a.CacheSource.matchArtifact(a); e != nil {
+			return e
 		}
 	}
 	var f normalInflightSourceFacts
@@ -176,6 +182,13 @@ func (a *GuestQualificationArtifact) UnmarshalJSON(raw []byte) error {
 	var v plain
 	if e := control.UnmarshalObjectBounded(raw, &v, 32<<10, 4096); e != nil {
 		return e
+	}
+	var fields map[string]json.RawMessage
+	if e := json.Unmarshal(raw, &fields); e != nil {
+		return e
+	}
+	if _, present := fields["cache_source"]; v.ProtocolVersion == 1 && present {
+		return fmt.Errorf("legacy Guest artifact cannot carry cache source")
 	}
 	n := GuestQualificationArtifact(v)
 	if e := n.Validate(); e != nil {

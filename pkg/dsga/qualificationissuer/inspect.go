@@ -51,7 +51,7 @@ func (i *Issuer) capture(ctx context.Context, r Report) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if discovered.Instance.ComputeInstanceID != q.Identity.ComputeInstanceID || discovered.OwnerEpoch != m.Owner.Epoch || view.Identity != q.Identity || view.IssuerFloorEpoch != m.Owner.Epoch || view.NormalQuotaProtocolVersion != 1 || view.ArrayAuthorityProtocolVersion != 1 || view.Birth == nil {
+	if discovered.Instance.ComputeInstanceID != q.Identity.ComputeInstanceID || discovered.OwnerEpoch != m.Owner.Epoch || view.Identity != q.Identity || view.IssuerFloorEpoch != m.Owner.Epoch || qualificationNormalProtocolMatches(r, view) != nil || view.ArrayAuthorityProtocolVersion != 1 || view.Birth == nil {
 		return "", fmt.Errorf("Root identity, original birth or current owner changed")
 	}
 	// collector产生的报告在每次写前/写后capture都重新核完整投影；旧SHA不含子cap，不能单用。
@@ -59,6 +59,9 @@ func (i *Issuer) capture(ctx context.Context, r Report) (string, error) {
 		artifact := view.GuestQualification
 		if artifact == nil || view.GuestQualificationUnavailable != nil || artifact.MatchView(view) != nil || artifact.ConfigSecretUID != r.ConfigSecretUID || artifact.ResourceSourceSHA256 != r.ResourceSourceSHA256 {
 			return "", fmt.Errorf("original complete Guest artifact unavailable during qualification capture")
+		}
+		if cache := artifact.CacheSource; cache != nil && (m.PGInstance == nil || m.PGInstance.PGBootID != cache.PGBootID || discovered.Instance.PGBootID != cache.PGBootID) {
+			return "", fmt.Errorf("cache artifact differs from original Owner PG boot")
 		}
 		sha, e := canonicalGuestArtifactSHA(*artifact)
 		if e != nil || sha != r.GuestArtifactSHA256 {

@@ -89,6 +89,15 @@ func (g *Guard) InspectGuestQualificationArtifact(ctx context.Context) (GuestQua
 		}
 		origin := source.origin.Host.Prepared.Challenge
 		out = GuestQualificationArtifact{ProtocolVersion: 1, Scope: GuestQualificationArtifactScope, VMShrinkPermit: false, Identity: r.Identity, Incarnation: origin.Identity.Incarnation, ConfigSecretUID: origin.ConfigSecretUID, ResourceSourceSHA256: origin.ResourceSHA256, RuntimeDocumentSHA256: origin.RuntimeSHA256, OriginalSourceSHA256: source.sourceSHA256, RootStateSHA256: stateSHA, RootBootstrapSHA256: physicalDigest(boot), MinimumVMBytes: origin.BusinessMinimum, MaximumVMBytes: origin.Maximum, BlockBytes: origin.Identity.BlockBytes, ObservedGuestMemTotalBytes: actual.GuestMemTotalBytes, MaximumVCPUs: uint32(cpu), PrivateMemoryMaxBytes: before.Private.MemoryMaxBytes, ArraysMemoryMaxBytes: before.Arrays.MemoryMaxBytes, CurrentLimits: limits, OriginalPhysical: source.origin.Physical, CurrentFacts: factRaw, InflightTerms: termRaw, MinimumNormalBytes: control.Uint64(plan.ConditionalNormalTargetBytes), Outside: outside}
+		cache, e := g.cacheQualificationSourceLocked(ctx, s, r, inputs, topology, source.sourceSHA256)
+		if e != nil {
+			return e
+		}
+		if cache != nil {
+			out.ProtocolVersion = 2
+			out.Scope = GuestQualificationArtifactScopeV2
+			out.CacheSource = cache
+		}
 		if e = out.Validate(); e != nil {
 			return e
 		}
@@ -101,6 +110,12 @@ func (g *Guard) InspectGuestQualificationArtifact(ctx context.Context) (GuestQua
 		b, e := json.Marshal(again)
 		if e != nil || string(b) != string(factRaw) || !reflect.DeepEqual(againTerms, terms) || againCPU != cpu {
 			return errors.Join(ErrUnknown, fmt.Errorf("qualification source changed across read"))
+		}
+		if cache != nil {
+			last, e := g.cacheQualificationSourceLocked(ctx, s, r, inputs, topology, source.sourceSHA256)
+			if e != nil || last == nil || *cache != *last {
+				return errors.Join(ErrUnknown, e, fmt.Errorf("cache source changed across original read"))
+			}
 		}
 		return nil
 	})

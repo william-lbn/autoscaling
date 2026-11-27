@@ -30,20 +30,26 @@ type QualifiedIntent struct {
 	NormalMemoryMaxBytes control.Uint64 `json:"normal_memory_max_bytes,omitempty"`
 }
 type CollectorConfig struct {
-	ProtocolVersion   uint32            `json:"protocol_version"`
-	Binding           journal.Binding   `json:"binding"`
-	NodeName          string            `json:"node_name"`
-	NodeUID           string            `json:"node_uid"`
-	ControlSocketPath string            `json:"control_socket_path"`
-	TimeoutSeconds    uint32            `json:"timeout_seconds"`
-	OutputDirectory   string            `json:"output_directory"`
-	Targets           []QualifiedIntent `json:"targets"`
+	CacheAllocationBase *budget.QualificationSource `json:"cache_allocation_base,omitempty"`
+	CacheTargets        []NormalAllocationIntent    `json:"cache_targets,omitempty"`
+	CacheTransitions    []NormalAllocationEdge      `json:"cache_transitions,omitempty"`
+	ProtocolVersion     uint32                      `json:"protocol_version"`
+	Binding             journal.Binding             `json:"binding"`
+	NodeName            string                      `json:"node_name"`
+	NodeUID             string                      `json:"node_uid"`
+	ControlSocketPath   string                      `json:"control_socket_path"`
+	TimeoutSeconds      uint32                      `json:"timeout_seconds"`
+	OutputDirectory     string                      `json:"output_directory"`
+	Targets             []QualifiedIntent           `json:"targets"`
 	// 在8Gi状态重新取证7Gi目标时，必须显式选择原已发布资格，不能从8Gi倒推7Gi。
 	PreviousQualification *budget.QualificationSource `json:"previous_qualification,omitempty"`
 }
 
 func (c CollectorConfig) Validate() error {
-	if c.ProtocolVersion != 1 || control.ValidateID(c.Binding.Namespace, "namespace") != nil || control.ValidateID(c.Binding.Name, "VM name") != nil || control.ValidateID(string(c.Binding.VMUID), "VM UID") != nil || control.ValidateIncarnation(c.Binding.Incarnation) != nil || control.ValidateID(c.NodeName, "Node name") != nil || control.ValidateID(c.NodeUID, "Node UID") != nil || c.TimeoutSeconds < 1 || c.TimeoutSeconds > 120 || len(c.Targets) < 1 || len(c.Targets) > 32 || !filepath.IsAbs(c.OutputDirectory) || filepath.Clean(c.OutputDirectory) != c.OutputDirectory || c.OutputDirectory == "/" {
+	if e := c.validateCacheCollection(); e != nil {
+		return e
+	}
+	if (c.ProtocolVersion != 1 && c.ProtocolVersion != 2) || control.ValidateID(c.Binding.Namespace, "namespace") != nil || control.ValidateID(c.Binding.Name, "VM name") != nil || control.ValidateID(string(c.Binding.VMUID), "VM UID") != nil || control.ValidateIncarnation(c.Binding.Incarnation) != nil || control.ValidateID(c.NodeName, "Node name") != nil || control.ValidateID(c.NodeUID, "Node UID") != nil || c.TimeoutSeconds < 1 || c.TimeoutSeconds > 120 || len(c.Targets) < 1 || len(c.Targets) > 32 || !filepath.IsAbs(c.OutputDirectory) || filepath.Clean(c.OutputDirectory) != c.OutputDirectory || c.OutputDirectory == "/" {
 		return fmt.Errorf("fixed original collector binding, exact targets, finite timeout and private output directory required")
 	}
 	var previous control.Uint64
@@ -63,6 +69,17 @@ func (c *CollectorConfig) UnmarshalJSON(raw []byte) error {
 	var p plain
 	if e := control.UnmarshalObjectBounded(raw, &p, MaxReportBytes, 2048); e != nil {
 		return e
+	}
+	var fields map[string]json.RawMessage
+	if e := json.Unmarshal(raw, &fields); e != nil {
+		return e
+	}
+	if p.ProtocolVersion == 1 {
+		for _, field := range []string{"cache_allocation_base", "cache_targets", "cache_transitions"} {
+			if _, present := fields[field]; present {
+				return fmt.Errorf("legacy collector cannot carry cache source fields")
+			}
+		}
 	}
 	n := CollectorConfig(p)
 	if e := n.Validate(); e != nil {
@@ -212,7 +229,7 @@ func sameGuestArtifact(a, b resourceguard.GuestQualificationArtifact) bool {
 }
 
 // Collect只读原API/UDS。复用原生产capture两次完整核验，不调用Publish/Root写/PG/QMP。
-func (c *Collector) Collect(ctx context.Context) (Collection, error) {
+func (c *Collector) collectBase(ctx context.Context) (Collection, error) {
 	var zero Collection
 	if c == nil || ctx == nil || ctx.Err() != nil {
 		return zero, fmt.Errorf("collector unavailable")

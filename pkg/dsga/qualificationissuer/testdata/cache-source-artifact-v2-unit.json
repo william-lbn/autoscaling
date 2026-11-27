@@ -1,0 +1,291 @@
+{
+  "cache_source": {
+    "protocol_version": 3,
+    "scope": "neon-dsga-original-normal-cache-source-v3",
+    "native_birth": {
+      "protocol_version": 1,
+      "nonce": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "pending_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "native_policy_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "native_binary_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "split_policy_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "split_intent_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "split_completion_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "normal_source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "pg_major": 17,
+    "pg_boot_id": "9007199254740993",
+    "mapping_generation": "9007199254740995",
+    "minimum_buffers": 32,
+    "maximum_buffers": 128,
+    "private_base_floor_bytes": "67108864",
+    "array_helper_reserve_bytes": "1048576",
+    "private_cgroup_device": "3",
+    "private_cgroup_inode": "101",
+    "arrays_cgroup_device": "3",
+    "arrays_cgroup_inode": "102",
+    "prewarm_envelope": {
+      "protocol_version": 1,
+      "enabled": false,
+      "pg_private_reserve_bytes": "0",
+      "compute_outside_reserve_bytes": "0",
+      "metadata_decoded_max_bytes": "0",
+      "metadata_encoded_max_bytes": "0",
+      "decompress_window_max_bytes": "0",
+      "workers_max": 0,
+      "batch_pages_max": 0,
+      "requests_per_second_max": 0,
+      "task_pages_max": 0,
+      "task_lifetime_ms_max": 0
+    },
+    "arrays": [
+      {
+        "element_bytes": "64",
+        "granule_bytes": "4096",
+        "maximum_bytes": "8192",
+        "mapped_bytes": "8192",
+        "backing_device": "3",
+        "backing_inode": "201"
+      },
+      {
+        "element_bytes": "8192",
+        "granule_bytes": "4096",
+        "maximum_bytes": "1048576",
+        "mapped_bytes": "1048576",
+        "backing_device": "3",
+        "backing_inode": "202"
+      },
+      {
+        "element_bytes": "16",
+        "granule_bytes": "4096",
+        "maximum_bytes": "2048",
+        "mapped_bytes": "4096",
+        "backing_device": "3",
+        "backing_inode": "203"
+      },
+      {
+        "element_bytes": "20",
+        "granule_bytes": "4096",
+        "maximum_bytes": "2560",
+        "mapped_bytes": "4096",
+        "backing_device": "3",
+        "backing_inode": "204"
+      }
+    ]
+  },
+  "protocol_version": 2,
+  "scope": "neon-dsga-original-guest-qualification-artifact-v2",
+  "vm_shrink_permit": false,
+  "identity": {
+    "vm_uid": "vm-physical",
+    "compute_instance_id": "compute-physical",
+    "guest_boot_id": "11111111-2222-3333-4444-555555555555",
+    "cgroup_device": "1",
+    "cgroup_inode": "2",
+    "system_cgroup_device": "3",
+    "system_cgroup_inode": "4"
+  },
+  "incarnation": "11111111111111111111111111111111",
+  "config_secret_uid": "unit-config",
+  "resource_source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "runtime_document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "original_source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "root_state_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "root_bootstrap_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "minimum_vm_bytes": "34359738368",
+  "maximum_vm_bytes": "34359738368",
+  "block_bytes": "8388608",
+  "observed_guest_mem_total_bytes": "33285996544",
+  "maximum_vcpus": 4,
+  "private_memory_max_bytes": "268435456",
+  "arrays_memory_max_bytes": "268435456",
+  "current_limits": {
+    "memory_max_bytes": "8589934592",
+    "pids_max_tasks": "128",
+    "address_space_max_bytes": "17179869184",
+    "system_memory_max_bytes": "1073741824",
+    "outside_upper_bytes": "9935237120",
+    "huge_pools": [
+      {
+        "page_size_kb": "2048",
+        "pages": "0"
+      },
+      {
+        "page_size_kb": "1048576",
+        "pages": "0"
+      }
+    ]
+  },
+  "original_physical": {
+    "protocol_version": 1,
+    "vm_shrink_permit": false,
+    "scope": "linux-6.12.26-physical-component-observation-only",
+    "identity": {
+      "vm_uid": "vm-physical",
+      "compute_instance_id": "compute-physical",
+      "guest_boot_id": "11111111-2222-3333-4444-555555555555",
+      "cgroup_device": "1",
+      "cgroup_inode": "2",
+      "system_cgroup_device": "3",
+      "system_cgroup_inode": "4"
+    },
+    "kernel_release": "6.12.26-william-normal-split-metadata-v1-c67181104ec1",
+    "kernel_notes_sha256": "a496a3c44fc0b374f100ba0331a2e21f02d6e79ac999769a8d3ad4d71b76024e",
+    "command_line_sha256": "4509beb0ab401d71fa4a5cd94a55c9a74f13332776ae4019c5bfc4c2005157ff",
+    "page_size_bytes": "4096",
+    "possible_cpus": 4,
+    "pid_max": 512,
+    "zones": [
+      {
+        "node": 0,
+        "name": "DMA32",
+        "present_pages": "65536"
+      },
+      {
+        "node": 0,
+        "name": "Movable",
+        "present_pages": "262144"
+      }
+    ],
+    "non_movable_upper_bytes": "268435456",
+    "cpu_charge_stock_upper_bytes": "1048576",
+    "runtime_capabilities": {
+      "active_lsms": [
+        "lockdown",
+        "capability",
+        "landlock",
+        "yama",
+        "apparmor"
+      ],
+      "landlock_abi": 6,
+      "initial_pid_namespace_device": "4",
+      "initial_pid_namespace_inode": "4026531836",
+      "memory_high": "max",
+      "min_free_kbytes": "4096",
+      "watermark_scale_factor": 10,
+      "watermark_boost_factor": 0,
+      "percpu_pagelist_high_fraction": 128,
+      "compaction_proactiveness": 0,
+      "hard_pid_max_limit": 512
+    }
+  },
+  "current_facts": {
+    "non_movable_managed_pages": 10000,
+    "no_balloon_device": true,
+    "no_xen_hypervisor": true,
+    "virtio_inventory_sha256": "25c0104ee71391aa10781a2f36005c637db81b64ed8b42bc399b806b06bc772f",
+    "build": {
+      "profile_id": "neon-linux-6.12.26-dsga-normal-split-metadata-v1",
+      "kernel_release": "6.12.26-william-normal-split-metadata-v1-c67181104ec1",
+      "kernel_artifact_sha256": "18c9fd3a38bbe5a087b98998c856898e97ee3f0bc68681b13f0287912849e1ad",
+      "kernel_config_sha256": "966e615127358d6d0dcf4f6ca884a07702e957ad07a95909cf95feca4aae5441",
+      "kernel_notes_sha256": "a496a3c44fc0b374f100ba0331a2e21f02d6e79ac999769a8d3ad4d71b76024e"
+    },
+    "physical": {
+      "protocol_version": 1,
+      "vm_shrink_permit": false,
+      "scope": "linux-6.12.26-physical-component-observation-only",
+      "identity": {
+        "vm_uid": "vm-physical",
+        "compute_instance_id": "compute-physical",
+        "guest_boot_id": "11111111-2222-3333-4444-555555555555",
+        "cgroup_device": "1",
+        "cgroup_inode": "2",
+        "system_cgroup_device": "3",
+        "system_cgroup_inode": "4"
+      },
+      "kernel_release": "6.12.26-william-normal-split-metadata-v1-c67181104ec1",
+      "kernel_notes_sha256": "a496a3c44fc0b374f100ba0331a2e21f02d6e79ac999769a8d3ad4d71b76024e",
+      "command_line_sha256": "4509beb0ab401d71fa4a5cd94a55c9a74f13332776ae4019c5bfc4c2005157ff",
+      "page_size_bytes": "4096",
+      "possible_cpus": 4,
+      "pid_max": 512,
+      "zones": [
+        {
+          "node": 0,
+          "name": "DMA32",
+          "present_pages": "65536"
+        },
+        {
+          "node": 0,
+          "name": "Movable",
+          "present_pages": "262144"
+        }
+      ],
+      "non_movable_upper_bytes": "268435456",
+      "cpu_charge_stock_upper_bytes": "1048576",
+      "runtime_capabilities": {
+        "active_lsms": [
+          "lockdown",
+          "capability",
+          "landlock",
+          "yama",
+          "apparmor"
+        ],
+        "landlock_abi": 6,
+        "initial_pid_namespace_device": "4",
+        "initial_pid_namespace_inode": "4026531836",
+        "memory_high": "max",
+        "min_free_kbytes": "4096",
+        "watermark_scale_factor": 10,
+        "watermark_boost_factor": 0,
+        "percpu_pagelist_high_fraction": 128,
+        "compaction_proactiveness": 0,
+        "hard_pid_max_limit": 512
+      }
+    },
+    "modules_disabled": true,
+    "modules_empty": true,
+    "numa_balancing_disabled": true,
+    "demotion_disabled": true,
+    "memmap_on_memory_disabled": true,
+    "huge_states_zero": true,
+    "mountinfo_sha256": "fda4729c759b6bee9aa159f86484f829ea5611b1cf56847810924a33ce8f139e",
+    "mount_filesystems": [
+      "ext4",
+      "tmpfs"
+    ]
+  },
+  "inflight_terms": {
+    "irq_context_ceiling": 1184,
+    "irq_conditional_occupied_bytes": 169738240,
+    "scope": "linux-6.12.26-inflight-source-component-v1",
+    "hard_task_ceiling": 512,
+    "compiled_cpu_ceiling": 64,
+    "current_possible_cpus": 4,
+    "page_bytes": 4096,
+    "migration_destinations_bytes": 1073741824,
+    "task_precharge_bytes": 2097152,
+    "task_retire_bytes": 69206016,
+    "task_speculative_lookup_bytes": 2097152,
+    "late_exit_stack_slots": 16384,
+    "late_exit_single_retire_bytes": 67108864,
+    "compaction_isolated_free_reserve_bytes": 3219128320,
+    "cpu_stock_paid_bytes": 1048576,
+    "counter_hierarchy_gap_bytes": 8388608,
+    "known_conditional_occupied_bytes": 1383989248,
+    "missing_sources": [
+      "original-Q1-data-FS-and-all-role-enforcement",
+      "immutable-x86-entry-no-alternate-stack-or-kernel-injection-role-source",
+      "post-transfer-speculative-reference-caller-closure",
+      "late-exit-pipe-ops-and-task-frag-role-closure",
+      "direct-compaction-capture-and-reentrancy-closure",
+      "force-Normal-folios-never-migrate-out-and-all-force-callers",
+      "original-cpuset-device-BPF-mount-and-future-control-writers",
+      "allocator-watermark-PCP-and-original-QMP-maximum-availability"
+    ],
+    "all_sources_closed": false,
+    "normal_decrease_authorized": false
+  },
+  "minimum_normal_bytes": "813694976",
+  "outside": {
+    "system_bytes": "1073741824",
+    "kernel_and_initial_root_bytes": "536870912",
+    "conditional_occupied_bytes": "1383989248",
+    "compaction_free_reserve_bytes": "3219128320",
+    "cpu_stock_paid_bytes": "1048576",
+    "pcp_free_reserve_bytes": "1081098240",
+    "watermark_free_reserve_bytes": "2639360000",
+    "total_bytes": "9935237120"
+  }
+}
