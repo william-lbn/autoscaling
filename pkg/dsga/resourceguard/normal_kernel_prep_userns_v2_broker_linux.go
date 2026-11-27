@@ -88,12 +88,15 @@ func normalKernelPrepV2ReadAtControl(file *os.File) (control.Uint64, error) {
 	return 0, nil
 }
 func normalKernelPrepV2MatchFilesystemReference(state *lockedState, fs *normalFilesystemOriginSource, ref normalKernelPrepV2HandoffReference) error {
-	if state == nil || fs == nil || ref.validate() != nil || fs.intent.ProtocolVersion != 2 || fs.intent.Memory == nil {
+	if state == nil || fs == nil || ref.validate() != nil {
 		return ErrUnknown
 	}
-	memory := *fs.intent.Memory
-	if memory.InitialWALFamily != normalInitialWALFamilyKernelPrepV2 || normalFilesystemValidateMemoryReference(fs.intent) != nil || memory.OriginalRoot != ref.OriginalRoot || memory.GuestBootID != ref.Identity.GuestBootID || memory.RuntimeDocumentSHA256 != ref.RuntimeDocumentSHA256 || memory.InitialWAL.Device != ref.StateDevice || memory.InitialWAL.Inode != ref.StateInode || memory.InitialWAL.LockDevice != ref.OriginalLock.Device || memory.InitialWAL.LockInode != ref.OriginalLock.Inode {
-		return errors.Join(ErrUnknown, fmt.Errorf("kernel2 handoff does not match original FS2/memory2"))
+	memory, e := normalFilesystemGuestMemoryBindingFromIntent(fs.intent)
+	if e != nil {
+		return e
+	}
+	if memory.InitialWALFamily != normalInitialWALFamilyKernelPrepV2 || memory.OriginalRoot != ref.OriginalRoot || memory.GuestBootID != ref.Identity.GuestBootID || memory.RuntimeDocumentSHA256 != ref.RuntimeDocumentSHA256 || memory.InitialWAL.Device != ref.StateDevice || memory.InitialWAL.Inode != ref.StateInode || memory.InitialWAL.LockDevice != ref.OriginalLock.Device || memory.InitialWAL.LockInode != ref.OriginalLock.Inode {
+		return errors.Join(ErrUnknown, fmt.Errorf("kernel2 handoff does not match original typed Guest memory/FS"))
 	}
 	for i, w := range ref.OriginalWAL {
 		a := memory.InitialWAL.Files[i]

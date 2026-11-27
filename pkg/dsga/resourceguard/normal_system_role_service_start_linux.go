@@ -340,8 +340,8 @@ func prepareNormalSystemRoleBrokerLocked(ctx context.Context, g *Guard, state *l
 	}
 	var kernelReference *normalKernelPrepV2HandoffReference
 	if declaration.declaration.kernelPreparationV2() {
-		family, e := normalFilesystemInitialFamilyFromMemory(filesystem.intent.Memory)
-		if e != nil || ref.ProtocolVersion != 2 || family != normalInitialWALFamilyKernelPrepV2 {
+		family, e := normalFilesystemInitialFamilyFromIntentMemory(filesystem.intent)
+		if e != nil || (ref.ProtocolVersion != 2 && ref.ProtocolVersion != 3) || family != normalInitialWALFamilyKernelPrepV2 {
 			return fail(ErrUnknown)
 		}
 		pin, e := g.pinOriginalKernelPrepV2ForBrokerLocked(ctx, state, filesystem)

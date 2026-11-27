@@ -145,8 +145,8 @@ func (g *Guard) rebindNormalFilesystemOriginForBrokerLocked(ctx context.Context,
 	out.pid1.root.Close()
 	out.pid1.namespace = ns
 	out.pid1.root = rt
-	if in.ProtocolVersion == 2 {
-		family, e := normalFilesystemInitialFamilyFromMemory(in.Memory)
+	if in.ProtocolVersion == 2 || in.ProtocolVersion == 3 {
+		family, e := normalFilesystemInitialFamilyFromIntentMemory(in)
 		if e != nil {
 			return fail(e)
 		}
@@ -157,7 +157,11 @@ func (g *Guard) rebindNormalFilesystemOriginForBrokerLocked(ctx context.Context,
 				return fail(e)
 			}
 		}
-		out.memoryConsumer, e = g.bindNormalMemoryBrokerConsumerLocked(ctx, state, out, proof)
+		if in.ProtocolVersion == 2 {
+			out.memoryConsumer, e = g.bindNormalMemoryBrokerConsumerLocked(ctx, state, out, proof)
+		} else {
+			out.hostBackingMemoryConsumer, e = g.bindHostBackingGuestBrokerConsumerLocked(ctx, state, out, proof)
+		}
 		if e != nil {
 			return fail(e)
 		}

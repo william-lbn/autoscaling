@@ -28,26 +28,27 @@ type normalFilesystemMountFact struct {
 	Object normalFilesystemObject `json:"object"`
 }
 type normalFilesystemOriginIntent struct {
-	StateDevice          uint64                                `json:"state_device"`
-	StateInode           uint64                                `json:"state_inode"`
-	LockDevice           uint64                                `json:"lock_device"`
-	LockInode            uint64                                `json:"lock_inode"`
-	LayoutVersion        uint32                                `json:"layout_version"`
-	ProtocolVersion      uint32                                `json:"protocol_version"`
-	Scope                string                                `json:"scope"`
-	Nonce                string                                `json:"nonce"`
-	System               normalSystemLifecycleBinding          `json:"original_system_source"`
-	SystemSourceSHA256   string                                `json:"system_source_sha256"`
-	VminitSHA256         string                                `json:"vminit_sha256"`
-	InitialReceiptSHA256 string                                `json:"initial_receipt_sha256"`
-	InitialPrefixSHA256  [8]string                             `json:"initial_prefix_sha256"`
-	ResourceStageSHA256  string                                `json:"resource_stage_sha256"`
-	PID1StartTicks       uint64                                `json:"pid1_start_ticks"`
-	Namespace            normalFilesystemObject                `json:"namespace"`
-	Root                 normalFilesystemObject                `json:"root"`
-	Mounts               []normalFilesystemMountFact           `json:"mounts"`
-	Tasks                [2]normalFilesystemTaskInventory      `json:"initial_task_inventory"`
-	Memory               *normalMemoryOriginConfirmedReference `json:"original_confirmed_memory,omitempty"`
+	StateDevice          uint64                                    `json:"state_device"`
+	StateInode           uint64                                    `json:"state_inode"`
+	LockDevice           uint64                                    `json:"lock_device"`
+	LockInode            uint64                                    `json:"lock_inode"`
+	LayoutVersion        uint32                                    `json:"layout_version"`
+	ProtocolVersion      uint32                                    `json:"protocol_version"`
+	Scope                string                                    `json:"scope"`
+	Nonce                string                                    `json:"nonce"`
+	System               normalSystemLifecycleBinding              `json:"original_system_source"`
+	SystemSourceSHA256   string                                    `json:"system_source_sha256"`
+	VminitSHA256         string                                    `json:"vminit_sha256"`
+	InitialReceiptSHA256 string                                    `json:"initial_receipt_sha256"`
+	InitialPrefixSHA256  [8]string                                 `json:"initial_prefix_sha256"`
+	ResourceStageSHA256  string                                    `json:"resource_stage_sha256"`
+	PID1StartTicks       uint64                                    `json:"pid1_start_ticks"`
+	Namespace            normalFilesystemObject                    `json:"namespace"`
+	Root                 normalFilesystemObject                    `json:"root"`
+	Mounts               []normalFilesystemMountFact               `json:"mounts"`
+	Tasks                [2]normalFilesystemTaskInventory          `json:"initial_task_inventory"`
+	Memory               *normalMemoryOriginConfirmedReference     `json:"original_confirmed_memory,omitempty"`
+	HostBackingMemory    *hostBackingGuestOriginConfirmedReference `json:"original_confirmed_host_backing_memory,omitempty"`
 }
 type normalFilesystemOriginComplete struct {
 	ProtocolVersion uint32 `json:"protocol_version"`
@@ -70,12 +71,13 @@ type normalFilesystemOriginObservation struct {
 	MissingSources              []string                    `json:"missing_sources"`
 }
 type normalFilesystemOriginWitnessKey struct {
-	Guard    *Guard
-	Consumer nativeBirthConsumer
-	Prefix   initialPrebootGuestWitnessKey
-	Files    [2]arrayPopulateHistoryIdentity
-	SHA256   [2]string
-	Memory   normalMemoryOriginConfirmedReference
+	Guard             *Guard
+	Consumer          nativeBirthConsumer
+	Prefix            initialPrebootGuestWitnessKey
+	Files             [2]arrayPopulateHistoryIdentity
+	SHA256            [2]string
+	Memory            normalMemoryOriginConfirmedReference
+	HostBackingMemory hostBackingGuestOriginConfirmedReference
 }
 
 // 每Guard+真实state/lock+当前Root+全部10原文件inode/ctime/摘要的进程私有见证。
@@ -83,16 +85,17 @@ type normalFilesystemOriginWitnessKey struct {
 var normalFilesystemOriginWitnesses sync.Map
 
 type normalFilesystemOriginSource struct {
-	mu             sync.Mutex
-	closed         bool
-	g              *Guard
-	system         *normalSystemLifecycleSource
-	pid1, self     *normalFilesystemTask
-	intent         normalFilesystemOriginIntent
-	witness        normalFilesystemOriginWitnessKey
-	current        nativeBirthConsumer
-	memoryConsumer *normalMemoryBrokerConsumerSource
-	kernelConsumer *normalKernelPrepV2BrokerConsumerSource
+	mu                        sync.Mutex
+	closed                    bool
+	g                         *Guard
+	system                    *normalSystemLifecycleSource
+	pid1, self                *normalFilesystemTask
+	intent                    normalFilesystemOriginIntent
+	witness                   normalFilesystemOriginWitnessKey
+	current                   nativeBirthConsumer
+	memoryConsumer            *normalMemoryBrokerConsumerSource
+	hostBackingMemoryConsumer *hostBackingGuestBrokerConsumerSource
+	kernelConsumer            *normalKernelPrepV2BrokerConsumerSource
 }
 
 func (o *normalFilesystemOriginSource) close() {
@@ -104,6 +107,9 @@ func (o *normalFilesystemOriginSource) close() {
 	if !o.closed {
 		if o.memoryConsumer != nil {
 			normalMemoryBrokerConsumerWitnesses.Delete(o.memoryConsumer)
+		}
+		if o.hostBackingMemoryConsumer != nil {
+			hostBackingGuestBrokerConsumerWitnesses.Delete(o.hostBackingMemoryConsumer)
 		}
 		if o.kernelConsumer != nil {
 			o.kernelConsumer.close()
@@ -446,6 +452,12 @@ func normalFilesystemWitnessLocked(g *Guard, s *lockedState, c nativeBirthConsum
 		}
 		k.Memory = *intent.Memory
 	}
+	if intent.HostBackingMemory != nil {
+		if e = hostBackingGuestObserveConfirmedReferenceLocked(s, *intent.HostBackingMemory); e != nil {
+			return k, e
+		}
+		k.HostBackingMemory = *intent.HostBackingMemory
+	}
 	return k, nil
 }
 
@@ -514,6 +526,13 @@ func (g *Guard) captureNormalFilesystemOriginLocked(ctx context.Context, s *lock
 	memory, e := g.captureNormalFilesystemMemoryLocked(ctx, s, in, binding, prefix)
 	if e != nil {
 		return fail(e)
+	}
+	hostMemory, e := g.captureHostBackingFilesystemMemoryLocked(ctx, s, in, binding, prefix)
+	if e != nil {
+		return fail(e)
+	}
+	if memory != nil && hostMemory != nil {
+		return fail(ErrUnknown)
 	}
 	sealed, e := sealedRuntimeSource()
 	if e != nil || sealed.Config != g.config {
@@ -588,6 +607,11 @@ func (g *Guard) captureNormalFilesystemOriginLocked(ctx context.Context, s *lock
 		o.intent.ProtocolVersion = 2
 		o.intent.Scope = normalFilesystemOriginScopeV2
 		o.intent.Memory = memory
+	}
+	if hostMemory != nil {
+		o.intent.ProtocolVersion = 3
+		o.intent.Scope = normalFilesystemOriginScopeV3
+		o.intent.HostBackingMemory = hostMemory
 	}
 	if e = normalFilesystemValidateIntent(o.intent); e != nil {
 		return fail(e)

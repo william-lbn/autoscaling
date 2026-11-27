@@ -20,6 +20,9 @@ func (g *Guard) normalMemoryInstallOriginalConfirmedSourceLocked(ctx context.Con
 	if e := o.recheckLocked(ctx, s, g); e != nil {
 		return e
 	}
+	if _, present := hostBackingGuestOriginalConfirmedSources.Load(g); present {
+		return errors.Join(ErrUnknown, fmt.Errorf("Host backing original source already installed"))
+	}
 	if _, loaded := normalMemoryOriginalConfirmedSources.LoadOrStore(g, o); loaded {
 		return errors.Join(ErrUnknown, fmt.Errorf("Guard already accepted original memory source; replacement/repeated admission forbidden"))
 	}
@@ -50,5 +53,6 @@ func (g *Guard) normalMemoryOriginalConfirmedSourceLocked(ctx context.Context, s
 func (g *Guard) normalMemoryDiscardOriginalConfirmedSource() {
 	if g != nil {
 		normalMemoryOriginalConfirmedSources.Delete(g)
+		hostBackingGuestOriginalConfirmedSources.Delete(g)
 	}
 }

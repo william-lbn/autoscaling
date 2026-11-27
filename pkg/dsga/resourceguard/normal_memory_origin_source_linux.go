@@ -158,6 +158,9 @@ func captureNormalMemoryOriginLocked(ctx context.Context, s *lockedState, g *Gua
 	if e = normalMemoryGuestSelection(in); e != nil {
 		return nil, e
 	}
+	if e = normalMemoryRejectHostBackingHistoryLocked(s); e != nil {
+		return nil, e
+	}
 	actual, e := g.initialPrebootReceiptLocked(ctx, s, in, false)
 	if e != nil || actual != prepared {
 		return nil, errors.Join(ErrUnknown, e, fmt.Errorf("memory capture needs original durable preparation"))
@@ -245,6 +248,9 @@ func captureNormalMemoryOriginLocked(ctx context.Context, s *lockedState, g *Gua
 func (g *Guard) recoverNormalMemoryOriginLocked(ctx context.Context, s *lockedState) (*normalMemoryOriginSource, error) {
 	if g == nil || s == nil || s.dir == nil || s.lock == nil || ctx == nil || ctx.Err() != nil {
 		return nil, errors.Join(ErrUnknown, fmt.Errorf("original memory recovery lock/context missing"))
+	}
+	if e := normalMemoryRejectHostBackingHistoryLocked(s); e != nil {
+		return nil, e
 	}
 	var v normalMemoryOriginIntent
 	var c normalMemoryOriginCompletion
