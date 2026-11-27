@@ -18,7 +18,7 @@ CPU target cap、相对weight、Pod固定调度承诺和Guest在线整数vCPU分
 
 `HostBackingOriginHostReference`、GuestAck、HostCommit均协议1、frame9/10/11；旧normal6/7/8、codec1/2保持。pre-Start launch摘要L先进入Initial Source3，后者摘要S进入原Prepared；完整Host capture/WAL摘要H应绑定L/S、initial8、Node/预算、QMP、原FD/VMA和kernel事实，Ref9只携H等摘要。H与S不是同一值，不能猜它们相等或制造哈希环。
 
-当前已落原Source3冻结、实际对象持有、严格原WAL和原几何分派。完整Ref9实际producer、ACK10后全原文件同步与Commit11、运行期原Host持有及Guest闭包的生产接线继续实现；当前不能以Source3语法或该组件通过发布Runtime2产品资格。原CPU/Host轴与拟新增MigrationProfile创建轴正交。
+当前已落原Source3冻结、实际对象持有及完整Host producer。原全资产Derive选择Source3，真实QMP六份与RAMBlock/原FD/VMA/全hstate两读形成完整独立capture H；原ACK10核对后，对initial8与launch/source/ref/ack四个新文件逐原inode同步，再同步固定Commit11并重核来源后发送。Ready、Read和Set沿同私有来源核原文件与实际Host包；运行期允许合法Guest Use、CPU target、TargetRevision前进，不把pre-PG pristine当永久健康条件。未知/换inode/缺文件不能补造许可；current与rsvd不相加。完整Guest FS3生产消息与228平台资格仍须集成验收，不能以代码或组件通过发布Runtime2产品资格。
 
 ## 实际QEMU与物理观察
 
@@ -34,7 +34,7 @@ CPU target cap、相对weight、Pod固定调度承诺和Guest在线整数vCPU分
 
 Source NoResume先在原VM/Owner状态及原Runner WAL持久化，再关闭Ready。Controller和Runner保留原源禁止重起/恢复约束。真实completed/postmigrate后，先原quit intent落盘，再唯一QMP quit与本次唯一Wait，形成不可变SourceSeal；原Owner从原Lease/VM/Lease、原Birth/Seal/ExitUID恢复并CAS到SourceExit，PG/Root下线不阻塞该关闭链。failed/cancelled只通过原durable stop intent停止同一进程；paused不是IO结清、不是SourceExit，不授Target执行或释放预算。
 
-仍需完成创建时冻结的portable CPU/QEMU机器ABI/Guest内核/rootdisk full-precopy/单Ready协议Definition、Target独立原生启动与资格、原Guest/Root/CPU受控重绑定和公开SQL/WAL/连接恢复。源可能已sealed或Target可能执行后禁止回源；wholePod/native真实退出前不退原Host持有。不能只打开迁移门或读Completed状态就算完成。
+创建时已可冻结独立MigrationProfile引用Ref1（同VM namespace的ConfigMap名称、真实UID、原内容摘要），API/CRD/deepcopy均禁止后加、删除或改引；nil保留历史业务，不自动授予迁移。仍需完成引用对应的portable CPU/QEMU机器ABI/Guest内核/rootdisk full-precopy/单Ready协议Definition与实际启动选择、Target独立原生启动与资格、原Guest/Root/CPU受控重绑定和公开SQL/WAL/连接恢复。源可能已sealed或Target可能执行后禁止回源；wholePod/native真实退出前不退原Host持有。不能只打开迁移门或读Completed状态就算完成。
 
 ## 验证和交付
 

@@ -36,6 +36,7 @@ type linuxInitialLifecycle struct {
 	ready        *InitialBootstrapPublication
 	hostBacking  *hostBackingLaunch
 	memoryOrigin *normalMemoryHostOriginSource
+	hostOrigin   *hostBackingHostOriginSource
 	stopped      bool
 }
 
@@ -337,11 +338,12 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 			return e
 		}
 		// 原ISO明确选择新来源协议才发kind6/7；旧profile仍走原kind5并关闭。
-		selection, e := normalMemoryHostSelection(l.config.RuntimeJSON, source)
+		selection, e := initialMemoryOriginSelection(l.config.RuntimeJSON, source)
 		if e != nil {
 			return e
 		}
 		var memoryOrigin *normalMemoryHostOriginSource
+		var hostOrigin *hostBackingHostOriginSource
 		if selection == 1 || selection == 2 {
 			memoryOrigin, e = captureNormalMemoryHostOriginLocked(ctx, s, l, proof)
 			if e != nil {
@@ -356,12 +358,21 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 			if e != nil {
 				return e
 			}
+		} else if selection == 3 {
+			hostOrigin, e = captureHostBackingHostOriginLocked(ctx, s, l, proof)
+			if e != nil {
+				return e
+			}
+			if _, e = channel.completeWithHostBackingOrigin(ctx, s, hostOrigin); e != nil {
+				return e
+			}
 		} else if e = channel.complete(ctx, complete); e != nil {
 			return e
 		}
 		// 原ACK与Host journal已成功持久后才持有opaque来源/开放既有ready。
 		l.mu.Lock()
 		l.memoryOrigin = memoryOrigin
+		l.hostOrigin = hostOrigin
 		l.ready = proof
 		l.mu.Unlock()
 		return nil
@@ -436,7 +447,22 @@ func (l *linuxInitialLifecycle) gateLocked(s *lockedState) error {
 	if len(entries) != len(initialBootStages) || !bytes.Equal(initialBootCanonical(entries[len(entries)-1]), ready.CompletedEntryJSON) {
 		return fmt.Errorf("current original initial completion WAL changed")
 	}
-	return validateInitialLifecyclePublication(l.r.birth, l.r.engine.binding, *ready)
+	if err := validateInitialLifecyclePublication(l.r.birth, l.r.engine.binding, *ready); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	source, origin := l.source, l.hostOrigin
+	l.mu.Unlock()
+	if source != nil && source.ProtocolVersion == 3 {
+		if origin == nil || origin.owner != l {
+			return ErrUnknown
+		}
+		return origin.recheckLocalLocked(s)
+	}
+	if origin != nil {
+		return ErrUnknown
+	}
+	return nil
 }
 func (l *linuxInitialLifecycle) publication(s *lockedState) (*InitialBootstrapPublication, error) {
 	if e := l.gate(s); e != nil {
@@ -469,6 +495,9 @@ func (l *linuxInitialLifecycle) Read(ctx context.Context) (Observation, error) {
 	if e := l.nativeGateLocked(); e != nil {
 		return Observation{}, e
 	}
+	if e := l.hostBackingRuntimeGate(ctx); e != nil {
+		return Observation{}, e
+	}
 	source, p, e := l.sourceAndProcessLocked()
 	if e != nil {
 		return Observation{}, e
@@ -492,6 +521,9 @@ func (l *linuxInitialLifecycle) Set(ctx context.Context, target control.Uint64) 
 	source, p, e := l.sourceAndProcessLocked()
 	if e != nil {
 		return e
+	}
+	if e := l.hostBackingRuntimeGate(ctx); e != nil {
+		return &notSentError{e}
 	}
 	offset, e := initialBootTargetOffset(source, target)
 	if e != nil {
