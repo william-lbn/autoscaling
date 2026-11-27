@@ -17,6 +17,7 @@ import (
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 	"github.com/neondatabase/autoscaling/pkg/dsga/budget"
+	"github.com/neondatabase/autoscaling/pkg/dsga/migrationprofile"
 	"golang.org/x/sys/unix"
 )
 
@@ -26,18 +27,21 @@ type initialBootCompleteEvidence struct {
 	Actual  Observation                        `json:"actual"`
 }
 type linuxInitialLifecycle struct {
-	r            *Runner
-	config       InitialBootstrapConfig
-	q            *nativeQMP
-	mu           sync.Mutex
-	processGuard sync.RWMutex
-	source       *initialBootSource
-	process      *initialBootProcess
-	ready        *InitialBootstrapPublication
-	hostBacking  *hostBackingLaunch
-	memoryOrigin *normalMemoryHostOriginSource
-	hostOrigin   *hostBackingHostOriginSource
-	stopped      bool
+	profileSelected bool
+	profile         *migrationprofile.Snapshot
+	portableBirth   *portableBirthEvidence
+	r               *Runner
+	config          InitialBootstrapConfig
+	q               *nativeQMP
+	mu              sync.Mutex
+	processGuard    sync.RWMutex
+	source          *initialBootSource
+	process         *initialBootProcess
+	ready           *InitialBootstrapPublication
+	hostBacking     *hostBackingLaunch
+	memoryOrigin    *normalMemoryHostOriginSource
+	hostOrigin      *hostBackingHostOriginSource
+	stopped         bool
 }
 
 func newInitialLifecycle(r *Runner, c *InitialBootstrapConfig) (initialLifecycle, error) {
@@ -438,6 +442,9 @@ func (l *linuxInitialLifecycle) gateLocked(s *lockedState) error {
 		return errInitialBootUnavailable
 	}
 	if e := p.alive(); e != nil {
+		return e
+	}
+	if e := l.portableBirthGateLocked(s); e != nil {
 		return e
 	}
 	entries, e := initialBootRead(s)

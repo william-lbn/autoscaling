@@ -80,6 +80,18 @@ func (s *Snapshot) ValidateForOriginalVM(vm *vmv1.VirtualMachine) error {
 	}
 	return nil
 }
+
+// ValidateVMSpec拒绝旧dump或丢掉新字段的Controller载体，不以原CM替换调用者spec。
+func (s *Snapshot) ValidateVMSpec(spec *vmv1.VirtualMachineSpec) error {
+	if s == nil || spec == nil {
+		return ErrUnknown
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil || ContentSHA256(raw) != s.specSHA {
+		return ErrUnknown
+	}
+	return nil
+}
 func jsonSpec(vm *vmv1.VirtualMachine) ([]byte, error) { return json.Marshal(vm.Spec) }
 
 // decodeConfigMap只检查本次原CM语法/UID/摘要，不把immutable字样当平台资格。
