@@ -14,14 +14,17 @@ import (
 // Controller/Webhook外层用可信reader进一步校验，避免API包循环依赖journal。
 // +kubebuilder:validation:XValidation:rule="self.protocolVersion == oldSelf.protocolVersion && self.incarnation == oldSelf.incarnation && self.computeInstanceID == oldSelf.computeInstanceID",message="DSGA bootstrap identity is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.runtimeContractVersion) == has(oldSelf.runtimeContractVersion) && (!has(self.runtimeContractVersion) || self.runtimeContractVersion == oldSelf.runtimeContractVersion)",message="DSGA Runtime contract is immutable from creation"
+// +kubebuilder:validation:XValidation:rule="has(self.hostMemoryBacking) == has(oldSelf.hostMemoryBacking) && (!has(self.hostMemoryBacking) || self.hostMemoryBacking == oldSelf.hostMemoryBacking)",message="DSGA Host memory backing is immutable from creation"
 // +kubebuilder:validation:XValidation:rule="!oldSelf.ready || self == oldSelf",message="ready DSGA bootstrap cannot change"
 // +kubebuilder:validation:XValidation:rule="self.ready ? size(self.vmUID) > 0 && size(self.configSecretUID) > 0 : size(self.vmUID) == 0 && size(self.configSecretUID) == 0",message="DSGA release requires both immutable UIDs"
 // +kubebuilder:validation:XValidation:rule="self.incarnation != '00000000000000000000000000000000'",message="DSGA incarnation cannot be zero"
 type DSGABootstrap struct {
-	// 0为原历史合同；1显式要求整个Runner固定CPU最大承诺。创建时冻结，不能在线改版。
+	// 0原历史；1整个Runner固定CPU；2继承CPU1并固定独立Host大页。创建时冻结。
 	// +kubebuilder:validation:Minimum=0
-	// +kubebuilder:validation:Maximum=1
+	// +kubebuilder:validation:Maximum=2
 	RuntimeContractVersion uint32 `json:"runtimeContractVersion,omitempty"`
+	// Host backing与Guest PG页池独立；仅显式Runtime2可提供，旧实例不能在线加字段。
+	HostMemoryBacking *DSGAHostMemoryBacking `json:"hostMemoryBacking,omitempty"`
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=1
 	ProtocolVersion uint32 `json:"protocolVersion"`
@@ -98,7 +101,7 @@ func (vm *VirtualMachine) validateDSGABootstrapUpdate(before *VirtualMachine) er
 	if old == nil || next == nil {
 		return fmt.Errorf("DSGA bootstrap cannot be added or removed after creation")
 	}
-	if vm.UID != before.UID || vm.Name != before.Name || vm.Namespace != before.Namespace || old.ProtocolVersion != next.ProtocolVersion || old.RuntimeContractVersion != next.RuntimeContractVersion || old.Incarnation != next.Incarnation || old.ComputeInstanceID != next.ComputeInstanceID {
+	if vm.UID != before.UID || vm.Name != before.Name || vm.Namespace != before.Namespace || old.ProtocolVersion != next.ProtocolVersion || old.RuntimeContractVersion != next.RuntimeContractVersion || !reflect.DeepEqual(old.HostMemoryBacking, next.HostMemoryBacking) || old.Incarnation != next.Incarnation || old.ComputeInstanceID != next.ComputeInstanceID {
 		return fmt.Errorf("DSGA bootstrap identity is immutable")
 	}
 	if old.Ready && !reflect.DeepEqual(old, next) {

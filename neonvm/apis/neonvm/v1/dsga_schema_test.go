@@ -21,7 +21,7 @@ import (
 )
 
 // 直接载入发布CRD并使用锁定Kubernetes原生CEL引擎执行规则，不手抄表达式。
-// 这是Mac本机schema语义验证，不是apiserver/etcd/Webhook部署认证；schema
+// 这是118 Linux源码schema语义验证，不是apiserver/etcd/Webhook部署认证；schema
 // 缺规则或编译失败也必须让正/反用例失败，不能只检查yaml里有某段文字。
 func TestDSGAPublishedCRDActuallyFencesHoldAndIdentityChanges(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "config", "crd", "bases", "vm.neon.tech_virtualmachines.yaml"))
@@ -59,6 +59,22 @@ func TestDSGAPublishedCRDActuallyFencesHoldAndIdentityChanges(t *testing.T) {
 			t.Logf("actual CRD CEL result: %v", errors)
 		}
 		return len(errors) == 0
+	}
+	hostHeld := hugeHostRuntimeVM()
+	require.True(t, validate(hostHeld, nil), "Host backing held CREATE must pass actual CEL schema")
+	for _, change := range []string{"remove", "normal", "page", "add"} {
+		old, next := hostHeld.DeepCopy(), hostHeld.DeepCopy()
+		switch change {
+		case "remove":
+			next.Spec.DSGABootstrap.HostMemoryBacking = nil
+		case "normal":
+			next.Spec.DSGABootstrap.HostMemoryBacking.RunnerNormalMemoryBytes++
+		case "page":
+			next.Spec.DSGABootstrap.HostMemoryBacking.PageSizeBytes = 1 << 30
+		case "add":
+			old.Spec.DSGABootstrap.HostMemoryBacking = nil
+		}
+		require.False(t, validate(next, old), "published CEL must freeze backing presence/content from creation")
 	}
 	held := heldBootstrapVM()
 	require.True(t, validate(held, nil), "valid held CREATE must compile/evaluate all root and nested rules")

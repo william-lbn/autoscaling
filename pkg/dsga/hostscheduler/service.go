@@ -89,7 +89,15 @@ func NewWithElectionClient(coreClient coreclient.CoreV1Interface, coord, electio
 	for _, n := range slices.Clone(c.Nodes) {
 		if n.KubernetesBudget != nil {
 			policy := *n.KubernetesBudget
+			if policy.HugePools != nil {
+				pools := slices.Clone(*policy.HugePools)
+				policy.HugePools = &pools
+			}
 			n.KubernetesBudget = &policy
+		}
+		if n.SystemHugePools != nil {
+			pools := slices.Clone(*n.SystemHugePools)
+			n.SystemHugePools = &pools
 		}
 		store, err := hostguard.NewStore(coreClient, coord, n.Binding, s.holder)
 		if err != nil {
@@ -160,6 +168,15 @@ func (s *Service) CheckPlacementPreview(ctx context.Context, node string, pod *c
 	}
 	m := snapshot.State()
 	result := &PlacementPreview{Allocation: p, Held: append([]hostguard.Placement{}, (*m.Placements)...)}
+	if m.Profile.HostMemoryAccountingVersion == hostguard.HostMemoryAccountingVersion {
+		normal, exact := snapshot.Node().Status.Allocatable.Memory().AsInt64()
+		if !exact || normal <= 0 {
+			return nil, fmt.Errorf("original exact normal allocatable required")
+		}
+		result.HostMemoryAccountingVersion = hostguard.HostMemoryAccountingVersion
+		result.AllocatableNormalBytes = control.Uint64(normal)
+		result.SystemNormalBytes = m.OutsideBytes
+	}
 	if m.Profile.CPUAccountingVersion == hostguard.CPUAccountingVersion {
 		result.SystemCPUMillicores = m.Profile.SystemCPUMillicores
 		result.AllocatableCPUMillicores = control.Uint64(snapshot.Node().Status.Allocatable.Cpu().MilliValue())
@@ -369,12 +386,20 @@ func (s *Service) reconcile(ctx context.Context, d domain) error {
 			}
 			rows = append(rows, p)
 		}
-		snapshot, err = d.store.InitializeAllocations(ctx, bootstrapVersion, d.config.SystemBytes, d.config.Profile, rows)
+		if d.config.Profile.HostMemoryAccountingVersion == hostguard.HostMemoryAccountingVersion {
+			snapshot, err = d.store.InitializeMemoryAllocations(ctx, bootstrapVersion, d.config.SystemBytes, d.config.Profile, rows, *d.config.SystemHugePools)
+		} else {
+			snapshot, err = d.store.InitializeAllocations(ctx, bootstrapVersion, d.config.SystemBytes, d.config.Profile, rows)
+		}
 	}
 	if err != nil {
 		return err
 	}
 	snapshot, err = s.upgradeCPUAccounting(ctx, d, snapshot)
+	if err != nil {
+		return err
+	}
+	snapshot, err = s.upgradeHostMemoryAccounting(ctx, d, snapshot)
 	if err != nil {
 		return err
 	}

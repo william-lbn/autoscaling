@@ -70,6 +70,10 @@ func (r *Reader) ReadPreparedBarrier(ctx context.Context, s *journal.Snapshot) (
 		return empty, floorErr
 	}
 	plan := hostguard.Plan{Namespace: r.binding.Namespace, VMName: r.binding.Name, Incarnation: r.binding.Incarnation, RunnerPodUID: string(pod.UID), Request: prepared.Request, BeforeBytes: prepared.VMBeforeMemoryBytes, HostOverheadBytes: ledger.Profile.VMOverheadBytes, PodMemoryLimitBytes: podFloor}
+	plan, err = hostguard.BindPlanMemory(ctx, r.core, node, pod, plan)
+	if err != nil {
+		return empty, err
+	}
 	store, err := hostguard.NewStore(r.core, r.coord, ledger.Binding, "read-only-prepared-barrier")
 	if err != nil {
 		return empty, err

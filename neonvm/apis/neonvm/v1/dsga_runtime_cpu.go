@@ -22,8 +22,13 @@ func ExactRuntimeMillicores(q resource.Quantity) (uint32, error) {
 
 // DSGARuntimeCPUBudget 返回原冻结最大合法权益和固定Pod承诺；它不访问内核或授予CPU。
 func (s *VirtualMachineSpec) DSGARuntimeCPUBudget() (uint32, uint32, error) {
-	if s == nil || s.DSGABootstrap == nil || s.DSGABootstrap.RuntimeContractVersion != RuntimeContractFixedCPU {
+	if s == nil || s.DSGABootstrap == nil || !RuntimeHasFixedCPU(s.DSGABootstrap.RuntimeContractVersion) {
 		return 0, 0, fmt.Errorf("explicit fixed CPU Runtime contract is not selected")
+	}
+	if s.DSGABootstrap.RuntimeContractVersion == RuntimeContractHostHuge {
+		if _, err := s.DSGARuntimeHostMemoryBudget(); err != nil {
+			return 0, 0, err
+		}
 	}
 	maximum := uint32(s.Guest.CPUs.Max)
 	if maximum < 10 || s.Guest.CPUs.Min < 10 || int64(maximum) > RuntimeMaximumMillicores || s.Guest.CPUs.Use < 10 ||
@@ -42,11 +47,20 @@ func (s *VirtualMachineSpec) DSGARuntimeCPUBudget() (uint32, uint32, error) {
 }
 
 func (s *VirtualMachineSpec) validateDSGARuntimeContract() error {
-	if s == nil || s.DSGABootstrap == nil || s.DSGABootstrap.RuntimeContractVersion == 0 {
+	if s == nil || s.DSGABootstrap == nil {
 		return nil
 	}
-	if s.DSGABootstrap.RuntimeContractVersion != RuntimeContractFixedCPU {
+	if s.DSGABootstrap.RuntimeContractVersion == 0 {
+		if s.DSGABootstrap.HostMemoryBacking != nil {
+			return fmt.Errorf("historical Runtime cannot acquire Host backing fields")
+		}
+		return nil
+	}
+	if !RuntimeHasFixedCPU(s.DSGABootstrap.RuntimeContractVersion) {
 		return fmt.Errorf("unsupported explicit DSGA Runtime contract version")
+	}
+	if s.DSGABootstrap.RuntimeContractVersion == RuntimeContractFixedCPU && s.DSGABootstrap.HostMemoryBacking != nil {
+		return fmt.Errorf("Runtime1 cannot acquire Host huge backing fields")
 	}
 	_, _, err := s.DSGARuntimeCPUBudget()
 	return err

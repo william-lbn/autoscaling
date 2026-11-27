@@ -113,7 +113,7 @@ func (r *Reader) ServiceActualReservations(ctx context.Context, s *journal.Snaps
 	if err != nil {
 		return out, host, ref, 0, err
 	}
-	if json.Unmarshal([]byte(cm.Data[ClaimKey]), &host) != nil || host.ProtocolVersion != 2 || host.ValidateFor(p, r.binding.Incarnation) != nil || initial != nil && (host.RunnerPodUID != initial.RunnerPodUID || host.NodeUID != initial.NodeUID || host.HostOverheadBytes != initial.HostOverheadBytes) {
+	if json.Unmarshal([]byte(cm.Data[ClaimKey]), &host) != nil || (host.ProtocolVersion != 2 && host.ProtocolVersion != 3) || host.ValidateFor(p, r.binding.Incarnation) != nil || initial != nil && (host.RunnerPodUID != initial.RunnerPodUID || host.NodeUID != initial.NodeUID || host.HostOverheadBytes != initial.HostOverheadBytes) {
 		return out, host, ref, 0, fmt.Errorf("service actual Host lost original peak or placement")
 	}
 	return out, host, ref, usable, nil

@@ -315,7 +315,11 @@ func (r *Runner) Run(ctx context.Context, report func(error)) {
 	timer := time.NewTicker(time.Second)
 	defer timer.Stop()
 	for {
-		if err := r.Tick(ctx); err != nil {
+		handled, err := r.advanceMigrationSource(ctx)
+		if !handled && err == nil {
+			err = r.Tick(ctx)
+		}
+		if err != nil {
 			if errors.Is(err, ErrStopped) {
 				return
 			}

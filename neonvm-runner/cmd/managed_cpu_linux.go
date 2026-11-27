@@ -30,6 +30,8 @@ import (
 	"k8s.io/client-go/rest"
 )
 
+var errManagedCPUMigrationFenced = errors.New("original migration forbids source CPU execution or a new resource action")
+
 func parseCPUUnsigned(raw []byte) (uint64, error) {
 	text := strings.TrimSpace(string(raw))
 	if text == "" || strings.HasPrefix(text, "+") || strings.HasPrefix(text, "-") {
@@ -391,9 +393,19 @@ func managedCPUAuthoritySources(id runnercpu.Identity, fixedMin, fixedMax vmv1.M
 		}
 
 		// BootstrapHeld 只核外层 marker；原完整日志仍必须独立有界解码，不能把损坏/丢失当空闲。
-		if _, err := journal.Inspect(vm, journal.Binding{Namespace: namespace, Name: name, VMUID: vm.UID, Incarnation: id.Incarnation}); err != nil {
-			return fmt.Errorf("original CPU journal is unconfirmed: %w", err)
+
+		original, inspectErr := journal.Inspect(vm, journal.Binding{Namespace: namespace, Name: name, VMUID: vm.UID, Incarnation: id.Incarnation})
+		if inspectErr != nil {
+			return fmt.Errorf("original CPU journal is unconfirmed: %w", inspectErr)
 		}
+		originalState := original.State()
+		if originalState.SourceRunnerExecutionForbidden(id.RunnerPodUID) {
+			return errManagedCPUMigrationFenced
+		}
+		if cpu != 0 && originalState.MigrationBlocksResources() {
+			return errManagedCPUMigrationFenced
+		}
+
 		pod, err := core.Pods(namespace).Get(bounded, podName, metav1.GetOptions{})
 		if err != nil {
 			return err

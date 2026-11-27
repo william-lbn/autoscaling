@@ -705,6 +705,28 @@ func runQEMU(
 	} else if vmSpec.DSGABootstrap != nil {
 		callbacks = historicalCPUCallbacks(vmSpec, cfg.managedMemory)
 	}
+	if cfg.managedMemory != nil {
+		callbacks.migration = cfg.managedMemory.ObserveMigrationExecution
+		if managedCPUState != nil {
+			callbacks.migration = func(ctx context.Context, nonce string) (*vmguard.MigrationExecutionReadback, error) {
+				v, err := cfg.managedMemory.ObserveMigrationExecution(ctx, nonce)
+				if err != nil {
+					return nil, err
+				}
+				facts, err := managedCPUState.observeHostKernel(ctx)
+				if err != nil {
+					return nil, err
+				}
+				v.ProtocolVersion = 2
+				v.Scope = "original-runner-migration-execution-readback-v2"
+				v.HostKernel = facts
+				if err = v.Validate(); err != nil {
+					return nil, err
+				}
+				return v, nil
+			}
+		}
+	}
 	wg.Add(1)
 	monitoring := vmSpec.EnableNetworkMonitoring != nil && *vmSpec.EnableNetworkMonitoring
 	go listenForHTTPRequests(ctx, logger, vmSpec.RunnerPort, callbacks, &wg, monitoring)
@@ -724,6 +746,11 @@ func runQEMU(
 		// 关闭原内存WAL再发布，不凭QMP断线或VM.Status推断容量归还。
 		process := exec.Command(bin, cmd...)
 		process.Stdout, process.Stderr = os.Stdout, os.Stderr
+		closeBacking, prepareErr := prepareOriginalHostBacking(ctx, vmSpec, cfg.managedMemory, process)
+		if prepareErr != nil {
+			return prepareErr
+		}
+		defer closeBacking()
 		err = cfg.managedMemory.RunQEMU(ctx, process)
 	} else {
 		err = execFg(bin, cmd...)

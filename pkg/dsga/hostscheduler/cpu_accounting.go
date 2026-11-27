@@ -29,7 +29,7 @@ func CPUPlacementCommitment(n NodeConfig, pod *core.Pod, vm *vmv1.VirtualMachine
 	if maximum == 0 {
 		return 0, fmt.Errorf("original VM maximum CPU is unknown")
 	}
-	if vm.Spec.DSGABootstrap != nil && vm.Spec.DSGABootstrap.RuntimeContractVersion == vmv1.RuntimeContractFixedCPU {
+	if vm.Spec.DSGABootstrap != nil && vmv1.RuntimeHasFixedCPU(vm.Spec.DSGABootstrap.RuntimeContractVersion) {
 		frozen, committed, err := vm.Spec.DSGARuntimeCPUBudget()
 		if err != nil || control.Uint64(frozen) != maximum {
 			return 0, fmt.Errorf("original strict CPU contract is incomplete")
@@ -61,8 +61,11 @@ func CPUPlacementCommitment(n NodeConfig, pod *core.Pod, vm *vmv1.VirtualMachine
 // 原Owner显式升级只恢复CPU轴；任一旧Pod/VM来源未知均不改旧账，不补零。
 func (s *Service) upgradeCPUAccounting(ctx context.Context, d domain, snapshot *hostguard.Snapshot) (*hostguard.Snapshot, error) {
 	state := snapshot.State()
-	if d.config.Profile.CPUAccountingVersion == 0 || state.ProtocolVersion == 11 {
+	if d.config.Profile.CPUAccountingVersion == 0 || (state.ProtocolVersion == 11 || state.ProtocolVersion == 12) {
 		return snapshot, nil
+	}
+	if d.config.Profile.HostMemoryAccountingVersion != 0 {
+		return nil, fmt.Errorf("original CPU11 upgrade must complete before explicit physical12 upgrade")
 	}
 	if d.config.Profile.CPUAccountingVersion != hostguard.CPUAccountingVersion ||
 		d.config.CPUAccountingUpgradeMode != CPUAccountingUpgradeSnapshot || state.ProtocolVersion != 10 ||

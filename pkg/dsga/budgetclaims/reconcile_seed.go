@@ -38,7 +38,7 @@ func (r *Reader) ReconcileReservations(ctx context.Context, s *journal.Snapshot,
 	if err != nil {
 		return out, host, ref, err
 	}
-	if json.Unmarshal([]byte(hostCM.Data[ClaimKey]), &host) != nil || host.ProtocolVersion != 2 || host.ValidateFor(p, r.binding.Incarnation) != nil {
+	if json.Unmarshal([]byte(hostCM.Data[ClaimKey]), &host) != nil || (host.ProtocolVersion != 2 && host.ProtocolVersion != 3) || host.ValidateFor(p, r.binding.Incarnation) != nil {
 		return out, host, ref, fmt.Errorf("actual budget Host declaration lost original peak")
 	}
 	return out, host, ref, nil

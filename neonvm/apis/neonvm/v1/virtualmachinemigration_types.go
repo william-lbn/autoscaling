@@ -27,7 +27,10 @@ const MigrationPort int32 = 20187
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
 
 // VirtualMachineMigrationSpec defines the desired state of VirtualMachineMigration
+// +kubebuilder:validation:XValidation:rule="has(self.dsga) == has(oldSelf.dsga) && (!has(self.dsga) || self == oldSelf)",message="DSGA migration request and target constraints are immutable from creation"
 type VirtualMachineMigrationSpec struct {
+	// 只表达产品请求；实际CRD UID必须由原Owner读取并绑定原VM journal，不能由spec自报。
+	DSGA *DSGAMigrationRequest `json:"dsga,omitempty"`
 	// +kubebuilder:validation:MinLength=1
 	VmName string `json:"vmName"`
 
@@ -71,6 +74,8 @@ type VirtualMachineMigrationSpec struct {
 
 // VirtualMachineMigrationStatus defines the observed state of VirtualMachineMigration
 type VirtualMachineMigrationStatus struct {
+	// 仅审计摘要；源no-resume/目标执行/路由必须由原不可变来源与原WAL重新核验。
+	DSGA *DSGAMigrationStatus `json:"dsga,omitempty"`
 	// Represents the observations of a VirtualMachineMigration's current state.
 	// VirtualMachineMigration.status.conditions.type are: "Available", "Progressing", and "Degraded"
 	// VirtualMachineMigration.status.conditions.status are one of True, False, Unknown.

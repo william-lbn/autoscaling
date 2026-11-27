@@ -37,7 +37,7 @@ func (r *Reader) ReconcileInitialReservations(ctx context.Context, s *journal.Sn
 		return none, noRef, err
 	}
 	var host budget.HostReservation
-	if json.Unmarshal([]byte(cm.Data[ClaimKey]), &host) != nil || host.ProtocolVersion != 2 || host.ValidateFor(p, r.binding.Incarnation) != nil || host.RunnerPodUID != initial.RunnerPodUID || host.NodeUID != initial.NodeUID || host.HostOverheadBytes != initial.HostOverheadBytes {
+	if json.Unmarshal([]byte(cm.Data[ClaimKey]), &host) != nil || (host.ProtocolVersion != 2 && host.ProtocolVersion != 3) || host.ValidateFor(p, r.binding.Incarnation) != nil || host.RunnerPodUID != initial.RunnerPodUID || host.NodeUID != initial.NodeUID || host.HostOverheadBytes != initial.HostOverheadBytes {
 		return none, noRef, fmt.Errorf("initial recovery lost original live Host peak")
 	}
 	return host, ref, nil

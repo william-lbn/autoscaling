@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/types"
 
@@ -54,14 +55,18 @@ func (b *Binding) UnmarshalJSON(raw []byte) error {
 // Plan保存完整原请求与容量维度，不能由同目标数值替换另一原Key。账本不认证
 // 输入的PG/Root预算，真实生产调用方仍须从原VM UID/RV WAL及Pod/Node独立取得。
 type Plan struct {
-	Namespace           string          `json:"namespace"`
-	VMName              string          `json:"vm_name"`
-	Incarnation         string          `json:"incarnation"`
-	RunnerPodUID        string          `json:"runner_pod_uid"`
-	Request             control.Request `json:"request"`
-	BeforeBytes         control.Uint64  `json:"before_bytes"`
-	HostOverheadBytes   control.Uint64  `json:"host_overhead_bytes"`
-	PodMemoryLimitBytes control.Uint64  `json:"pod_memory_limit_bytes,omitempty"`
+	HostMemoryAccountingVersion   uint32          `json:"host_memory_accounting_version,omitempty"`
+	HostNormalReservedMemoryBytes control.Uint64  `json:"host_normal_reserved_memory_bytes,omitempty"`
+	HostHugePageSizeBytes         control.Uint64  `json:"host_huge_page_size_bytes,omitempty"`
+	HostHugeReservedMemoryBytes   control.Uint64  `json:"host_huge_reserved_memory_bytes,omitempty"`
+	Namespace                     string          `json:"namespace"`
+	VMName                        string          `json:"vm_name"`
+	Incarnation                   string          `json:"incarnation"`
+	RunnerPodUID                  string          `json:"runner_pod_uid"`
+	Request                       control.Request `json:"request"`
+	BeforeBytes                   control.Uint64  `json:"before_bytes"`
+	HostOverheadBytes             control.Uint64  `json:"host_overhead_bytes"`
+	PodMemoryLimitBytes           control.Uint64  `json:"pod_memory_limit_bytes,omitempty"`
 }
 
 func (p Plan) Bytes() (control.Uint64, error) {
@@ -78,7 +83,7 @@ func (p Plan) Bytes() (control.Uint64, error) {
 	if p.HostOverheadBytes > control.Uint64(math.MaxUint64)-beforeAndAfter {
 		return 0, fmt.Errorf("host reservation plus overhead overflows")
 	}
-	return max(beforeAndAfter+p.HostOverheadBytes, p.PodMemoryLimitBytes), nil
+	return p.memoryNormalBytes(max(beforeAndAfter+p.HostOverheadBytes, p.PodMemoryLimitBytes))
 }
 
 func (p *Plan) UnmarshalJSON(raw []byte) error {
@@ -110,11 +115,12 @@ type Hold struct {
 // v8为从未派发VM命令的取消保留独立启动来源，不投影成Runner完成回执。
 // v9增加独立Node请求封存水位，只撤销迟到执行资格，绝不由封存释放容量。
 type Model struct {
-	ProtocolVersion uint32         `json:"protocol_version"`
-	Binding         Binding        `json:"binding"`
-	Origin          string         `json:"origin"`
-	LeaseFloor      journal.Owner  `json:"lease_floor"`
-	Sequence        control.Uint64 `json:"sequence"`
+	SystemHugePools *[]HugePoolBytes `json:"system_huge_pools,omitempty"`
+	ProtocolVersion uint32           `json:"protocol_version"`
+	Binding         Binding          `json:"binding"`
+	Origin          string           `json:"origin"`
+	LeaseFloor      journal.Owner    `json:"lease_floor"`
+	Sequence        control.Uint64   `json:"sequence"`
 	// OutsideBytes是域外资源的分配保留，初始化显式冻结；本账本不能自行
 	// 认证它覆盖了全部其他Pod/Host系统，也不能把该字段当资格证书。
 	OutsideBytes control.Uint64 `json:"outside_bytes"`
@@ -133,7 +139,7 @@ func SourceID(origin string, p Plan) string {
 }
 
 func (m Model) Validate() error {
-	if (m.ProtocolVersion < 1 || m.ProtocolVersion > 11) || m.Binding.Validate() != nil || control.ValidateIncarnation(m.Origin) != nil || m.LeaseFloor.Validate() != nil || m.Sequence == 0 || m.Holds == nil || len(m.Holds) > MaxHolds {
+	if (m.ProtocolVersion < 1 || m.ProtocolVersion > 12) || m.Binding.Validate() != nil || control.ValidateIncarnation(m.Origin) != nil || m.LeaseFloor.Validate() != nil || m.Sequence == 0 || m.Holds == nil || len(m.Holds) > MaxHolds {
 		return fmt.Errorf("invalid durable Host allocation model")
 	}
 	// v10明确理解独立Pod硬限floor；旧版本新字段必须拒绝，不能静默漏计。
@@ -168,6 +174,9 @@ func (m Model) Validate() error {
 				}
 			}
 		}
+	}
+	if err := m.validateHostMemoryAccounting(); err != nil {
+		return err
 	}
 	if err := m.validateCPUAccounting(); err != nil {
 		return err
@@ -231,6 +240,10 @@ func compare(a, b control.Key) int {
 }
 
 func (m Model) Clone() Model {
+	if m.SystemHugePools != nil {
+		pools := slices.Clone(*m.SystemHugePools)
+		m.SystemHugePools = &pools
+	}
 	if m.Profile != nil {
 		profile := *m.Profile
 		m.Profile = &profile
