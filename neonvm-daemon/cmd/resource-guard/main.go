@@ -99,7 +99,9 @@ func run() error {
 	}
 	ctx := context.Background()
 	var result any
-	if args[0] == "identity" && len(args) == 1 {
+	if args[0] == "recover-huge-array-cgroup" && len(args) == 1 {
+		result, err = guard.RecoverHugeArrayCgroup(ctx)
+	} else if args[0] == "identity" && len(args) == 1 {
 		result, err = guard.InspectIdentity()
 	} else if args[0] == "fence" || args[0] == "initialize" {
 		if len(args) != 2 {

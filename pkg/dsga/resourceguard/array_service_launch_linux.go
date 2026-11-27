@@ -84,6 +84,10 @@ func arrayRootEnvironment(clean []string, p nativeBirthPending) []string {
 		"NEON_DSGA_NATIVE_BIRTH_PROFILE_SHA256="+p.Source.PolicySHA256,
 		"NEON_DSGA_NATIVE_BIRTH_STARTUP_BUFFERS="+strconv.FormatUint(uint64(p.Source.Policy.StartupBuffers), 10),
 		"NEON_DSGA_ARRAY_ROOT_PROFILE=root-v1")
+	if !p.Source.Policy.ArrayProvider.empty() {
+		// 调用者已核原GID；此值只从冻结的只读policy生成。
+		result = append(result, dynamicArrayProviderEnvironment+"=hugetlb:"+strconv.FormatUint(uint64(p.Source.Policy.ArrayProvider.PageBytes[0])/1024, 10))
+	}
 	return result
 }
 
@@ -102,6 +106,28 @@ func (g *Guard) launchArrayRoot(ctx context.Context, source SourceConfig, server
 	consumer, err := readArrayBirthConsumerForLaunch(source)
 	if err != nil {
 		return err
+	}
+	if !consumer.Source.Policy.ArrayProvider.empty() {
+		if _, err := consumer.Source.Policy.ArrayProvider.Settings(uint32(gid)); err != nil {
+			return err
+		}
+	}
+	if server {
+		abi, err := nativeArrayProviderOriginalABI(consumer.Source)
+		if err != nil {
+			return err
+		}
+		args, err = nativeArrayProviderPostgresArgs(consumer.Source.Policy.ArrayProvider, uint32(gid), abi, args)
+		if err != nil {
+			return err
+		}
+	}
+	if server {
+		settings, e := nativePolicyLaunchSettings(consumer.Source)
+		if e != nil {
+			return e
+		}
+		environment = append(environment, settings.Environment...)
 	}
 	ref, err := arrayPreexecBegin(ctx, consumer, server, uid, gid)
 	if err != nil {

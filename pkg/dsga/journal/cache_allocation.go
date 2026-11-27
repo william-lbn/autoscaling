@@ -13,6 +13,8 @@ import (
 const (
 	RepartitionLFCBefore Action = "repartition_lfc_before"
 	RepartitionLFCAfter  Action = "repartition_lfc_after"
+	ReserveCacheNormal   Action = "reserve_cache_normal"
+	SettleCacheNormal    Action = "settle_cache_normal"
 )
 
 // 新计划仍是同一原Operation。严格旧读者拒绝新字段和额外Action/顺序，
@@ -21,6 +23,12 @@ func (o Operation) actions() []Action {
 	original := plan(o.Request.Kind)
 	if o.AllocationPlan == nil {
 		return original
+	}
+	if o.AllocationPlan.ProtocolVersion == 2 {
+		if o.Request.Kind == control.Grow {
+			return []Action{PrepareBudget, ReserveHost, ReserveCacheNormal, ResizeVM, RepartitionLFCBefore, ResizePG, RepartitionLFCAfter, SettleCacheNormal, GuestReady, FinalizeBudget, ResumeAdmission}
+		}
+		return []Action{PrepareBudget, Quiesce, ReserveCacheNormal, RepartitionLFCBefore, ResizePG, ReleasePG, RepartitionLFCAfter, SettleCacheNormal, GuestReady, ResizeVM, ObserveVM, FinalizeBudget, ResumeAdmission}
 	}
 	actions := make([]Action, 0, len(original)+2)
 	after := ResizePG
@@ -93,6 +101,9 @@ func (o Operation) LFCCommand(s Step) (control.LFCAllocationRequest, error) {
 }
 
 func (o Operation) validateCacheStep(s Step) error {
+	if s.Action == ReserveCacheNormal || s.Action == SettleCacheNormal {
+		return o.validateCacheNormalStep(s)
+	}
 	if s.Action != RepartitionLFCBefore && s.Action != RepartitionLFCAfter {
 		return nil
 	}

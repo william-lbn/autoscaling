@@ -36,8 +36,9 @@ type BootstrapCommand struct {
 }
 
 type bootstrapRecord struct {
-	Original BootstrapCommand `json:"original"`
-	Applied  bool             `json:"applied"`
+	GuestPagePool *bootstrapGuestPagePoolStage `json:"guest_page_pool,omitempty"`
+	Original      BootstrapCommand             `json:"original"`
+	Applied       bool                         `json:"applied"`
 	// 限额确认与启动归组是两个事实；归组未确认时不得出生PG。
 	SystemPlacementObserved bool `json:"system_placement_observed,omitempty"`
 	// 显式PreSys创建的原阶段引用先于正式资源写持久化；缺失/漂移不回落旧路径。
@@ -164,6 +165,13 @@ func (g *Guard) bootstrapLocked(ctx context.Context, c BootstrapCommand, observe
 	if err != nil {
 		return evidence, err
 	}
+	guestPool, poolErr := guestPagePoolOriginalInputs(g.kernel, s, c)
+	if poolErr != nil {
+		return evidence, poolErr
+	}
+	if r != nil && r.Bootstrap != nil && (r.Bootstrap.GuestPagePool != nil) != (guestPool != nil) {
+		return evidence, fmt.Errorf("%w: Guest pool stage selection changed", ErrUnknown)
+	}
 	if r == nil {
 		if observe || replay {
 			return evidence, ErrUnknown
@@ -173,6 +181,8 @@ func (g *Guard) bootstrapLocked(ctx context.Context, c BootstrapCommand, observe
 		return evidence, err
 	} else if r.Floor < c.IssuerEpoch || r.Bootstrap == nil || !reflect.DeepEqual(r.Bootstrap.Original, c) || r.Original != nil || r.Held != nil {
 		return evidence, fmt.Errorf("bootstrap differs from retained creation or runtime has started")
+	} else if guestPool != nil {
+		return g.observeGuestPagePoolBootstrapLocked(ctx, s, r, c, guestPool, replay)
 	} else if r.Bootstrap.Applied || observe {
 		evidence, err = g.kernel.ReadBounds(id, c.Limits)
 		if err != nil {
@@ -246,6 +256,15 @@ func (g *Guard) bootstrapLocked(ctx context.Context, c BootstrapCommand, observe
 	copy := c
 	copy.Limits.HugePools = append([]HugePool(nil), c.Limits.HugePools...)
 	r.Bootstrap = &bootstrapRecord{Original: copy, PreSystem: preSystem}
+	if guestPool != nil {
+		if preSystem == nil {
+			return evidence, fmt.Errorf("Guest pool requires original closed pre-System stage")
+		}
+		if e := guestPool.current.validate(id, c.Limits.HugePools, true); e != nil {
+			return evidence, e
+		}
+		r.Bootstrap.GuestPagePool = &bootstrapGuestPagePoolStage{ProtocolVersion: 1, Scope: "original-bootstrap-full-source-guest-pool-stage-v1", Policy: guestPool.plan.guestPagePool, OriginalBootstrapSHA256: guestPagePoolBootstrapSHA(c), EarlyZeroSHA256: guestPool.earlySHA, InitialActual: guestPool.current}
+	}
 	if preSystem != nil {
 		r.Bootstrap.PreSystemStageVersion = 2
 	}
@@ -254,6 +273,9 @@ func (g *Guard) bootstrapLocked(ctx context.Context, c BootstrapCommand, observe
 	}
 	if err := g.rejectArrayPendingLocked(s, r); err != nil {
 		return evidence, err
+	}
+	if guestPool != nil {
+		return g.applyGuestPagePoolBootstrapLocked(ctx, s, r, c, guestPool)
 	}
 	if err := g.kernel.ApplyBounds(c.Limits); err != nil {
 		return evidence, fmt.Errorf("%w: bootstrap write may have applied: %v", ErrUnknown, err)

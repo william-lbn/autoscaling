@@ -10,7 +10,14 @@ import (
 // 调用者持原resource锁，exists/count必须来自本次同一锁内原信封/四阶段WAL读取；
 // 后继仍须完整PG/数组/预算工厂与handoff原资格，且耐久信封先于任何cap效应。
 func normalQuotaReplayModeLocked(r *record, c Command, exists bool, count int) (string, error) {
-	if r == nil || count < 0 || count > 4 {
+	return normalQuotaReplayModeVersionLocked(r, c, exists, count, 1)
+}
+func normalQuotaReplayModeVersionLocked(r *record, c Command, exists bool, count int, version uint32) (string, error) {
+	maximum := 4
+	if version == 3 {
+		maximum = 5
+	}
+	if r == nil || count < 0 || count > maximum {
 		return "", ErrUnknown
 	}
 	if exists {

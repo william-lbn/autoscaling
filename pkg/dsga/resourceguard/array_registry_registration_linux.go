@@ -23,12 +23,12 @@ func (o *arrayRegistryOriginal) matchesBirth(q arrayRegistryWireRequest) error {
 	if err != nil {
 		return err
 	}
-	if q.SourceSHA != expected.SourceSHA || q.BirthNonce != expected.Nonce || q.ProfileSHA != expected.ProfileSHA || q.MaximumBuffers != uint64(expected.MaxBuffers) || q.StartupBuffers != uint64(o.pending.Source.Policy.StartupBuffers) {
+	if q.wireVersion() != expected.wireVersion() || q.SourceSHA != expected.SourceSHA || q.BirthNonce != expected.Nonce || q.ProfileSHA != expected.ProfileSHA || q.MaximumBuffers != uint64(expected.MaxBuffers) || q.StartupBuffers != uint64(o.pending.Source.Policy.StartupBuffers) {
 		return fmt.Errorf("array packet differs from original Birth source/M/N0")
 	}
 	for i, r := range q.Ranges {
 		original := o.reservation.Ranges[i]
-		if r.Base != original.Base || r.Mapped != original.ReservedBytes || r.Element != original.ElementBytes || r.Page != uint64(expected.PageBytes) {
+		if r.Base != original.Base || r.Mapped != original.ReservedBytes || r.Element != original.ElementBytes || r.Page != expected.granule(i) {
 			return fmt.Errorf("array packet differs from original reserved geometry")
 		}
 	}
@@ -291,7 +291,7 @@ func (s *arrayNativeServices) handleArrays(ctx context.Context, conn *net.UnixCo
 			return err
 		}
 		stage = 115
-		encoded, e := (arrayRegistryWireReply{RequestSHA: arrayRegistryRequestSHA(raw), RegistrationNonce: o.current.nonce, ResourceFloor: uint64(r.Floor), MappingGeneration: q.MappingGeneration, Offset: q.Offset, Bytes: q.Bytes}).encode()
+		encoded, e := (arrayRegistryWireReply{ProtocolVersion: q.ProtocolVersion, RequestSHA: arrayRegistryRequestSHA(raw), RegistrationNonce: o.current.nonce, ResourceFloor: uint64(r.Floor), MappingGeneration: q.MappingGeneration, Offset: q.Offset, Bytes: q.Bytes}).encode()
 		if e != nil {
 			return e
 		}

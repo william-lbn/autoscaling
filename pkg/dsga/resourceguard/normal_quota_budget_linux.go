@@ -302,8 +302,16 @@ func normalQuotaOrdinaryDomains() error {
 }
 
 func (g *Guard) normalQuotaBudgetLocked(ctx context.Context, s *lockedState, r *record, before NormalSplitTopologySnapshot, targetArrays control.Uint64) (normalQuotaBudget, error) {
+	if before.Private == nil {
+		return normalQuotaBudget{}, ErrUnknown
+	}
+	return g.normalQuotaBudgetPrivateLocked(ctx, s, r, before, before.Private.MemoryMaxBytes, targetArrays)
+}
+
+// 规划目标P是显式参数；before继续是原实际拓扑，不能伪造snapshot冒充已生效限额。
+func (g *Guard) normalQuotaBudgetPrivateLocked(ctx context.Context, s *lockedState, r *record, before NormalSplitTopologySnapshot, targetPrivate, targetArrays control.Uint64) (normalQuotaBudget, error) {
 	fail := func(e error) (normalQuotaBudget, error) { return normalQuotaBudget{}, errors.Join(ErrUnknown, e) }
-	if g == nil || ctx == nil || ctx.Err() != nil || r == nil || before.Private == nil || before.Arrays == nil || targetArrays == 0 || g.config.ExecutionModel != TrustedControllerExecutionModel {
+	if g == nil || ctx == nil || ctx.Err() != nil || r == nil || before.Private == nil || before.Arrays == nil || targetPrivate == 0 || targetArrays == 0 || g.config.ExecutionModel != TrustedControllerExecutionModel {
 		return fail(ErrUnknown)
 	}
 	value, ok := normalQuotaBudgetSources.Load(g)
@@ -318,7 +326,7 @@ func (g *Guard) normalQuotaBudgetLocked(ctx context.Context, s *lockedState, r *
 	if e != nil {
 		return fail(e)
 	}
-	leaves, e := normalInflightSum(uint64(before.Private.MemoryMaxBytes), uint64(targetArrays))
+	leaves, e := normalInflightSum(uint64(targetPrivate), uint64(targetArrays))
 	if e != nil {
 		return fail(e)
 	}

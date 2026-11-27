@@ -22,6 +22,7 @@ import (
 // 不能据WAL MAY/observer Preparing自行制造live task，也不缓存一次审计续租。
 // Shrink的before/target/Quiesce/release顺序尚未由本入口证明，继续原同步路径。
 type pgInflightGrowProof struct {
+	cachePeak                                         *cachePGInflightPeak
 	prepareCommand                                    budget.PrepareCommand
 	prepared                                          budget.Prepared
 	guest                                             resourceexec.Audit
@@ -66,13 +67,20 @@ func pgInflightGrowBoundary(s *journal.Snapshot, actor journal.Owner, instance c
 	if r.Validate() != nil || r.Kind != control.Grow || r.Key.Instance != instance || r.Key.IssuerEpoch != actor.Epoch || uint64(r.DeadlineUnixMillis) <= uint64(time.Now().UnixMilli()) {
 		return fail()
 	}
-	order := []journal.Action{journal.PrepareBudget, journal.ReserveHost, journal.ResizeVM, journal.GuestReady, journal.ResizePG, journal.FinalizeBudget, journal.ResumeAdmission}
-	if len(op.Steps) != len(order) {
+	if op.AllocationPlan != nil && op.AllocationPlan.ProtocolVersion == 2 {
+		return cachePANInflightGrowBoundary(s, actor, instance)
+	}
+	coreSteps, err := cacheRetainedPGCoreSteps(op)
+	if err != nil {
 		return fail()
 	}
-	for i := range op.Steps {
-		step := &op.Steps[i]
-		if step.Action != order[i] || step.Ordinal != control.Uint64(i+1) {
+	order := []journal.Action{journal.PrepareBudget, journal.ReserveHost, journal.ResizeVM, journal.GuestReady, journal.ResizePG, journal.FinalizeBudget, journal.ResumeAdmission}
+	if len(coreSteps) != len(order) {
+		return fail()
+	}
+	for i := range coreSteps {
+		step := coreSteps[i]
+		if step.Action != order[i] {
 			return fail()
 		}
 		if i < 5 {
@@ -87,7 +95,7 @@ func pgInflightGrowBoundary(s *journal.Snapshot, actor journal.Owner, instance c
 			return fail()
 		}
 	}
-	p := &pgInflightGrowProof{preparedStep: &op.Steps[0], hostStep: &op.Steps[1], vmStep: &op.Steps[2], guestStep: &op.Steps[3], pgStep: &op.Steps[4]}
+	p := &pgInflightGrowProof{preparedStep: coreSteps[0], hostStep: coreSteps[1], vmStep: coreSteps[2], guestStep: coreSteps[3], pgStep: coreSteps[4]}
 	decoded, err := control.DecodeRequest(p.pgStep.Command)
 	if err != nil || decoded != r || p.pgStep.TargetID != instance.ComputeInstanceID || (p.pgStep.Phase != journal.Unconfirmed && p.pgStep.Phase != journal.Settled) {
 		return fail()
@@ -249,7 +257,11 @@ func pgInflightGrowProgress(before, after control.Snapshot) error {
 }
 
 func (w *PGWorker) checkPGInflightRunner(ctx context.Context, s *journal.Snapshot, p *pgInflightGrowProof) (vmguard.Confirmed, error) {
-	proof, err := w.safety.runner.CheckRetained(ctx, *p.vm.Runner, p.prepared.Request, vmguard.SourceDigest(p.preparedStep.Observation.Data), vmguard.SourceDigest(p.guestStep.Observation.Data), p.vm.HostClaim, w.session.Actor())
+	guestSHA := ""
+	if p.cachePeak == nil {
+		guestSHA = vmguard.SourceDigest(p.guestStep.Observation.Data)
+	}
+	proof, err := w.safety.runner.CheckRetained(ctx, *p.vm.Runner, p.prepared.Request, vmguard.SourceDigest(p.preparedStep.Observation.Data), guestSHA, p.vm.HostClaim, w.session.Actor())
 	if err != nil {
 		return proof, err
 	}
@@ -269,6 +281,9 @@ func (w *PGWorker) checkPGInflightRunner(ctx context.Context, s *journal.Snapsho
 }
 
 func pgInflightRootMatches(p *pgInflightGrowProof, view resourceguard.View, process resourceguard.ProcessIdentity, epoch control.Uint64) bool {
+	if p.cachePeak != nil {
+		return p.cachePeak.matchesRoot(p, view, process, epoch)
+	}
 	return view.Identity == p.prepared.Identity && view.Birth != nil && process == *view.Birth && view.IssuerFloorEpoch == epoch && view.Applied && view.Held != nil && view.Original != nil && reflect.DeepEqual(*view.Held, p.guest.Command) && reflect.DeepEqual(*view.Original, p.guest.Command) && (view.Cancelled == nil || view.Cancelled.Revision < p.guest.Command.Revision) && view.Actual.GuestMemTotalBytes >= p.prepared.GuestUsableMemoryBytes && p.guest.PGAggregate.Match(view) == nil
 }
 
@@ -310,8 +325,13 @@ func (w *PGWorker) inspectPGInflightService(ctx context.Context, s *journal.Snap
 		return err
 	}
 	system, transition, safety := target.Bounds(*w.qualification)
-	if q.Identity != p.prepared.Identity || q.Incarnation != m.Incarnation || target.GuestUsableMemoryBytes != p.prepared.GuestUsableMemoryBytes || !reflect.DeepEqual(target.Limits, p.prepared.Limits) || p.prepared.SystemOutsidePG != system || p.prepared.Transition != transition || p.prepared.Safety != safety {
+	if q.Identity != p.prepared.Identity || q.Incarnation != m.Incarnation || target.GuestUsableMemoryBytes != p.prepared.GuestUsableMemoryBytes || !pgInflightTargetMatches(p, target) || p.prepared.SystemOutsidePG != system || p.prepared.Transition != transition || p.prepared.Safety != safety {
 		return fmt.Errorf("inflight PG paid target qualification changed")
+	}
+	if p.cachePeak != nil {
+		if _, e := w.auditCacheAllocation(ctx, s, p.cachePeak.plan, true); e != nil {
+			return e
+		}
 	}
 	var initial *budgetclaims.InitialSources
 	var held *budgetclaims.Current
@@ -350,7 +370,11 @@ func (w *PGWorker) inspectPGInflightService(ctx context.Context, s *journal.Snap
 		return fmt.Errorf("inflight PG lacks actual settled target Guest/Root hard boundary")
 	}
 	limits, err := view.ConfirmedLimits()
-	if err != nil || !reflect.DeepEqual(limits, p.prepared.Limits) {
+	expectedLimits := p.prepared.Limits
+	if p.cachePeak != nil {
+		expectedLimits = p.cachePeak.plan.Transition.PeakLimits
+	}
+	if err != nil || !reflect.DeepEqual(limits, expectedLimits) {
 		return fmt.Errorf("inflight PG current target hard limits changed")
 	}
 	root, err := budget.RootAggregateFromView(view)
@@ -390,6 +414,11 @@ func (w *PGWorker) inspectPGInflightService(ctx context.Context, s *journal.Snap
 	latestQ, err := w.safety.claims.Qualification(ctx, *w.qualification)
 	if err != nil || !reflect.DeepEqual(q, latestQ) {
 		return ErrServiceSafety
+	}
+	if p.cachePeak != nil {
+		if _, e := w.auditCacheAllocation(ctx, s, p.cachePeak.plan, true); e != nil {
+			return e
+		}
 	}
 	latestRoot, err := w.resourceOwner.client.InspectState(ctx)
 	if err != nil {

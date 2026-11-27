@@ -464,6 +464,11 @@ func (k *linuxKernel) ReadBounds(expected Identity, c Limits) (e Evidence, err e
 		p.Pages = control.Uint64(nr)
 		e.HugePools = append(e.HugePools, p)
 	}
+	step = "hugetlb_array_cgroup"
+	e.HugeArrayPools, err = k.readHugeArrayCgroup(id, c)
+	if err != nil {
+		return e, err
+	}
 	step = "cgroup_task_activity"
 	readActivity := func() (processActivity, error) {
 		activity, err := readProcessActivity(c.PidsMaxTasks != 0)
@@ -530,6 +535,9 @@ func (k *linuxKernel) ApplyBounds(c Limits) error {
 	if err := k.normalImmutableBounds(c); err != nil {
 		return err
 	}
+	if err := k.applyHugeArrayCgroup(c); err != nil {
+		return err
+	}
 	// 原WAL已落盘；系统组尚空时先落实不可变额度，再由独立归组步骤迁入PID1。
 	// 运行期仅重写原值，Guard写前已核原值/占用/归组；不因缩容调低系统额度。
 	if c.SystemMemoryMaxBytes != 0 {
@@ -548,6 +556,16 @@ func (k *linuxKernel) ApplyBounds(c Limits) error {
 			return err
 		}
 	}
+	if err := k.applyWholeHugePoolBounds(c); err != nil {
+		return err
+	}
+	if err := writeNumber(filepath.Join(pgCgroup, "memory.swap.max"), 0); err != nil {
+		return err
+	}
+	return writeNumber(filepath.Join(pgCgroup, "memory.max"), uint64(c.MemoryMaxBytes))
+}
+
+func (k *linuxKernel) applyWholeHugePoolBounds(c Limits) error {
 	// 所有hstate先禁用surplus扩张，再调整持久池。内核可能只能部分完成、将
 	// 在用页转为surplus，或HVO延迟释放；写返回成功也不能作为池已收缩的证明。
 	// 不主动写低于已用+预留的池，避免撤销仍被PG承诺的页；最终Read还要求surplus0。
@@ -602,8 +620,5 @@ func (k *linuxKernel) ApplyBounds(c Limits) error {
 			}
 		}
 	}
-	if err := writeNumber(filepath.Join(pgCgroup, "memory.swap.max"), 0); err != nil {
-		return err
-	}
-	return writeNumber(filepath.Join(pgCgroup, "memory.max"), uint64(c.MemoryMaxBytes))
+	return nil
 }

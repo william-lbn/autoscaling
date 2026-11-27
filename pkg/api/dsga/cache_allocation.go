@@ -170,6 +170,10 @@ func (f LFCAllocationResponse) ValidateFor(bound Instance) error {
 		if f.Original != nil || o.Controlled || o.OriginalCurrent {
 			return fmt.Errorf("empty LFC record claims control")
 		}
+	case "bootstrap_closed":
+		if f.Original != nil || !o.Controlled || o.OriginalCurrent || o.SharedLimitBytes != 0 || o.PrewarmActive {
+			return fmt.Errorf("cold cache is not an applied allocation or release")
+		}
 	case "applied", "unconfirmed":
 		if f.Original == nil || f.Original.Validate() != nil || f.Original.Key.Instance != bound || !o.Controlled {
 			return fmt.Errorf("LFC original control record is incomplete")

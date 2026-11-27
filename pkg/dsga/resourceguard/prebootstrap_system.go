@@ -23,15 +23,20 @@ const (
 // 它不创建state.json/Bootstrap.Applied/RootHeld/PG Birth，不给normal/VM许可。
 // 原完整预算仍须在Runner原Host预留下首次增到目标后，由原Bootstrap检查落实。
 type prebootstrapSystemPolicy struct {
-	ProtocolVersion         uint32         `json:"protocol_version"`
-	Scope                   string         `json:"scope"`
-	PhysicalProfileID       string         `json:"physical_profile_id"`
-	RuntimeDocumentSHA256   string         `json:"runtime_document_sha256"`
-	FilesystemProfileSHA256 string         `json:"filesystem_profile_sha256"`
-	BootMemoryUpperBytes    control.Uint64 `json:"boot_memory_upper_bytes"`
+	GuestPagePoolProtocolVersion uint32         `json:"guest_page_pool_protocol_version,omitempty"`
+	GuestPagePoolPolicySHA256    string         `json:"guest_page_pool_policy_sha256,omitempty"`
+	ProtocolVersion              uint32         `json:"protocol_version"`
+	Scope                        string         `json:"scope"`
+	PhysicalProfileID            string         `json:"physical_profile_id"`
+	RuntimeDocumentSHA256        string         `json:"runtime_document_sha256"`
+	FilesystemProfileSHA256      string         `json:"filesystem_profile_sha256"`
+	BootMemoryUpperBytes         control.Uint64 `json:"boot_memory_upper_bytes"`
 }
 
 func (p prebootstrapSystemPolicy) validate() error {
+	if e := guestPagePoolReferenceValid(p.GuestPagePoolProtocolVersion, p.GuestPagePoolPolicySHA256); e != nil {
+		return e
+	}
 	if p.Scope != preSystemScope || !preSystemPolicyVersionMatches(p.PhysicalProfileID, p.ProtocolVersion) ||
 		!physicalDigestValid(p.RuntimeDocumentSHA256) || !physicalDigestValid(p.FilesystemProfileSHA256) ||
 		p.BootMemoryUpperBytes < 128<<20 || p.BootMemoryUpperBytes > 16<<30 || uint64(p.BootMemoryUpperBytes)%(128<<20) != 0 {
@@ -47,6 +52,9 @@ func (p *prebootstrapSystemPolicy) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	n := prebootstrapSystemPolicy(v)
+	if e := validateGuestPagePoolReferenceJSON(b, n.GuestPagePoolProtocolVersion, n.GuestPagePoolPolicySHA256); e != nil {
+		return e
+	}
 	if err := n.validate(); err != nil {
 		return err
 	}
@@ -64,19 +72,21 @@ type prebootstrapSystemSnapshot struct {
 	StateInode             control.Uint64            `json:"state_inode"`
 	TaskCount              control.Uint64            `json:"task_count"`
 	MaximumTaskID          control.Uint64            `json:"maximum_task_id"`
+	GuestPagePool          *guestPagePoolObservation `json:"guest_page_pool,omitempty"`
 	PGEmpty                bool                      `json:"pg_empty"`
 	MemoryHighUnlimited    bool                      `json:"memory_high_unlimited"`
 	RootFilesystemReadonly bool                      `json:"root_filesystem_readonly"`
 }
 
 type prebootstrapSystemInputs struct {
-	source    SourceConfig
-	policy    prebootstrapSystemPolicy
-	policySHA string
-	origin    PhysicalKernelOrigin
-	originSHA string
-	sourceRaw []byte
-	policyRaw []byte
+	guestPagePool guestPagePoolEffectivePolicy
+	source        SourceConfig
+	policy        prebootstrapSystemPolicy
+	policySHA     string
+	origin        PhysicalKernelOrigin
+	originSHA     string
+	sourceRaw     []byte
+	policyRaw     []byte
 }
 
 func (i prebootstrapSystemInputs) validate(config Config) error {
@@ -96,8 +106,14 @@ func (i prebootstrapSystemInputs) validate(config Config) error {
 		sameBootstrapSource(i.source, i.origin.ExpectedBootstrap) != nil {
 		return fmt.Errorf("pre-bootstrap System source is not the original normal-v1 binding")
 	}
+	if e := guestPagePoolPolicyReference(i.guestPagePool, i.policy.GuestPagePoolProtocolVersion, i.policy.GuestPagePoolPolicySHA256); e != nil {
+		return e
+	}
+	if e := guestPagePoolPolicyReference(i.guestPagePool, i.origin.Policy.GuestPagePoolProtocolVersion, i.origin.Policy.GuestPagePoolPolicySHA256); e != nil {
+		return e
+	}
 	for _, pool := range i.source.Limits.HugePools {
-		if pool.Pages != 0 {
+		if !i.guestPagePool.enabled() && pool.Pages != 0 {
 			return fmt.Errorf("pre-bootstrap normal-v1 requires zero whole HugeTLB pools")
 		}
 	}
@@ -173,6 +189,16 @@ func preSystemMatchSource(i prebootstrapSystemInputs, v prebootstrapSystemIntent
 }
 
 func preSystemSnapshotMatches(i prebootstrapSystemInputs, s prebootstrapSystemSnapshot) error {
+	if i.guestPagePool.enabled() {
+		if s.GuestPagePool == nil {
+			return fmt.Errorf("original Guest pool phase facts missing")
+		}
+		if e := s.GuestPagePool.validate(i.origin.First.Identity, i.source.Limits.HugePools, false); e != nil {
+			return e
+		}
+	} else if s.GuestPagePool != nil {
+		return fmt.Errorf("new Guest pool facts on legacy pre-System")
+	}
 	if err := i.origin.First.Match(s.Physical); err != nil {
 		return err
 	}
@@ -191,6 +217,14 @@ func preSystemSnapshotMatches(i prebootstrapSystemInputs, s prebootstrapSystemSn
 }
 
 func preSystemBase(i prebootstrapSystemInputs, s prebootstrapSystemSnapshot) error {
+	if i.guestPagePool.enabled() {
+		if s.GuestPagePool == nil {
+			return fmt.Errorf("early actual zero Guest pools absent")
+		}
+		if e := s.GuestPagePool.validate(i.origin.First.Identity, i.source.Limits.HugePools, true); e != nil {
+			return e
+		}
+	}
 	if err := preSystemSnapshotMatches(i, s); err != nil {
 		return err
 	}

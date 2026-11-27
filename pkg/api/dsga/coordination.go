@@ -211,7 +211,7 @@ type CacheAllocationChoice struct {
 }
 
 func (c CacheAllocationChoice) Validate() error {
-	if c.Scope != "retained_parent_normal" || c.FromAllocationID == c.ToAllocationID ||
+	if (c.Scope != "retained_parent_normal" && c.Scope != "exact_normal_partition") || c.FromAllocationID == c.ToAllocationID ||
 		ValidateID(c.FromAllocationID, "from allocation") != nil || ValidateID(c.ToAllocationID, "to allocation") != nil {
 		return fmt.Errorf("invalid original cache allocation choice")
 	}

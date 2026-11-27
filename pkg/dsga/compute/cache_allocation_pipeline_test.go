@@ -64,6 +64,30 @@ func TestNativeGoRustSQLLFCAllocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = fence
+
+	// 原Router/JWT和真实SQL Observer保留完整Snapshot、N0与unknown/null；
+	// 不是用模型响应或旧SharedCost替代新ABI。两种成本的合计仍逐字相容。
+	provider, err := client.ProviderCost(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !provider.Supported || provider.ProviderCostAPIVersion != 1 || provider.Observed == nil || provider.Cost == nil ||
+		provider.Cost.MinimumBuffers != fence.Observed.HighBuffers || provider.Observed.Instance != instance ||
+		provider.Observed.CapacityGeneration != fence.Observed.CapacityGeneration || provider.Observed.IssuerFloorEpoch != control.Uint64(epoch) || provider.VMShrinkPermit {
+		t.Fatal("actual ProviderCost lost original API1/N0/boot/large epoch or created permit")
+	}
+	shared, err := client.SharedCost(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if provider.Cost.NormalMainAndArraysUpperBytes+provider.Cost.HugetlbMainAndArraysUpperBytes != shared.CurrentMainAndArraysUpperBytes {
+		t.Fatal("actual independent cost axes differ from complete original upper")
+	}
+	for _, fact := range provider.Cost.Arrays {
+		if fact.Provider != "normal" || fact.AllocatedBytesKnown || fact.AllocatedBytes != nil || fact.ReservedBytesKnown || fact.ReservedBytes != nil {
+			t.Fatal("actual normal provider unknown became zero/physical release")
+		}
+	}
 	initial, err := client.LFCAllocationState(ctx)
 	if err != nil {
 		t.Fatal(err)

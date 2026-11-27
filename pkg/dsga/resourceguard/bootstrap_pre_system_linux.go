@@ -82,6 +82,12 @@ func (k *linuxKernel) bootstrapPreSystemInputs(s *lockedState) (prebootstrapSyst
 		return zero, err
 	}
 	in := prebootstrapSystemInputs{source: source, sourceRaw: append([]byte(nil), document.SourceJSON...), policy: policy, policyRaw: append([]byte(nil), policyRaw...), policySHA: physicalDigest(policyRaw), origin: origin, originSHA: physicalDigest(raw)}
+	if document.ProtocolVersion == 4 {
+		in.guestPagePool, err = deriveGuestPagePoolEffective(runtimeRaw, document, source)
+		if err != nil {
+			return prebootstrapSystemInputs{}, err
+		}
+	}
 	if err = in.validate(k.config); err != nil {
 		return zero, err
 	}

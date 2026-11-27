@@ -3,6 +3,7 @@ package budget
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 // 当前服务已开放。非nil开放仍需独立可信服务选择，不能按取消或超时推测授权。
 // 写前后复核同一预算，不能为使命令成功而重算限额、换代次或修改原请求目标。
 type ReconciledAbortCommand struct {
+	AllocationPlan  *AllocationPlan           `json:"allocation_plan,omitempty"`
 	ProtocolVersion uint32                    `json:"protocol_version"`
 	Capacity        ReconciledCapacity        `json:"capacity"`
 	PreparedSHA256  string                    `json:"prepared_sha256"`
@@ -21,7 +23,10 @@ type ReconciledAbortCommand struct {
 }
 
 func (c ReconciledAbortCommand) ValidateFor(dispatchEpoch control.Uint64) error {
-	if c.ProtocolVersion != 1 || c.Capacity.ProtocolVersion == 4 || c.Capacity.Validate() != nil || c.Capacity.IssuerEpoch != dispatchEpoch || !unchangedDigest(c.PreparedSHA256) {
+	if e := c.validateCacheAbort(); e != nil {
+		return e
+	}
+	if (c.ProtocolVersion != 1 && c.ProtocolVersion != 2) || c.Capacity.ProtocolVersion == 4 || c.Capacity.Validate() != nil || c.Capacity.IssuerEpoch != dispatchEpoch || !unchangedDigest(c.PreparedSHA256) {
 		return fmt.Errorf("reconciled abort lacks complete original capacity budget")
 	}
 	if a := c.Admission; a != nil && (a.Validate() != nil || !a.Open || a.Instance != c.Capacity.Request.Key.Instance || a.IssuerEpoch != dispatchEpoch || a.ExpectedCapacityGeneration != c.Capacity.CapacityGeneration || a.BudgetCommitmentID != c.Capacity.Request.BudgetCommitmentID) {
@@ -45,6 +50,9 @@ type ReconciledAbortReceipt struct {
 }
 
 func (r ReconciledAbortReceipt) ValidateFor(c ReconciledAbortCommand, dispatchEpoch, maximumEpoch control.Uint64) error {
+	if c.AllocationPlan != nil && (r.PGAggregate.Identity != c.AllocationPlan.Resource || !reflect.DeepEqual(AllocationRootLimits(r.PGAggregate), c.AllocationPlan.Transition.PeakLimits)) {
+		return fmt.Errorf("cache cancellation lost full original parent Root domains")
+	}
 	a, epoch := c.Capacity, r.ResourceEpoch
 	digest, err := RootDigest(r.PGAggregate)
 	if r.ProtocolVersion != 1 || !reflect.DeepEqual(r.Command, c) || c.ValidateFor(dispatchEpoch) != nil || epoch < dispatchEpoch || epoch > maximumEpoch ||
@@ -85,6 +93,14 @@ func (c *ReconciledAbortCommand) UnmarshalJSON(raw []byte) error {
 	var decoded plain
 	if err := control.UnmarshalObject(raw, &decoded); err != nil {
 		return err
+	}
+	var fields map[string]json.RawMessage
+	if e := json.Unmarshal(raw, &fields); e != nil {
+		return e
+	}
+	_, has := fields["allocation_plan"]
+	if decoded.ProtocolVersion == 1 && has || decoded.ProtocolVersion == 2 && (!has || decoded.AllocationPlan == nil) {
+		return fmt.Errorf("cache cancellation needs explicit complete original command2")
 	}
 	*c = ReconciledAbortCommand(decoded)
 	return nil

@@ -43,15 +43,17 @@ type AllocationSelector struct {
 // BackingProfileSHA256 指向独立固定的真实 backing/持续约束合同；摘要本身不
 // 认证该合同。当前读者只校验引用与父包络，不能据此执行缓存或降低任何硬限。
 type QualifiedAllocation struct {
-	ID                        string               `json:"id"`
-	VMMemoryBytes             control.Uint64       `json:"vm_memory_bytes"`
-	Buffers                   uint32               `json:"buffers"`
-	LFCLimitBytes             control.Uint64       `json:"lfc_limit_bytes"`
-	ArrayNormalUpperBytes     control.Uint64       `json:"array_normal_upper_bytes"`
-	NoncachePrivateUpperBytes control.Uint64       `json:"noncache_private_upper_bytes"`
-	CacheNormalUpperBytes     control.Uint64       `json:"cache_normal_upper_bytes"`
-	BackingProfileSHA256      string               `json:"backing_profile_sha256"`
-	Limits                    resourceguard.Limits `json:"limits"`
+	// 原资格3显式分项；旧资格2不接受该字段（含null），旧三项语义不变。
+	NormalPartition           *NormalAllocationPartition `json:"normal_partition,omitempty"`
+	ID                        string                     `json:"id"`
+	VMMemoryBytes             control.Uint64             `json:"vm_memory_bytes"`
+	Buffers                   uint32                     `json:"buffers"`
+	LFCLimitBytes             control.Uint64             `json:"lfc_limit_bytes"`
+	ArrayNormalUpperBytes     control.Uint64             `json:"array_normal_upper_bytes"`
+	NoncachePrivateUpperBytes control.Uint64             `json:"noncache_private_upper_bytes"`
+	CacheNormalUpperBytes     control.Uint64             `json:"cache_normal_upper_bytes"`
+	BackingProfileSHA256      string                     `json:"backing_profile_sha256"`
+	Limits                    resourceguard.Limits       `json:"limits"`
 }
 
 // QualifiedAllocationTransition 明确列出允许核验的方向；两端各自存在不表示
@@ -112,6 +114,9 @@ func (s AllocationSelector) Validate() error {
 }
 
 func (a QualifiedAllocation) Validate() error {
+	if a.NormalPartition != nil {
+		return a.validateNormalPartition()
+	}
 	if control.ValidateID(a.ID, "allocation") != nil || a.VMMemoryBytes == 0 || a.VMMemoryBytes > math.MaxInt64 ||
 		a.Buffers < 16 || a.Buffers > uint32((1<<31-1)/2) || !validDigest(a.BackingProfileSHA256) || a.Limits.Validate() != nil ||
 		a.ArrayNormalUpperBytes < control.Uint64(a.Buffers)*8192 || a.NoncachePrivateUpperBytes == 0 {
@@ -138,15 +143,22 @@ func (a QualifiedAllocation) Selector() (AllocationSelector, error) {
 	if err != nil {
 		return AllocationSelector{}, err
 	}
-	digest := sha256.Sum256(append([]byte("neon-dsga-qualified-allocation-vector-v2\x00"), raw...))
+	scope := "neon-dsga-qualified-allocation-vector-v2\x00"
+	if a.NormalPartition != nil {
+		scope = "neon-dsga-qualified-allocation-vector-v3\x00"
+	}
+	digest := sha256.Sum256(append([]byte(scope), raw...))
 	return AllocationSelector{VMMemoryBytes: a.VMMemoryBytes, AllocationID: a.ID, VectorSHA256: hex.EncodeToString(digest[:])}, nil
 }
 
 func (q AllocationQualification) Validate() error {
-	if q.ProtocolVersion != 2 || control.ValidateID(q.VMUID, "allocation VM") != nil || control.ValidateIncarnation(q.Incarnation) != nil ||
+	if (q.ProtocolVersion != 2 && q.ProtocolVersion != 3) || control.ValidateID(q.VMUID, "allocation VM") != nil || control.ValidateIncarnation(q.Incarnation) != nil ||
 		control.ValidateID(q.ReportID, "allocation report") != nil || q.Base.Validate() != nil || !q.HoldUntilExplicitSettlement ||
 		len(q.Targets) == 0 || len(q.Targets) > 32 || len(q.Transitions) > 128 {
 		return fmt.Errorf("incomplete original allocation qualification")
+	}
+	if e := q.validateNormalPartitionFamily(); e != nil {
+		return e
 	}
 	byID := make(map[string]QualifiedAllocation, len(q.Targets))
 	var previous control.Uint64
@@ -231,10 +243,14 @@ func (q AllocationQualification) Observe(source QualificationSource, selector Al
 		if err != nil {
 			return AllocationObservation{}, err
 		}
-		digest := sha256.Sum256(append([]byte("neon-dsga-qualified-allocation-source-v2\x00"), raw...))
-		candidate.Limits.HugePools = append([]resourceguard.HugePool(nil), candidate.Limits.HugePools...)
+		scope, prefix := "neon-dsga-qualified-allocation-source-v2\x00", "qualified-allocation-v2-"
+		if q.ProtocolVersion == 3 {
+			scope, prefix = "neon-dsga-qualified-allocation-source-v3\x00", "qualified-allocation-v3-"
+		}
+		digest := sha256.Sum256(append([]byte(scope), raw...))
+		candidate = candidate.Clone()
 		parent.Limits.HugePools = append([]resourceguard.HugePool(nil), parent.Limits.HugePools...)
-		return AllocationObservation{Source: source, Base: q.Base, Selector: selector, SourceID: "qualified-allocation-v2-" + hex.EncodeToString(digest[:]), Candidate: candidate, RetainedTarget: parent}, nil
+		return AllocationObservation{Source: source, Base: q.Base, Selector: selector, SourceID: prefix + hex.EncodeToString(digest[:]), Candidate: candidate, RetainedTarget: parent}, nil
 	}
 	return AllocationObservation{}, fmt.Errorf("exact VM/allocation/vector has no retained qualification")
 }
@@ -279,6 +295,13 @@ func (a *QualifiedAllocation) UnmarshalJSON(raw []byte) error {
 	var value plain
 	if err := control.UnmarshalObject(raw, &value); err != nil {
 		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	if v, present := fields["normal_partition"]; present && string(v) == "null" {
+		return fmt.Errorf("allocation normal partition cannot be null")
 	}
 	next := QualifiedAllocation(value)
 	if err := next.Validate(); err != nil {

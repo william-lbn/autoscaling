@@ -48,6 +48,9 @@ func (t ExactAllocationTransition) Validate() error {
 		t.From.BackingProfileSHA256 != t.To.BackingProfileSHA256 {
 		return fmt.Errorf("allocation transition lacks exact same-VM original parent")
 	}
+	if (t.From.NormalPartition == nil) != (t.To.NormalPartition == nil) || t.From.NormalPartition != nil && !sameNormalAllocationSource(*t.From.NormalPartition, *t.To.NormalPartition) {
+		return fmt.Errorf("allocation transition changed original normal Source family")
+	}
 	for _, item := range []QualifiedAllocation{t.From, t.To} {
 		retained := t.Parent.Limits
 		retained.MemoryMaxBytes = item.Limits.MemoryMaxBytes
@@ -62,6 +65,7 @@ func (t ExactAllocationTransition) Validate() error {
 // normal/hugetlb/Outside/Host 上界；较低候选上界不授权 Root 降限，更不退款。
 // 后续正常 VM 缩容仍走其独立的 normal_release/实际预算协议和完整资格。
 type AllocationPlan struct {
+	NormalOrigin          *NormalAllocationOrigin   `json:"normal_origin,omitempty"`
 	ProtocolVersion       uint32                    `json:"protocol_version"`
 	Scope                 string                    `json:"scope"`
 	Request               control.Request           `json:"request"`
@@ -76,8 +80,11 @@ type AllocationPlan struct {
 
 func (p AllocationPlan) Validate() error {
 	r, t := p.Request, p.Transition
-	if p.ProtocolVersion != 1 || p.Scope != "retained_parent_normal" || r.Validate() != nil || p.Resource.Validate() != nil || t.Validate() != nil ||
-		!p.HoldCompleteParent || r.Key.Instance.VMUID != p.Resource.VMUID ||
+	if err := p.validateAllocationFamily(); err != nil {
+		return err
+	}
+	if r.Validate() != nil || p.Resource.Validate() != nil || t.Validate() != nil ||
+		r.Key.Instance.VMUID != p.Resource.VMUID ||
 		r.Key.Instance.ComputeInstanceID != p.Resource.ComputeInstanceID ||
 		r.TargetVMMemoryBytes != t.To.VMMemoryBytes || r.TargetBuffers != t.To.Buffers ||
 		t.From.LFCLimitBytes%(1<<20) != 0 || t.To.LFCLimitBytes%(1<<20) != 0 ||
@@ -93,7 +100,11 @@ func (p AllocationPlan) Validate() error {
 	if err != nil {
 		return err
 	}
-	return control.ValidateJSON(raw, 16*1024, 2048)
+	limit := 16 * 1024
+	if p.ProtocolVersion == 2 {
+		limit = 32 * 1024
+	}
+	return control.ValidateJSON(raw, limit, 2048)
 }
 
 func (p AllocationPlan) SHA256() (string, error) {
@@ -104,7 +115,11 @@ func (p AllocationPlan) SHA256() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	digest := sha256.Sum256(append([]byte("neon-dsga-cache-allocation-plan-v1\x00"), raw...))
+	domain := "neon-dsga-cache-allocation-plan-v1\x00"
+	if p.ProtocolVersion == 2 {
+		domain = "neon-dsga-cache-allocation-plan-v2\x00"
+	}
+	digest := sha256.Sum256(append([]byte(domain), raw...))
 	return hex.EncodeToString(digest[:]), nil
 }
 
@@ -147,10 +162,17 @@ func (p AllocationPlan) LFCRequest(ordinal control.Uint64, after bool, capacity 
 func (p *AllocationPlan) UnmarshalJSON(raw []byte) error {
 	type plain AllocationPlan
 	var value plain
-	if err := control.UnmarshalObjectBounded(raw, &value, 16*1024, 2048); err != nil {
+	if err := control.UnmarshalObjectBounded(raw, &value, 32*1024, 2048); err != nil {
 		return err
 	}
 	next := AllocationPlan(value)
+	var fields map[string]json.RawMessage
+	if e := json.Unmarshal(raw, &fields); e != nil {
+		return e
+	}
+	if _, has := fields["normal_origin"]; next.ProtocolVersion == 1 && has {
+		return fmt.Errorf("legacy allocation plan cannot contain normal origin")
+	}
 	if err := next.Validate(); err != nil {
 		return err
 	}
@@ -159,8 +181,19 @@ func (p *AllocationPlan) UnmarshalJSON(raw []byte) error {
 }
 
 func (p AllocationPlan) Clone() AllocationPlan {
-	p.Transition.From.Limits.HugePools = append([]resourceguard.HugePool(nil), p.Transition.From.Limits.HugePools...)
-	p.Transition.To.Limits.HugePools = append([]resourceguard.HugePool(nil), p.Transition.To.Limits.HugePools...)
+	if p.NormalOrigin != nil {
+		raw, e := json.Marshal(p.NormalOrigin)
+		if e != nil {
+			return AllocationPlan{}
+		}
+		var n NormalAllocationOrigin
+		if json.Unmarshal(raw, &n) != nil {
+			return AllocationPlan{}
+		}
+		p.NormalOrigin = &n
+	}
+	p.Transition.From = p.Transition.From.Clone()
+	p.Transition.To = p.Transition.To.Clone()
 	p.Transition.Parent.Limits.HugePools = append([]resourceguard.HugePool(nil), p.Transition.Parent.Limits.HugePools...)
 	p.Transition.PeakLimits.HugePools = append([]resourceguard.HugePool(nil), p.Transition.PeakLimits.HugePools...)
 	return p

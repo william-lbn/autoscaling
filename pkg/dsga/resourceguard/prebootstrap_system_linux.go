@@ -108,6 +108,12 @@ func (g *Guard) prebootstrapSystemInputs(ctx context.Context) (prebootstrapSyste
 		return in, err
 	}
 	in = prebootstrapSystemInputs{source: source, sourceRaw: append([]byte(nil), document.SourceJSON...), policy: policy, policyRaw: append([]byte(nil), policyRaw...), policySHA: physicalDigest(policyRaw), origin: origin, originSHA: ref}
+	if document.ProtocolVersion == 4 {
+		in.guestPagePool, err = deriveGuestPagePoolEffective(runtimeRaw, document, source)
+		if err != nil {
+			return prebootstrapSystemInputs{}, err
+		}
+	}
 	if err := in.validate(g.config); err != nil {
 		return prebootstrapSystemInputs{}, err
 	}
@@ -325,6 +331,26 @@ func (k *linuxKernel) prebootstrapSystemRead() (prebootstrapSystemSnapshot, erro
 		if high != math.MaxUint64 {
 			s.MemoryHighUnlimited = false
 		}
+	}
+	_, originalRuntime, poolErr := runtimeSource()
+	if poolErr != nil {
+		return s, poolErr
+	}
+	var originalDocument RuntimeDocument
+	if poolErr = json.Unmarshal(originalRuntime, &originalDocument); poolErr != nil {
+		return s, poolErr
+	}
+	if originalDocument.ProtocolVersion == 4 {
+		_, plan, e := k.guestPagePoolOriginalPlan()
+		if e != nil || !plan.guestPagePool.enabled() {
+			return s, fmt.Errorf("new Guest pool plan missing: %v", e)
+		}
+		facts, e := k.guestPagePoolFacts()
+		if e != nil {
+			return s, e
+		}
+		s.GuestPagePool = &facts
+		return s, nil
 	}
 	entries, err := os.ReadDir("/sys/kernel/mm/hugepages")
 	if err != nil {

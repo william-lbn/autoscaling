@@ -105,7 +105,7 @@ func (g *Guard) checkNormalQuotaResourceLocked(s *lockedState, r *record) error 
 	}
 	ref := r.NormalSplitQuota
 	original, count, w, e := normalSplitQuotaRead(s, normalSplitQuotaCommandKey(ref.Command))
-	if e != nil || count != 4 || w.SHA[0] != ref.IntentSHA256 || !reflect.DeepEqual(original.Command, ref.Command) {
+	if e != nil || count != normalSplitQuotaCompleteCount(original) || w.SHA[0] != ref.IntentSHA256 || !reflect.DeepEqual(original.Command, ref.Command) {
 		return errors.Join(ErrUnknown, e, fmt.Errorf("quota resource reference lacks complete original prefix"))
 	}
 	if e = g.rejectNormalSplitQuotaPendingLocked(s); e != nil {
@@ -161,13 +161,13 @@ func (g *Guard) recoverNormalQuotaAncestorsLocked(ctx context.Context, s *locked
 		if e != nil {
 			return e
 		}
-		if key != activeKey && count != 4 {
+		if key != activeKey && count != normalSplitQuotaCompleteCount(o) {
 			return errors.Join(ErrUnknown, fmt.Errorf("another quota history remains partial"))
 		}
 		if count == 0 {
 			return ErrUnknown
 		}
-		if splitStable(o.Original, active.Original) != nil || o.SourceSHA256 != active.SourceSHA256 || o.SplitIntentSHA256 != active.SplitIntentSHA256 || o.SplitCompletionSHA256 != active.SplitCompletionSHA256 || !splitSameNode(*o.Original.Private, *active.Original.Private) || !splitSameNode(*o.Original.Arrays, *active.Original.Arrays) || o.Original.Private.MemoryMaxBytes != active.Original.Private.MemoryMaxBytes {
+		if splitStable(o.Original, active.Original) != nil || o.SourceSHA256 != active.SourceSHA256 || o.SplitIntentSHA256 != active.SplitIntentSHA256 || o.SplitCompletionSHA256 != active.SplitCompletionSHA256 || !splitSameNode(*o.Original.Private, *active.Original.Private) || !splitSameNode(*o.Original.Arrays, *active.Original.Arrays) {
 			return errors.Join(ErrUnknown, fmt.Errorf("quota ancestors changed original source or leaves"))
 		}
 		all = append(all, item{o, count, w, key})
@@ -179,20 +179,20 @@ func (g *Guard) recoverNormalQuotaAncestorsLocked(ctx context.Context, s *locked
 		}
 		if i > 0 {
 			prev := all[i-1].original
-			if prev.Command.Revision >= x.original.Command.Revision || prev.Command.IssuerEpoch > x.original.Command.IssuerEpoch || x.original.Original.Parent.MemoryMaxBytes < prev.Command.MemoryMaxBytes || x.original.Original.Arrays.MemoryMaxBytes != prev.TargetArraysBytes {
+			if prev.Command.Revision >= x.original.Command.Revision || prev.Command.IssuerEpoch > x.original.Command.IssuerEpoch || x.original.Original.Parent.MemoryMaxBytes < prev.Command.MemoryMaxBytes || x.original.Original.Arrays.MemoryMaxBytes != prev.TargetArraysBytes || x.original.Original.Private.MemoryMaxBytes != normalSplitQuotaPrivateTarget(prev) {
 				return errors.Join(ErrUnknown, fmt.Errorf("quota ancestor ordering/cap continuity differs"))
 			}
 		}
 	}
 	for _, x := range all {
-		if x.count != 4 {
+		if x.count != normalSplitQuotaCompleteCount(x.original) {
 			continue
 		}
 		if e = ctx.Err(); e != nil {
 			return e
 		}
 		g.normalSplitQuotaJournal().durable.Delete(x.w)
-		for _, stage := range normalSplitQuotaStages {
+		for _, stage := range normalSplitQuotaStageList(x.original) {
 			if e = disk.syncFile(s, normalSplitQuotaName(x.key, stage)); e != nil {
 				return errors.Join(ErrUnknown, e)
 			}
@@ -201,7 +201,7 @@ func (g *Guard) recoverNormalQuotaAncestorsLocked(ctx context.Context, s *locked
 			return errors.Join(ErrUnknown, e)
 		}
 		_, count, after, e := normalSplitQuotaRead(s, x.key)
-		if e != nil || count != 4 || after != x.w {
+		if e != nil || count != normalSplitQuotaCompleteCount(x.original) || after != x.w {
 			return errors.Join(ErrUnknown, e, fmt.Errorf("quota ancestor prefix changed during recovery"))
 		}
 		g.normalSplitQuotaJournal().durable.Store(after, struct{}{})
@@ -210,11 +210,11 @@ func (g *Guard) recoverNormalQuotaAncestorsLocked(ctx context.Context, s *locked
 }
 
 func normalQuotaReference(v normalSplitQuotaOriginal) (*normalSplitQuotaStateReference, error) {
-	raw, e := json.Marshal(normalSplitQuotaEntry{1, normalSplitQuotaScope, normalSplitQuotaStages[0], v, ""})
+	raw, e := json.Marshal(normalSplitQuotaEntry{normalSplitQuotaEntryVersion(v), normalSplitQuotaEntryScope(v), normalSplitQuotaStageList(v)[0], v, ""})
 	if e != nil {
 		return nil, e
 	}
-	return &normalSplitQuotaStateReference{1, v.Command, physicalDigest(raw)}, nil
+	return &normalSplitQuotaStateReference{normalSplitQuotaEntryVersion(v), v.Command, physicalDigest(raw)}, nil
 }
 func normalQuotaCloneRecord(r *record) (*record, error) {
 	raw, e := json.Marshal(r)
@@ -270,7 +270,7 @@ func (g *Guard) normalQuotaHandoffLocked(ctx context.Context, s *lockedState, r 
 			return unknown(fmt.Errorf("recovery lacks exact retained quota reference"))
 		}
 		_, count, _, err := normalSplitQuotaRead(s, normalSplitQuotaKey(auth.original))
-		if err != nil || count != 4 {
+		if err != nil || count != normalSplitQuotaCompleteCount(auth.original) {
 			return unknown(fmt.Errorf("recovery cannot replay a partial cap: %v", err))
 		}
 		k, ok := g.kernel.(normalSplitQuotaKernel)

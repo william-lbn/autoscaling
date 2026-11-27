@@ -18,15 +18,17 @@ const NormalV2KernelBootstrapArg = "neonvm.dsga.kernel_bootstrap=normal-split-me
 
 // v2独立选择18c；旧v1类型、JSON及WAL不变。显式pointer拒绝省略值假装0。
 type NormalV2KernelBootstrapPolicy struct {
-	ProtocolVersion            uint32                          `json:"protocol_version"`
-	ProfileID                  string                          `json:"profile_id"`
-	RuntimeDocumentSHA256      string                          `json:"runtime_document_sha256"`
-	PhysicalOriginPolicySHA256 string                          `json:"physical_origin_policy_sha256"`
-	Controls                   NormalV1KernelAllocatorControls `json:"controls"`
-	ModulesDisabled            uint32                          `json:"modules_disabled"`
-	NUMABalancing              uint32                          `json:"numa_balancing"`
-	DemotionEnabled            bool                            `json:"demotion_enabled"`
-	MaxUserNamespaces          *control.Uint64                 `json:"max_user_namespaces"`
+	GuestPagePoolProtocolVersion uint32                          `json:"guest_page_pool_protocol_version,omitempty"`
+	GuestPagePoolPolicySHA256    string                          `json:"guest_page_pool_policy_sha256,omitempty"`
+	ProtocolVersion              uint32                          `json:"protocol_version"`
+	ProfileID                    string                          `json:"profile_id"`
+	RuntimeDocumentSHA256        string                          `json:"runtime_document_sha256"`
+	PhysicalOriginPolicySHA256   string                          `json:"physical_origin_policy_sha256"`
+	Controls                     NormalV1KernelAllocatorControls `json:"controls"`
+	ModulesDisabled              uint32                          `json:"modules_disabled"`
+	NUMABalancing                uint32                          `json:"numa_balancing"`
+	DemotionEnabled              bool                            `json:"demotion_enabled"`
+	MaxUserNamespaces            *control.Uint64                 `json:"max_user_namespaces"`
 }
 
 func NewNormalV2KernelBootstrapPolicy(runtimeSHA, physicalSHA string, controls NormalV1KernelAllocatorControls) (NormalV2KernelBootstrapPolicy, error) {
@@ -35,6 +37,9 @@ func NewNormalV2KernelBootstrapPolicy(runtimeSHA, physicalSHA string, controls N
 	return p, p.Validate()
 }
 func (p NormalV2KernelBootstrapPolicy) Validate() error {
+	if e := guestPagePoolReferenceValid(p.GuestPagePoolProtocolVersion, p.GuestPagePoolPolicySHA256); e != nil {
+		return e
+	}
 	ref, e := LookupPhysicalKernelBuild(p.ProfileID)
 	if e != nil || p.ProtocolVersion != 2 || p.ProfileID != NormalSplitMetadataV1PhysicalKernelProfileID || !ref.ControlMetadataGuard() || !ref.StrictPageCounterIRQBoundary() || p.MaxUserNamespaces == nil || *p.MaxUserNamespaces != 0 || p.ModulesDisabled != 1 || p.NUMABalancing != 0 || p.DemotionEnabled || !physicalDigestValid(p.RuntimeDocumentSHA256) || !physicalDigestValid(p.PhysicalOriginPolicySHA256) {
 		return fmt.Errorf("kernel preparation v2 requires explicit exact18c userns-zero policy")
@@ -48,6 +53,9 @@ func (p *NormalV2KernelBootstrapPolicy) UnmarshalJSON(raw []byte) error {
 		return e
 	}
 	n := NormalV2KernelBootstrapPolicy(v)
+	if e := validateGuestPagePoolReferenceJSON(raw, n.GuestPagePoolProtocolVersion, n.GuestPagePoolPolicySHA256); e != nil {
+		return e
+	}
 	if e := n.Validate(); e != nil {
 		return e
 	}

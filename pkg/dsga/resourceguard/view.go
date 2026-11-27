@@ -96,10 +96,10 @@ func (v View) Validate() error {
 	if v.GuestQualificationUnavailable != nil && v.GuestQualificationUnavailable.Validate() != nil {
 		return fmt.Errorf("invalid Guest qualification availability")
 	}
-	if v.OnlineShrinkProtocolVersion > 1 || (v.OnlineShrinkProtocolVersion == 1 && (v.NormalQuotaProtocolVersion != 1 || v.ArrayAuthorityProtocolVersion != 1)) {
+	if v.OnlineShrinkProtocolVersion > 1 || (v.OnlineShrinkProtocolVersion == 1 && ((v.NormalQuotaProtocolVersion != 1 && v.NormalQuotaProtocolVersion != 3) || v.ArrayAuthorityProtocolVersion != 1)) {
 		return fmt.Errorf("online shrink requires original normal quota and array authority")
 	}
-	if v.NormalQuotaProtocolVersion > 1 || v.ArrayAuthorityProtocolVersion > 1 || v.ProtocolVersion != 1 || v.VMShrinkPermit || v.Actual.ProtocolVersion != 1 || v.Actual.VMShrinkPermit || v.Actual.Identity != v.Identity {
+	if (v.NormalQuotaProtocolVersion != 0 && v.NormalQuotaProtocolVersion != 1 && v.NormalQuotaProtocolVersion != 3) || v.ArrayAuthorityProtocolVersion > 1 || v.ProtocolVersion != 1 || v.VMShrinkPermit || v.Actual.ProtocolVersion != 1 || v.Actual.VMShrinkPermit || v.Actual.Identity != v.Identity {
 		return fmt.Errorf("invalid resource journal observation")
 	}
 	r := record{Version: 1, Identity: v.Identity, Floor: v.IssuerFloorEpoch, Original: v.Original, Held: v.Held, Applied: v.Applied, Cancelled: v.Cancelled, Bootstrap: &bootstrapRecord{Original: v.Bootstrap, Applied: v.BootstrapApplied, SystemPlacementObserved: v.SystemPlacementObserved}, Birth: v.Birth}

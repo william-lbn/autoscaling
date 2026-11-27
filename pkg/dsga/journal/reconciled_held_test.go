@@ -15,13 +15,36 @@ import (
 // 真实Model/codec推进；PG/Root/Host/VM输入是明确领域夹具，网络来源认证由
 // Runner/claims组合另测。新Grow只完成VM，PG保留上次容量，不手填永久头。
 func partialCapacityModel(t *testing.T) (Model, budget.ReconciledAbortCommand, budget.ReconciledAbortReceipt) {
+	return partialCapacityAllocationFixture(t, false)
+}
+func partialCapacityAllocationFixture(t *testing.T, cache bool) (Model, budget.ReconciledAbortCommand, budget.ReconciledAbortReceipt) {
 	t.Helper()
 	m, f, root := committedAbortModel(t)
 	m = heldFinish(t, m)
 	req := testRequest(m, 2, control.Grow)
 	req.ExpectedCapacityGeneration = f.Shared.Observed.CapacityGeneration
 	req.TargetBuffers, req.TargetVMMemoryBytes = 2048, 2<<30
-	m = beginModel(t, m, req)
+	if cache {
+		req.TargetVMMemoryBytes = f.Request.TargetVMMemoryBytes
+		plan := cachePermanentPlan(t, m, control.Grow)
+		plan.Request = req
+		parentLimits := budget.AllocationRootLimits(root)
+		plan.Transition.Parent.Limits = parentLimits
+		plan.Transition.PeakLimits = parentLimits
+		plan.Transition.From.Limits = parentLimits
+		plan.Transition.From.Limits.MemoryMaxBytes = 272 << 20
+		plan.Transition.To.Limits = parentLimits
+		plan.Transition.To.Limits.MemoryMaxBytes = 272 << 20
+		plan.Transition.From.Buffers = f.Shared.Observed.HighBuffers
+		plan.Transition.To.Buffers = req.TargetBuffers
+		var disposition Disposition
+		var err error
+		m, disposition, err = m.BeginAllocation(m.Owner, plan, 0)
+		require.NoError(t, err)
+		require.Equal(t, Accepted, disposition)
+	} else {
+		m = beginModel(t, m, req)
+	}
 	outRef := budget.ObjectRef{Name: "outside-partial", UID: "outside-uid"}
 	hostRef := budget.ObjectRef{Name: "host-partial", UID: "host-uid"}
 	shared := f.Shared
@@ -71,6 +94,10 @@ func partialCapacityModel(t *testing.T) (Model, budget.ReconciledAbortCommand, b
 	m, err = m.RequestAbort(m.Owner, req.Key)
 	require.NoError(t, err)
 	command := budget.ReconciledAbortCommand{ProtocolVersion: 1, Capacity: capacity, PreparedSHA256: rawDigest(prepareRaw), Admission: nil}
+	if cache {
+		command, err = command.WithAllocationPlan(*m.Active.AllocationPlan)
+		require.NoError(t, err)
+	}
 	receipt := budget.ReconciledAbortReceipt{ProtocolVersion: 1, Command: command, Query: true, Fence: control.FenceResponse{ProtocolVersion: 1, RequestedInstance: req.Key.Instance, RequestedEpoch: m.Owner.Epoch, Disposition: control.Fenced, Observed: shared.Observed, VMShrinkPermit: false}, Shared: shared, Response: nil, PGAggregate: root, ResourceEpoch: m.Owner.Epoch}
 	require.NoError(t, receipt.ValidateFor(command, m.Owner.Epoch, m.Owner.Epoch))
 	return m, command, receipt

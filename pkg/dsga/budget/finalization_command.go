@@ -2,6 +2,7 @@ package budget
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
@@ -12,17 +13,34 @@ import (
 // 后永久保存为当前预算。字段和旧命令wire完全相同；它不认证外部持有来源。
 // 三个摘要仅绑定已认证前驱的原body，不代替Host/Outside/Root的活性与权限检查。
 type FinalizationCommand struct {
-	ProtocolVersion uint32    `json:"protocol_version"`
-	Finalized       Finalized `json:"finalized"`
-	PreparedSHA256  string    `json:"prepared_sha256"`
-	GuestSHA256     string    `json:"guest_sha256"`
-	VMSHA256        string    `json:"vm_sha256"`
+	// 显式v2永久保留原缓存Plan。旧v1绝不接受此字段（包括null）。
+	AllocationPlan  *AllocationPlan `json:"allocation_plan,omitempty"`
+	ProtocolVersion uint32          `json:"protocol_version"`
+	Finalized       Finalized       `json:"finalized"`
+	PreparedSHA256  string          `json:"prepared_sha256"`
+	GuestSHA256     string          `json:"guest_sha256"`
+	VMSHA256        string          `json:"vm_sha256"`
 }
 
 func (c FinalizationCommand) Validate() error {
 	f := c.Finalized
-	if c.ProtocolVersion != 1 || f.Sources == nil || f.Sources.Validate() != nil || f.Aggregate == nil || f.Aggregate.Kind != HardLimit {
+	if (c.ProtocolVersion != 1 && c.ProtocolVersion != 2) || f.Sources == nil || f.Sources.Validate() != nil || f.Aggregate == nil || f.Aggregate.Kind != HardLimit {
 		return fmt.Errorf("finalization requires original aggregate and persistent sources")
+	}
+	if c.ProtocolVersion == 1 && c.AllocationPlan != nil || c.ProtocolVersion == 2 && (c.AllocationPlan == nil || c.AllocationPlan.Validate() != nil || c.AllocationPlan.Request != f.Request) {
+		return fmt.Errorf("finalization changed original cache plan family")
+	}
+	if c.AllocationPlan != nil {
+		p := c.AllocationPlan
+		limits := p.Transition.PeakLimits
+		if p.ProtocolVersion == 2 {
+			limits = p.Transition.To.Limits
+		}
+		total, e := limits.TotalUpperBytes()
+		if e != nil || total < uint64(limits.OutsideUpperBytes) ||
+			uint64(f.Aggregate.UpperBytes) != total-uint64(limits.OutsideUpperBytes) {
+			return fmt.Errorf("retained cache finalization lost complete original parent")
+		}
 	}
 	for _, value := range []string{c.PreparedSHA256, c.GuestSHA256, c.VMSHA256} {
 		decoded, err := hex.DecodeString(value)
@@ -44,6 +62,14 @@ func (c *FinalizationCommand) UnmarshalJSON(b []byte) error {
 	var p plain
 	if err := control.UnmarshalObject(b, &p); err != nil {
 		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return err
+	}
+	_, has := fields["allocation_plan"]
+	if p.ProtocolVersion == 1 && has || p.ProtocolVersion == 2 && (!has || p.AllocationPlan == nil) {
+		return fmt.Errorf("finalization cache plan needs explicit complete v2")
 	}
 	*c = FinalizationCommand(p)
 	return nil

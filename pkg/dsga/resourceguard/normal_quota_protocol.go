@@ -11,6 +11,7 @@ import (
 // NormalQuotaEnvelope是受信控制器从已持久Completed ReleasePG事实重建的原信封。
 // Command仍为v1原值；本信封不改变旧WAL、PG主版本API，也没有trusted/permit开关。
 type NormalQuotaEnvelope struct {
+	CacheQuota      *NormalCacheQuotaContext    `json:"cache_quota,omitempty"`
 	ProtocolVersion uint32                      `json:"protocol_version"`
 	Phase           string                      `json:"phase"`
 	Command         Command                     `json:"command"`
@@ -55,6 +56,12 @@ func (v NormalQuotaEnvelope) validateShrinkAdmission(s control.Snapshot) error {
 }
 
 func (v NormalQuotaEnvelope) Validate() error {
+	if v.ProtocolVersion == 3 {
+		return normalCacheQuotaValidate(v)
+	}
+	if v.CacheQuota != nil {
+		return fmt.Errorf("legacy normal quota cannot carry cache vector")
+	}
 	c, q, f := v.Command, v.PGRequest, v.PGFence
 	if (v.ProtocolVersion != 1 && !(v.ProtocolVersion == 2 && v.releasedShrink())) || c.Validate() != nil || q.Validate() != nil ||
 		c.Identity.VMUID != q.Key.Instance.VMUID || c.Identity.ComputeInstanceID != q.Key.Instance.ComputeInstanceID ||
@@ -114,6 +121,13 @@ func (v *NormalQuotaEnvelope) UnmarshalJSON(raw []byte) error {
 	if e := control.UnmarshalObject(raw, &x); e != nil {
 		return e
 	}
+	var fields map[string]json.RawMessage
+	if e := json.Unmarshal(raw, &fields); e != nil {
+		return e
+	}
+	if _, has := fields["cache_quota"]; x.ProtocolVersion != 3 && has {
+		return fmt.Errorf("legacy quota extra cache field")
+	}
 	n := NormalQuotaEnvelope(x)
 	if e := n.Validate(); e != nil {
 		return e
@@ -132,17 +146,28 @@ func cloneNormalQuota(v NormalQuotaEnvelope) NormalQuotaEnvelope {
 }
 
 type NormalQuotaEvidence struct {
-	ProtocolVersion uint32   `json:"protocol_version"`
-	VMShrinkPermit  bool     `json:"vm_shrink_permit"`
-	EnvelopeSHA256  string   `json:"envelope_sha256"`
-	Command         Command  `json:"command"`
-	Actual          Evidence `json:"actual"`
+	CacheQuota      *NormalCacheQuotaEvidence `json:"cache_quota,omitempty"`
+	ProtocolVersion uint32                    `json:"protocol_version"`
+	VMShrinkPermit  bool                      `json:"vm_shrink_permit"`
+	EnvelopeSHA256  string                    `json:"envelope_sha256"`
+	Command         Command                   `json:"command"`
+	Actual          Evidence                  `json:"actual"`
 }
+
+// ValidateFor复用SDK完整检查；外层Owner不能自行弱化原信封hash/实际域比较。
+func (v NormalQuotaEvidence) ValidateFor(q NormalQuotaEnvelope) error { return v.validateFor(q) }
 
 func (v NormalQuotaEvidence) validateFor(q NormalQuotaEnvelope) error {
 	raw, e := json.Marshal(q)
-	if e != nil || q.Validate() != nil || v.ProtocolVersion != 1 || v.VMShrinkPermit || v.EnvelopeSHA256 != physicalDigest(raw) || !reflect.DeepEqual(v.Command, q.Command) {
+	if e != nil || q.Validate() != nil || (q.ProtocolVersion == 3 && v.ProtocolVersion != 3 || q.ProtocolVersion != 3 && v.ProtocolVersion != 1) || v.VMShrinkPermit || v.EnvelopeSHA256 != physicalDigest(raw) || !reflect.DeepEqual(v.Command, q.Command) {
 		return fmt.Errorf("normal quota response differs from the original envelope")
+	}
+	if q.ProtocolVersion == 3 {
+		if v.CacheQuota == nil || v.CacheQuota.ValidateFor(q) != nil {
+			return fmt.Errorf("PAN response lost original actual split")
+		}
+	} else if v.CacheQuota != nil {
+		return fmt.Errorf("legacy evidence cannot carry PAN")
 	}
 	return v.Actual.ValidateFor(q.Command)
 }

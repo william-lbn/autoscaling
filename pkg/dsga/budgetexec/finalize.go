@@ -302,6 +302,16 @@ func (e *Executor) advance(ctx context.Context, retain, inspect bool, recoverySn
 		return pgexec.AwaitingFact, fmt.Errorf("complete final budget does not fit original target")
 	}
 	original := command{ProtocolVersion: 1, Finalized: final, PreparedSHA256: digest(preparedStep.Observation.Data), GuestSHA256: digest(guestStep.Observation.Data), VMSHA256: digest(vmStep.Observation.Data)}
+	if op.AllocationPlan != nil {
+		frozen, e := e.cacheFinalizationPlan(ctx, op, p)
+		if e != nil {
+			return pgexec.AwaitingFact, e
+		}
+		original, e = original.WithAllocationPlan(*frozen)
+		if e != nil {
+			return pgexec.AwaitingFact, e
+		}
+	}
 	if step.Phase != journal.Planned || recoverService && state.ServiceClosure.Finalization != nil {
 		var saved command
 		var decodeErr error
@@ -310,7 +320,7 @@ func (e *Executor) advance(ctx context.Context, retain, inspect bool, recoverySn
 		} else {
 			decodeErr = json.Unmarshal(step.Command, &saved)
 		}
-		if decodeErr != nil || saved.ProtocolVersion != 1 || saved.PreparedSHA256 != original.PreparedSHA256 || saved.GuestSHA256 != original.GuestSHA256 || saved.VMSHA256 != original.VMSHA256 || saved.Finalized.Sources == nil || saved.Finalized.HostReservationID != vmFact.Host.SourceID || saved.Finalized.GuestUsableMemoryBytes != p.GuestUsableMemoryBytes || !reflect.DeepEqual(saved.Finalized.Sources, final.Sources) || saved.Finalized.Aggregate == nil || *saved.Finalized.Aggregate != guest.PGAggregate.Bound || saved.Finalized.SystemOutsidePG != p.SystemOutsidePG || saved.Finalized.Transition != p.Transition || saved.Finalized.Safety != p.Safety || saved.Finalized.ValidateFor(op.Request, shared, e.actor.Epoch, vm.Status.PodName, vm.Status.RestartCount, uint64(memory)) != nil || step.Phase != journal.Planned && step.TargetID != e.instance.ComputeInstanceID {
+		if decodeErr != nil || saved.ProtocolVersion != original.ProtocolVersion || !reflect.DeepEqual(saved.AllocationPlan, original.AllocationPlan) || saved.PreparedSHA256 != original.PreparedSHA256 || saved.GuestSHA256 != original.GuestSHA256 || saved.VMSHA256 != original.VMSHA256 || saved.Finalized.Sources == nil || saved.Finalized.HostReservationID != vmFact.Host.SourceID || saved.Finalized.GuestUsableMemoryBytes != p.GuestUsableMemoryBytes || !reflect.DeepEqual(saved.Finalized.Sources, final.Sources) || saved.Finalized.Aggregate == nil || *saved.Finalized.Aggregate != guest.PGAggregate.Bound || saved.Finalized.SystemOutsidePG != p.SystemOutsidePG || saved.Finalized.Transition != p.Transition || saved.Finalized.Safety != p.Safety || saved.Finalized.ValidateFor(op.Request, shared, e.actor.Epoch, vm.Status.PodName, vm.Status.RestartCount, uint64(memory)) != nil || step.Phase != journal.Planned && step.TargetID != e.instance.ComputeInstanceID {
 			return pgexec.AwaitingFact, fmt.Errorf("retained original budget settlement differs")
 		}
 		original = saved
