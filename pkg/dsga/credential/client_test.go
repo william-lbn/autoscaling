@@ -198,6 +198,62 @@ func TestGuestCertificateRejectedBeforeProjectedBearerSent(t *testing.T) {
 	require.Zero(t, f.calls, "chain/hostname-valid Guest leaf must still fail before sending the SA header")
 }
 
+func TestGrantOverlapKeepsOriginalMarginAcrossGuestClockLag(t *testing.T) {
+	issuer, authority, _, client, clock := fixture(t, false)
+	client.refreshGap = 12 * time.Second
+	ctx := context.Background()
+	original, err := client.Token(ctx)
+	require.NoError(t, err)
+	expiry := time.Unix(issuer.reply.ExpiresAt, 0)
+	issueTime := expiry.Add(-2 * client.refreshGap)
+	clock.Store(issueTime.UnixNano())
+	issuer.mu.Lock()
+	issuer.reply.AccessToken = "successor"
+	issuer.reply.ExpiresAt = issueTime.Add(time.Minute).Unix()
+	issuer.mu.Unlock()
+
+	// The issuer accepts the new grant at once. An eight-second-behind Guest
+	// rejects it for the first six seconds under the native nbf = issue - 2s.
+	nextNotBefore := issueTime.Add(-2 * time.Second)
+	for _, sinceIssue := range []time.Duration{0, 5 * time.Second, client.refreshGap - time.Nanosecond} {
+		clock.Store(issueTime.Add(sinceIssue).UnixNano())
+		token, err := client.Token(ctx)
+		require.NoError(t, err)
+		require.Equal(t, original, token)
+	}
+	switchTime := expiry.Add(-client.refreshGap)
+	clock.Store(switchTime.UnixNano())
+	require.False(t, switchTime.Add(-8*time.Second).Before(nextNotBefore))
+	token, err := client.Token(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "successor", token)
+	require.Equal(t, 2, issuer.calls)
+
+	authority.mu.Lock()
+	authority.denied = true
+	authority.mu.Unlock()
+	token, err = client.Token(ctx)
+	require.Error(t, err)
+	require.Empty(t, token)
+}
+
+func TestEarlyGrantRefreshFailureDoesNotUseOriginal(t *testing.T) {
+	issuer, _, _, client, clock := fixture(t, false)
+	ctx := context.Background()
+	_, err := client.Token(ctx)
+	require.NoError(t, err)
+	expiry := time.Unix(issuer.reply.ExpiresAt, 0)
+	clock.Store(expiry.Add(-2 * client.refreshGap).UnixNano())
+	issuer.mu.Lock()
+	issuer.status = 403
+	issuer.mu.Unlock()
+	token, err := client.Token(ctx)
+	require.Error(t, err)
+	require.Empty(t, token)
+	require.Empty(t, client.cache.AccessToken)
+	require.Empty(t, client.next.AccessToken)
+}
+
 func TestGrantRejectsWrongBindingSchemaExpiryAndNoCache(t *testing.T) {
 	for _, name := range []string{"vm", "compute", "epoch", "instance", "expired", "unbounded", "unknown-field", "cacheable", "http-error"} {
 		t.Run(name, func(t *testing.T) {

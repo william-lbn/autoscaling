@@ -63,6 +63,10 @@ type grant struct {
 	IssuerEpoch       control.Uint64 `json:"issuer_epoch"`
 }
 
+func (g grant) usable(now time.Time, margin time.Duration) bool {
+	return g.AccessToken != "" && now.Before(time.Unix(g.ExpiresAt, 0).Add(-margin))
+}
+
 type Client struct {
 	authority  Authority
 	config     Config
@@ -78,6 +82,7 @@ type Client struct {
 	// 观察回调只允许一条刷新；等待者有自己的期限，取消一个等待者不取消领导者。
 	mu       sync.Mutex
 	cache    grant
+	next     grant
 	instance string
 	wait     chan struct{}
 	poisoned bool
@@ -233,7 +238,14 @@ func (client *Client) current(parent context.Context) (grant, error) {
 			client.mu.Unlock()
 			return grant{}, failure("compute_instance_changed")
 		}
-		if client.cache.AccessToken != "" && client.now().Before(time.Unix(client.cache.ExpiresAt, 0).Add(-client.refreshGap)) {
+		now := client.now()
+		if !client.cache.usable(now, client.refreshGap) && client.next.AccessToken != "" {
+			client.cache, client.next = client.next, grant{}
+		}
+		// Start the ordinary issuer refresh one margin earlier. Keep the current
+		// grant only within its original usable window. This lets a successor age
+		// before first use on a continuously audited Guest with a lagging clock.
+		if client.cache.usable(now, client.refreshGap) && (client.next.AccessToken != "" || client.cache.usable(now, 2*client.refreshGap)) {
 			cached := client.cache
 			client.mu.Unlock()
 			if ctx.Err() != nil || client.root.Err() != nil {
@@ -261,10 +273,13 @@ func (client *Client) current(parent context.Context) (grant, error) {
 		}
 		if err == nil {
 			client.instance = result.ComputeInstanceID
-			client.cache = result
+			if client.cache.usable(client.now(), client.refreshGap) {
+				client.next, result = result, client.cache
+			} else {
+				client.cache, client.next = result, grant{}
+			}
 		} else {
-			var empty grant
-			client.cache = empty
+			client.cache, client.next = grant{}, grant{}
 		}
 		client.wait = nil
 		close(wait)
