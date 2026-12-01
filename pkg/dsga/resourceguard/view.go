@@ -89,9 +89,13 @@ type View struct {
 
 func (v View) Validate() error {
 	if v.GuestHugeReadback != nil {
-		if v.GuestQualification != nil || v.GuestHugeReadback.matchHugeView(v) != nil {
+		if v.GuestHugeReadback.matchHugeView(v) != nil {
 			return fmt.Errorf("original HugeTLB readback changed or conflicts with the normal qualification")
 		}
+	}
+	if v.GuestQualification != nil && ((v.GuestQualification.GuestHugeRoot != nil) != (v.Actual.HugeArrayPools != nil) ||
+		v.GuestQualification.GuestHugeRoot != nil && v.GuestQualification.GuestHugeRoot.matchView(v) != nil) {
+		return fmt.Errorf("original Guest qualification conflicts with HugeTLB Root observation")
 	}
 	if v.GuestQualification != nil && v.GuestQualificationUnavailable != nil {
 		return fmt.Errorf("Guest qualification response has conflicting availability")

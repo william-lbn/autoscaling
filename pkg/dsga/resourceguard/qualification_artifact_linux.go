@@ -98,6 +98,13 @@ func (g *Guard) InspectGuestQualificationArtifact(ctx context.Context) (GuestQua
 			out.Scope = GuestQualificationArtifactScopeV2
 			out.CacheSource = cache
 		}
+		if facts.Build.HugeMigrationPoolOnly() {
+			out.ProtocolVersion, out.Scope = 3, guestHugeQualificationScope
+			out.GuestHugeRoot, e = g.guestHugeQualificationRootLocked(ctx, s, r, view)
+			if e != nil {
+				return e
+			}
+		}
 		if e = out.Validate(); e != nil {
 			return e
 		}

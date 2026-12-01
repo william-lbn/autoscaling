@@ -54,6 +54,7 @@ type GuestQualificationOutside struct {
 }
 
 type GuestQualificationArtifact struct {
+	GuestHugeRoot              *GuestHugeQualificationRoot `json:"guest_huge_root,omitempty"`
 	CacheSource                *GuestCacheAllocationSource `json:"cache_source,omitempty"`
 	ProtocolVersion            uint32                      `json:"protocol_version"`
 	Scope                      string                      `json:"scope"`
@@ -117,7 +118,9 @@ func (a GuestQualificationArtifact) Validate() error {
 		return fmt.Errorf("Guest qualification artifact exceeds existing response envelope")
 	}
 
-	if !((a.ProtocolVersion == 1 && a.Scope == GuestQualificationArtifactScope && a.CacheSource == nil) || (a.ProtocolVersion == 2 && a.Scope == GuestQualificationArtifactScopeV2 && a.CacheSource != nil)) || a.VMShrinkPermit || a.Identity.Validate() != nil || a.Identity.SystemCgroupInode == 0 || control.ValidateIncarnation(a.Incarnation) != nil || control.ValidateID(a.ConfigSecretUID, "artifact Config Secret") != nil || a.CurrentLimits.Validate() != nil || a.MaximumVCPUs == 0 || a.MaximumVCPUs > 64 || a.MinimumVMBytes == 0 || a.MaximumVMBytes < a.MinimumVMBytes || a.BlockBytes != 8<<20 || a.MinimumVMBytes%a.BlockBytes != 0 || a.MaximumVMBytes%a.BlockBytes != 0 || a.ObservedGuestMemTotalBytes == 0 || a.ObservedGuestMemTotalBytes > a.MaximumVMBytes || a.PrivateMemoryMaxBytes == 0 || a.ArraysMemoryMaxBytes == 0 {
+	legacy := a.GuestHugeRoot == nil && ((a.ProtocolVersion == 1 && a.Scope == GuestQualificationArtifactScope && a.CacheSource == nil) || (a.ProtocolVersion == 2 && a.Scope == GuestQualificationArtifactScopeV2 && a.CacheSource != nil))
+	huge := a.ProtocolVersion == 3 && a.Scope == guestHugeQualificationScope && a.GuestHugeRoot != nil
+	if !(legacy || huge) || a.VMShrinkPermit || a.Identity.Validate() != nil || a.Identity.SystemCgroupInode == 0 || control.ValidateIncarnation(a.Incarnation) != nil || control.ValidateID(a.ConfigSecretUID, "artifact Config Secret") != nil || a.CurrentLimits.Validate() != nil || a.MaximumVCPUs == 0 || a.MaximumVCPUs > 64 || a.MinimumVMBytes == 0 || a.MaximumVMBytes < a.MinimumVMBytes || a.BlockBytes != 8<<20 || a.MinimumVMBytes%a.BlockBytes != 0 || a.MaximumVMBytes%a.BlockBytes != 0 || a.ObservedGuestMemTotalBytes == 0 || a.ObservedGuestMemTotalBytes > a.MaximumVMBytes || a.PrivateMemoryMaxBytes == 0 || a.ArraysMemoryMaxBytes == 0 {
 		return fmt.Errorf("incomplete original Guest qualification artifact")
 	}
 	for _, h := range []string{a.ResourceSourceSHA256, a.RuntimeDocumentSHA256, a.OriginalSourceSHA256, a.RootStateSHA256, a.RootBootstrapSHA256} {
@@ -135,7 +138,14 @@ func (a GuestQualificationArtifact) Validate() error {
 	if control.UnmarshalObject(a.CurrentFacts, &f) != nil || control.UnmarshalObject(a.InflightTerms, &t) != nil {
 		return fmt.Errorf("artifact strict source/terms malformed")
 	}
-	ref, e := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
+	profile := NormalSplitMetadataV1PhysicalKernelProfileID
+	if huge {
+		profile = GuestHugePhysicalKernelProfileID
+		if e := a.GuestHugeRoot.validate(a, f); e != nil {
+			return e
+		}
+	}
+	ref, e := LookupPhysicalKernelBuild(profile)
 	if e != nil || f.Build != ref || f.Physical.Identity != a.Identity || a.OriginalPhysical.Identity != a.Identity || a.OriginalPhysical.Match(f.Physical) != nil {
 		return fmt.Errorf("artifact original physical source differs")
 	}
@@ -162,6 +172,14 @@ func (a GuestQualificationArtifact) Validate() error {
 func (a GuestQualificationArtifact) MatchView(v View) error {
 	if a.Validate() != nil || v.Validate() != nil || a.Identity != v.Identity || a.ObservedGuestMemTotalBytes != v.Actual.GuestMemTotalBytes {
 		return fmt.Errorf("artifact belongs to another actual Root")
+	}
+	if (a.GuestHugeRoot != nil) != (v.Actual.HugeArrayPools != nil) {
+		return fmt.Errorf("qualification memory domains differ from Root")
+	}
+	if a.GuestHugeRoot != nil {
+		if e := a.GuestHugeRoot.matchView(v); e != nil {
+			return e
+		}
 	}
 	limits, e := v.ConfirmedLimits()
 	if e != nil || !reflect.DeepEqual(limits, a.CurrentLimits) {
@@ -191,6 +209,9 @@ func (a *GuestQualificationArtifact) UnmarshalJSON(raw []byte) error {
 		return fmt.Errorf("legacy Guest artifact cannot carry cache source")
 	}
 	n := GuestQualificationArtifact(v)
+	if !hugeArrayRPCField(raw, "guest_huge_root", n.GuestHugeRoot != nil) {
+		return fmt.Errorf("explicit original HugeTLB source cannot be null")
+	}
 	if e := n.Validate(); e != nil {
 		return e
 	}

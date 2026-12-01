@@ -294,7 +294,8 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-		} else if err == nil && h.source.Config.ExecutionModel == TrustedControllerExecutionModel {
+		}
+		if err == nil && h.source.Config.ExecutionModel == TrustedControllerExecutionModel {
 			observe, ok := h.guard.(interface {
 				InspectGuestQualificationArtifact(context.Context) (GuestQualificationArtifact, error)
 			})
@@ -305,10 +306,18 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if artifactErr == nil {
 					reason = "source_changed_during_collection"
 					if artifact.MatchView(state) == nil {
+						previousIdle := state.GuestHugeReadback
 						state.GuestQualification = &artifact
 						raw, sizeErr := json.Marshal(state)
+						if sizeErr == nil && len(raw) > 32*1024 && artifact.GuestHugeRoot != nil && state.GuestHugeReadback != nil {
+							// The artifact already binds the original quota and array WAL. The full
+							// migration-idle observation is redundant in this bounded response.
+							state.GuestHugeReadback = nil
+							raw, sizeErr = json.Marshal(state)
+						}
 						if sizeErr != nil || len(raw) > 32*1024 {
 							state.GuestQualification = nil
+							state.GuestHugeReadback = previousIdle
 							reason = "response_size_limit"
 						} else {
 							reason = ""
