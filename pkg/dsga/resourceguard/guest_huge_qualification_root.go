@@ -11,20 +11,21 @@ const guestHugeQualificationScope = "neon-dsga-original-guest-hugetlb-qualificat
 // A bootstrap-only PG has a real initial array registry but no quota-command
 // WAL. Keep that case distinguishable from a settled later quota command.
 type GuestHugeQualificationRoot struct {
-	Phase                   string                 `json:"phase"`
-	Birth                   ProcessIdentity        `json:"birth"`
-	PGBootID                control.Uint64         `json:"pg_boot_id"`
-	MappingGeneration       control.Uint64         `json:"mapping_generation"`
-	IssuerFloorEpoch        control.Uint64         `json:"issuer_floor_epoch"`
-	BudgetCommitmentID      string                 `json:"budget_commitment_id"`
-	RootRecordSHA256        string                 `json:"root_record_sha256"`
-	QuotaJournalSHA256      string                 `json:"quota_journal_sha256,omitempty"`
-	ArrayRegistrySHA256     string                 `json:"array_registry_sha256"`
-	NativePolicySHA256      string                 `json:"native_policy_sha256"`
-	ResourceSourceSHA256    string                 `json:"resource_source_sha256"`
-	HugeCgroupJournalSHA256 string                 `json:"huge_cgroup_journal_sha256"`
-	OriginalPoolStageSHA256 string                 `json:"original_pool_stage_sha256"`
-	Actual                  HugeArrayPoolsEvidence `json:"actual"`
+	OriginalHostReferenceSHA256 string                 `json:"original_host_reference_sha256"`
+	Phase                       string                 `json:"phase"`
+	Birth                       ProcessIdentity        `json:"birth"`
+	PGBootID                    control.Uint64         `json:"pg_boot_id"`
+	MappingGeneration           control.Uint64         `json:"mapping_generation"`
+	IssuerFloorEpoch            control.Uint64         `json:"issuer_floor_epoch"`
+	BudgetCommitmentID          string                 `json:"budget_commitment_id"`
+	RootRecordSHA256            string                 `json:"root_record_sha256"`
+	QuotaJournalSHA256          string                 `json:"quota_journal_sha256,omitempty"`
+	ArrayRegistrySHA256         string                 `json:"array_registry_sha256"`
+	NativePolicySHA256          string                 `json:"native_policy_sha256"`
+	ResourceSourceSHA256        string                 `json:"resource_source_sha256"`
+	HugeCgroupJournalSHA256     string                 `json:"huge_cgroup_journal_sha256"`
+	OriginalPoolStageSHA256     string                 `json:"original_pool_stage_sha256"`
+	Actual                      HugeArrayPoolsEvidence `json:"actual"`
 }
 
 func (h GuestHugeQualificationRoot) validate(a GuestQualificationArtifact, f normalInflightSourceFacts) error {
@@ -45,7 +46,7 @@ func (h GuestHugeQualificationRoot) validate(a GuestQualificationArtifact, f nor
 	default:
 		return fmt.Errorf("unknown B3 Root phase")
 	}
-	for _, digest := range []string{h.RootRecordSHA256, h.ArrayRegistrySHA256, h.NativePolicySHA256, h.ResourceSourceSHA256, h.HugeCgroupJournalSHA256, h.OriginalPoolStageSHA256} {
+	for _, digest := range []string{h.OriginalHostReferenceSHA256, h.RootRecordSHA256, h.ArrayRegistrySHA256, h.NativePolicySHA256, h.ResourceSourceSHA256, h.HugeCgroupJournalSHA256, h.OriginalPoolStageSHA256} {
 		if !physicalDigestValid(digest) {
 			return fmt.Errorf("missing original B3 Root witness")
 		}

@@ -419,14 +419,9 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 		return report, bundle, e
 	}
 	if huge {
-		limits := make([]resourceguard.Limits, len(targets))
-		for index := range targets {
-			limits[index] = targets[index].Limits
-		}
-		if err := a.ValidateGuestHugeQualificationTargets(runtimeRaw, limits); err != nil {
+		if err := guestHugeQualifiedLimits(a, runtimeRaw, targets); err != nil {
 			return report, bundle, &collectionFailure{"gather_guest_huge_targets", err}
 		}
-		return report, bundle, &collectionFailure{"gather_guest_huge_host", ErrGuestHugeHostSourceRequired}
 	}
 	node, e := c.core.Nodes().Get(ctx, c.config.NodeName, metav1.GetOptions{})
 	if e != nil {
@@ -452,16 +447,29 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 	if e = policy.Inspect(node, *ledger.Profile, ledger.OutsideBytes); e != nil {
 		return report, bundle, e
 	}
+	var observedHost *guestHugeHostSource
+	hostSHA := ""
+	if huge {
+		observedHost, e = readGuestHugeHost(ctx, c.core, vm, b, birth, ref, pub, model.Owner, string(lease.UID), a, node, ledger)
+		if e != nil {
+			return report, bundle, &collectionFailure{"gather_guest_huge_host", e}
+		}
+		hostSHA, e = observedHost.stableSHA()
+		if e != nil {
+			return report, bundle, e
+		}
+	}
 	artifactSHA, e := canonicalGuestArtifactSHA(a)
 	if e != nil {
 		return report, bundle, e
 	}
 	idRaw, e := json.Marshal(struct {
-		ArtifactSHA string
-		Targets     []budget.QualifiedTarget
-		Host        hostguard.Binding
-		ProfileSHA  string
-	}{artifactSHA, targets, ledger.Binding, profileSHA})
+		ArtifactSHA  string
+		Targets      []budget.QualifiedTarget
+		Host         hostguard.Binding
+		ProfileSHA   string
+		PhysicalHost string `json:",omitempty"`
+	}{artifactSHA, targets, ledger.Binding, profileSHA, hostSHA})
 	if e != nil {
 		return report, bundle, e
 	}
@@ -476,7 +484,8 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 		Artifact          resourceguard.GuestQualificationArtifact `json:"artifact"`
 		RunnerBirth       vmguard.Birth                            `json:"runner_birth"`
 		RunnerPublication vmguard.Publication                      `json:"runner_publication"`
-	}{1, "original-guest-root-runner-linux-artifact-v1", a, birth, pub})
+		Host              *guestHugeHostSource                     `json:"original_host_backing,omitempty"`
+	}{1, "original-guest-root-runner-linux-artifact-v1", a, birth, pub, observedHost})
 	if e != nil {
 		return report, bundle, e
 	}
@@ -495,6 +504,11 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 	}
 
 	report = Report{GuestArtifactSHA256: artifactSHA, ProtocolVersion: 2, Scope: KubernetesBudgetReportScope, Qualification: qualification, ConfigSecretUID: string(secret.UID), ResourceSourceSHA256: a.ResourceSourceSHA256, LinuxArtifactSHA256: SHA256(linux), ContinuousArtifactSHA256: SHA256(continuous), HostBinding: ledger.Binding, HostProfileSHA256: profileSHA, HostSystemBytes: ledger.OutsideBytes, HostKubernetesBudget: &policy}
+	if huge {
+		report.ProtocolVersion = 4
+		report.Scope = guestHugeReportScope
+		report.GuestHugeHostSHA256 = hostSHA
+	}
 	if e = report.Validate(); e != nil {
 		return report, bundle, e
 	}

@@ -33,7 +33,7 @@ func TestGuestHugeQualificationRequiresSameRootPoolAndPG(t *testing.T) {
 	birth.Identity = a.Identity
 	a.GuestHugeRoot = &GuestHugeQualificationRoot{
 		Phase: "original_bootstrap", Birth: birth, PGBootID: 1, MappingGeneration: 1, IssuerFloorEpoch: idle.IssuerFloorEpoch, BudgetCommitmentID: idle.BudgetCommitmentID,
-		RootRecordSHA256: hash, ArrayRegistrySHA256: hash, NativePolicySHA256: hash, ResourceSourceSHA256: a.ResourceSourceSHA256, HugeCgroupJournalSHA256: hash, OriginalPoolStageSHA256: hash,
+		OriginalHostReferenceSHA256: hash, RootRecordSHA256: hash, ArrayRegistrySHA256: hash, NativePolicySHA256: hash, ResourceSourceSHA256: a.ResourceSourceSHA256, HugeCgroupJournalSHA256: hash, OriginalPoolStageSHA256: hash,
 		Actual: HugeArrayPoolsEvidence{ProtocolVersion: 1, PolicySHA256: hash, CgroupDevice: a.Identity.CgroupDevice, CgroupInode: a.Identity.CgroupInode, PostgresGID: 70, Pools: []HugeArrayHstateEvidence{h}},
 	}
 	require.NoError(t, a.Validate())

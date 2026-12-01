@@ -51,7 +51,7 @@ func (i *Issuer) capture(ctx context.Context, r Report) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if view.Actual.HugeArrayPools != nil {
+	if (view.Actual.HugeArrayPools != nil) != (r.ProtocolVersion == 4) {
 		return "", ErrGuestHugeHostSourceRequired
 	}
 	if discovered.Instance.ComputeInstanceID != q.Identity.ComputeInstanceID || discovered.OwnerEpoch != m.Owner.Epoch || view.Identity != q.Identity || view.IssuerFloorEpoch != m.Owner.Epoch || qualificationNormalProtocolMatches(r, view) != nil || view.ArrayAuthorityProtocolVersion != 1 || view.Birth == nil {
@@ -62,6 +62,9 @@ func (i *Issuer) capture(ctx context.Context, r Report) (string, error) {
 		artifact := view.GuestQualification
 		if artifact == nil || view.GuestQualificationUnavailable != nil || artifact.MatchView(view) != nil || artifact.ConfigSecretUID != r.ConfigSecretUID || artifact.ResourceSourceSHA256 != r.ResourceSourceSHA256 {
 			return "", fmt.Errorf("original complete Guest artifact unavailable during qualification capture")
+		}
+		if h := artifact.GuestHugeRoot; h != nil && (m.PGInstance == nil || m.PGInstance.PGBootID != h.PGBootID || discovered.Instance.PGBootID != h.PGBootID) {
+			return "", ErrGuestHugePhysicalSourceRequired
 		}
 		if cache := artifact.CacheSource; cache != nil && (m.PGInstance == nil || m.PGInstance.PGBootID != cache.PGBootID || discovered.Instance.PGBootID != cache.PGBootID) {
 			return "", fmt.Errorf("cache artifact differs from original Owner PG boot")
@@ -159,6 +162,31 @@ func (i *Issuer) capture(ctx context.Context, r Report) (string, error) {
 	profileRaw, err := json.Marshal(ledger.Profile)
 	if err != nil || SHA256(profileRaw) != r.HostProfileSHA256 || hostguard.InspectInitialVM(node, b, q.RunnerPodName, q.RunnerPodUID, pub.Actual.ActualBytes) != nil {
 		return "", fmt.Errorf("original Host placement or profile unconfirmed")
+	}
+	if r.ProtocolVersion == 4 {
+		runtime, e := bootstrap.RuntimeForObservation(vm, secret)
+		if e != nil {
+			return "", e
+		}
+		runtimeRaw, e := json.Marshal(runtime)
+		if e != nil {
+			return "", e
+		}
+		a := view.GuestQualification
+		if a == nil || a.GuestHugeRoot == nil {
+			return "", ErrGuestHugePhysicalSourceRequired
+		}
+		if e = guestHugeQualifiedLimits(*a, runtimeRaw, q.Targets); e != nil {
+			return "", e
+		}
+		h, e := readGuestHugeHost(ctx, i.core, vm, b, birth, ref, pub, m.Owner, string(lease.UID), *a, node, ledger)
+		if e != nil {
+			return "", e
+		}
+		sha, e := h.stableSHA()
+		if e != nil || sha != r.GuestHugeHostSHA256 {
+			return "", ErrGuestHugeHostSourceRequired
+		}
 	}
 	if r.HostKubernetesBudget != nil {
 		if err := r.HostKubernetesBudget.Inspect(node, *ledger.Profile, ledger.OutsideBytes); err != nil {

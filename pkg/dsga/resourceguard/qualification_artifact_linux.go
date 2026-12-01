@@ -104,6 +104,10 @@ func (g *Guard) InspectGuestQualificationArtifact(ctx context.Context) (GuestQua
 			if e != nil {
 				return e
 			}
+			out.GuestHugeRoot.OriginalHostReferenceSHA256, e = source.origin.Host.SHA256()
+			if e != nil {
+				return e
+			}
 		}
 		if e = out.Validate(); e != nil {
 			return e

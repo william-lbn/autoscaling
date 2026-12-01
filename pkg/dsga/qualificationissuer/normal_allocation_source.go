@@ -176,6 +176,13 @@ func MatchNormalAllocationQualification(a resourceguard.GuestQualificationArtifa
 
 func qualificationNormalProtocolMatches(r Report, v resourceguard.View) error {
 	a := v.GuestQualification
+	if r.ProtocolVersion == 4 {
+		if r.Scope != guestHugeReportScope || r.AllocationQualification != nil || r.GuestHugeHostSHA256 == "" || a == nil || a.GuestHugeRoot == nil ||
+			a.CacheSource != nil || a.ProtocolVersion != 3 || a.Validate() != nil || v.NormalQuotaProtocolVersion != 1 || v.Actual.HugeArrayPools == nil {
+			return fmt.Errorf("B3 requires original independent Guest, normal and Host producers")
+		}
+		return nil
+	}
 	if v.NormalQuotaProtocolVersion == 1 {
 		if a != nil && a.ProtocolVersion != 1 || r.AllocationQualification != nil && r.AllocationQualification.ProtocolVersion == 3 {
 			return fmt.Errorf("legacy Root cannot publish cache normal3 source")

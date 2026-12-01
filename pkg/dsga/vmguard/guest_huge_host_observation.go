@@ -11,26 +11,27 @@ import (
 )
 
 type GuestHugeHostObservation struct {
-	ProtocolVersion          uint32                                 `json:"protocol_version"`
-	Scope                    string                                 `json:"scope"`
-	Challenge                string                                 `json:"challenge"`
-	ObservedBootTimeNS       uint64                                 `json:"observed_boot_time_ns"`
-	Identity                 Identity                               `json:"identity"`
-	BirthClaim               budget.ObjectRef                       `json:"birth_claim"`
-	StateClaim               budget.ObjectRef                       `json:"state_claim"`
-	Owner                    journal.Owner                          `json:"owner"`
-	OwnerLeaseUID            string                                 `json:"owner_lease_uid"`
-	GuestBootID              string                                 `json:"guest_boot_id"`
-	RuntimeSHA256            string                                 `json:"runtime_sha256"`
-	ResourceSHA256           string                                 `json:"resource_sha256"`
-	ConfigSecretUID          string                                 `json:"config_secret_uid"`
-	HostBinding              hostguard.Binding                      `json:"host_binding"`
-	HostOrigin               string                                 `json:"host_origin"`
-	OriginalHostCommitSHA256 string                                 `json:"original_host_commit_sha256"`
-	OriginalQEMU             bootprotocol.NormalMemoryQEMUReference `json:"original_qemu"`
-	RunnerRecordSHA256       string                                 `json:"runner_record_sha256"`
-	Memory                   Observation                            `json:"memory"`
-	Backing                  hostbacking.OrdinaryRAMBacking         `json:"backing"`
+	OriginalHostReferenceSHA256 string                                 `json:"original_host_reference_sha256"`
+	ProtocolVersion             uint32                                 `json:"protocol_version"`
+	Scope                       string                                 `json:"scope"`
+	Challenge                   string                                 `json:"challenge"`
+	ObservedBootTimeNS          uint64                                 `json:"observed_boot_time_ns"`
+	Identity                    Identity                               `json:"identity"`
+	BirthClaim                  budget.ObjectRef                       `json:"birth_claim"`
+	StateClaim                  budget.ObjectRef                       `json:"state_claim"`
+	Owner                       journal.Owner                          `json:"owner"`
+	OwnerLeaseUID               string                                 `json:"owner_lease_uid"`
+	GuestBootID                 string                                 `json:"guest_boot_id"`
+	RuntimeSHA256               string                                 `json:"runtime_sha256"`
+	ResourceSHA256              string                                 `json:"resource_sha256"`
+	ConfigSecretUID             string                                 `json:"config_secret_uid"`
+	HostBinding                 hostguard.Binding                      `json:"host_binding"`
+	HostOrigin                  string                                 `json:"host_origin"`
+	OriginalHostCommitSHA256    string                                 `json:"original_host_commit_sha256"`
+	OriginalQEMU                bootprotocol.NormalMemoryQEMUReference `json:"original_qemu"`
+	RunnerRecordSHA256          string                                 `json:"runner_record_sha256"`
+	Memory                      Observation                            `json:"memory"`
+	Backing                     hostbacking.OrdinaryRAMBacking         `json:"backing"`
 }
 
 func (v GuestHugeHostObservation) Validate() error {
@@ -45,7 +46,7 @@ func (v GuestHugeHostObservation) Validate() error {
 		control.ValidateIncarnation(v.OriginalQEMU.LaunchNonce) != nil {
 		return fmt.Errorf("incomplete original Runner Host backing observation")
 	}
-	for _, v := range []string{v.RuntimeSHA256, v.ResourceSHA256, v.OriginalHostCommitSHA256, v.OriginalQEMU.CommandSHA256, v.OriginalQEMU.ExecutableSHA256, v.RunnerRecordSHA256} {
+	for _, v := range []string{v.OriginalHostReferenceSHA256, v.RuntimeSHA256, v.ResourceSHA256, v.OriginalHostCommitSHA256, v.OriginalQEMU.CommandSHA256, v.OriginalQEMU.ExecutableSHA256, v.RunnerRecordSHA256} {
 		if !digestValid(v) {
 			return fmt.Errorf("original Runner Host digest missing")
 		}

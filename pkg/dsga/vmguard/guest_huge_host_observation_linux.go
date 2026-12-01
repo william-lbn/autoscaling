@@ -132,7 +132,11 @@ func (r *Runner) ObserveGuestHugeHost(ctx context.Context, challenge string) (*G
 	if err = unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts); err != nil {
 		return nil, err
 	}
-	out := &GuestHugeHostObservation{ProtocolVersion: 1, Scope: "original-runner-guest-huge-ordinary-host-v1", Challenge: challenge, ObservedBootTimeNS: uint64(ts.Nano()),
+	referenceSHA, err := origin.reference.SHA256()
+	if err != nil {
+		return nil, err
+	}
+	out := &GuestHugeHostObservation{OriginalHostReferenceSHA256: referenceSHA, ProtocolVersion: 1, Scope: "original-runner-guest-huge-ordinary-host-v1", Challenge: challenge, ObservedBootTimeNS: uint64(ts.Nano()),
 		Identity: r.birth.Identity, BirthClaim: r.engine.binding, StateClaim: r.birth.StateClaim, Owner: actor.Owner, OwnerLeaseUID: string(actor.LeaseUID), GuestBootID: origin.ack.GuestBootID,
 		RuntimeSHA256: source.RuntimeSHA256, ResourceSHA256: source.ResourceSHA256, ConfigSecretUID: source.ConfigSecretUID, HostBinding: source.HostBinding, HostOrigin: source.HostOrigin,
 		OriginalHostCommitSHA256: origin.commit2.rawSHA, OriginalQEMU: origin.reference.Process, RunnerRecordSHA256: SourceDigest(raw), Memory: Observation{geo.RequestedBytes, geo.ActualBytes}, Backing: actual}

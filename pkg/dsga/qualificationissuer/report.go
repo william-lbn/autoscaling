@@ -13,6 +13,7 @@ import (
 	"github.com/neondatabase/autoscaling/pkg/dsga/budget"
 	"github.com/neondatabase/autoscaling/pkg/dsga/hostguard"
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
+	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
 )
 
 const (
@@ -69,6 +70,7 @@ func (c *Config) UnmarshalJSON(raw []byte) error {
 // Linux 平台报告；本包不补目标、不按比例外推，也不将文件摘要解释为内核事实。
 // 两份 artifact 保留真实 Linux 验收与持续强制合同原文；root 配置固定本报告原 SHA。
 type Report struct {
+	GuestHugeHostSHA256      string                          `json:"guest_huge_host_sha256,omitempty"`
 	AllocationQualification  *budget.AllocationQualification `json:"allocation_qualification,omitempty"`
 	ProtocolVersion          uint32                          `json:"protocol_version"`
 	Scope                    string                          `json:"scope"`
@@ -88,7 +90,9 @@ type Report struct {
 }
 
 func (r Report) Validate() error {
-	if r.GuestArtifactSHA256 != "" && ((r.ProtocolVersion != 2 && r.ProtocolVersion != 3) || (r.Scope != KubernetesBudgetReportScope && r.Scope != AllocationReportScope) || !validSHA(r.GuestArtifactSHA256)) {
+	if (r.ProtocolVersion == 4) != (r.GuestHugeHostSHA256 != "") ||
+		(r.GuestArtifactSHA256 != "" && ((r.ProtocolVersion != 2 && r.ProtocolVersion != 3 && r.ProtocolVersion != 4) ||
+			(r.Scope != KubernetesBudgetReportScope && r.Scope != AllocationReportScope && r.Scope != guestHugeReportScope) || !validSHA(r.GuestArtifactSHA256))) {
 		return fmt.Errorf("original Guest artifact requires versioned Kubernetes budget report")
 	}
 	if r.Qualification.Validate() != nil || control.ValidateID(r.ConfigSecretUID, "original config Secret UID") != nil || !validSHA(r.ResourceSourceSHA256) || !validSHA(r.LinuxArtifactSHA256) || !validSHA(r.ContinuousArtifactSHA256) || r.HostBinding.Validate() != nil || !validSHA(r.HostProfileSHA256) || r.HostSystemBytes == 0 || r.HostBinding.NodeName != r.Qualification.NodeName || string(r.HostBinding.NodeUID) != r.Qualification.NodeUID {
@@ -99,9 +103,12 @@ func (r Report) Validate() error {
 		if r.Scope != ReportScope || r.HostKubernetesBudget != nil || r.AllocationQualification != nil {
 			return fmt.Errorf("legacy report cannot change Host proof semantics")
 		}
-	case 2:
+	case 2, 4:
+		if r.ProtocolVersion == 4 && (!validSHA(r.GuestHugeHostSHA256) || !validSHA(r.GuestArtifactSHA256)) {
+			return fmt.Errorf("original Guest and independent Host receipts required")
+		}
 		p := r.HostKubernetesBudget
-		if r.AllocationQualification != nil || r.Scope != KubernetesBudgetReportScope || p == nil || p.Validate() != nil || p.NodeName != r.HostBinding.NodeName || p.NodeUID != string(r.HostBinding.NodeUID) || p.ProfileSHA256 != r.HostProfileSHA256 || p.SystemReservationBytes != r.HostSystemBytes {
+		if r.AllocationQualification != nil || r.ProtocolVersion == 2 && r.Scope != KubernetesBudgetReportScope || r.ProtocolVersion == 4 && r.Scope != guestHugeReportScope || p == nil || p.Validate() != nil || p.NodeName != r.HostBinding.NodeName || p.NodeUID != string(r.HostBinding.NodeUID) || p.ProfileSHA256 != r.HostProfileSHA256 || p.SystemReservationBytes != r.HostSystemBytes {
 			return fmt.Errorf("v2 requires explicit original Kubernetes budget policy; Guest proof remains mandatory")
 		}
 	case 3:
@@ -123,6 +130,13 @@ func (r *Report) UnmarshalJSON(raw []byte) error {
 	var v plain
 	if err := control.UnmarshalObjectBounded(raw, &v, MaxReportBytes, 4096); err != nil {
 		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	if _, present := fields["guest_huge_host_sha256"]; present != (v.ProtocolVersion == 4) {
+		return fmt.Errorf("unexpected independent Host source field")
 	}
 	next := Report(v)
 	if err := next.Validate(); err != nil {
@@ -147,6 +161,20 @@ func (c Config) authenticate(b Bundle) (Report, error) {
 	}
 	if len(b.LinuxArtifact) == 0 || len(b.LinuxArtifact) > MaxArtifactBytes || SHA256(b.LinuxArtifact) != r.LinuxArtifactSHA256 || len(b.ContinuousArtifact) == 0 || len(b.ContinuousArtifact) > MaxArtifactBytes || SHA256(b.ContinuousArtifact) != r.ContinuousArtifactSHA256 {
 		return r, fmt.Errorf("original Linux or continuous-enforcement artifact missing or changed")
+	}
+	if r.ProtocolVersion == 4 {
+		var linux struct {
+			Artifact resourceguard.GuestQualificationArtifact `json:"artifact"`
+			Host     *guestHugeHostSource                     `json:"original_host_backing"`
+		}
+		if json.Unmarshal(b.LinuxArtifact, &linux) != nil || linux.Host == nil || linux.Artifact.GuestHugeRoot == nil || linux.Artifact.Validate() != nil {
+			return r, fmt.Errorf("B3 original source bundle incomplete")
+		}
+		h, e := linux.Host.stableSHA()
+		g, ge := canonicalGuestArtifactSHA(linux.Artifact)
+		if e != nil || ge != nil || h != r.GuestHugeHostSHA256 || g != r.GuestArtifactSHA256 || linux.Host.Reader.OriginalHostReferenceSHA256 != linux.Artifact.GuestHugeRoot.OriginalHostReferenceSHA256 {
+			return r, fmt.Errorf("B3 original source bundle does not match trusted report")
+		}
 	}
 	q := r.Qualification
 	if q.Identity.VMUID != string(c.Binding.VMUID) || q.Incarnation != c.Binding.Incarnation || q.NodeName != c.NodeName || q.NodeUID != c.NodeUID {
