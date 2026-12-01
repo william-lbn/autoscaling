@@ -706,6 +706,7 @@ func runQEMU(
 		callbacks = historicalCPUCallbacks(vmSpec, cfg.managedMemory)
 	}
 	if cfg.managedMemory != nil {
+		callbacks.guestHugeHost = cfg.managedMemory.ObserveGuestHugeHost
 		callbacks.migration = cfg.managedMemory.ObserveMigrationExecution
 		if managedCPUState != nil {
 			callbacks.migration = func(ctx context.Context, nonce string) (*vmguard.MigrationExecutionReadback, error) {

@@ -11,6 +11,11 @@ import (
 
 // 仅固定只读来源，不接Source/目标/URL或动作；原本不支持不影响既有ready。
 func handleMigrationSource(w http.ResponseWriter, r *http.Request, observe func(context.Context, string) (*vmguard.MigrationExecutionReadback, error)) {
+	handleOriginalRunnerSource(w, r, observe, func(v *vmguard.MigrationExecutionReadback, nonce string) bool {
+		return v.ObservationNonce == nonce && v.Validate() == nil
+	})
+}
+func handleOriginalRunnerSource[T any](w http.ResponseWriter, r *http.Request, observe func(context.Context, string) (*T, error), verify func(*T, string) bool) {
 	if r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -28,7 +33,7 @@ func handleMigrationSource(w http.ResponseWriter, r *http.Request, observe func(
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	value, err := observe(ctx, values[0])
-	if err != nil || value == nil || value.Validate() != nil || value.ObservationNonce != values[0] {
+	if err != nil || value == nil || !verify(value, values[0]) {
 		w.WriteHeader(http.StatusConflict)
 		return
 	}

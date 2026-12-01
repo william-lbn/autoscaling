@@ -20,10 +20,11 @@ import (
 )
 
 type cpuServerCallbacks struct {
-	migration func(context.Context, string) (*vmguard.MigrationExecutionReadback, error)
-	get       func(*zap.Logger) (*api.VCPUCgroup, int, error)
-	set       func(context.Context, *zap.Logger, api.VCPUChange) (int, error)
-	ready     func(*zap.Logger) bool
+	guestHugeHost func(context.Context, string) (*vmguard.GuestHugeHostObservation, error)
+	migration     func(context.Context, string) (*vmguard.MigrationExecutionReadback, error)
+	get           func(*zap.Logger) (*api.VCPUCgroup, int, error)
+	set           func(context.Context, *zap.Logger, api.VCPUChange) (int, error)
+	ready         func(*zap.Logger) bool
 }
 
 func listenForHTTPRequests(
@@ -51,6 +52,11 @@ func listenForHTTPRequests(
 		} else {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
+	})
+	mux.HandleFunc("/guest_huge_host_source", func(w http.ResponseWriter, r *http.Request) {
+		handleOriginalRunnerSource(w, r, callbacks.guestHugeHost, func(v *vmguard.GuestHugeHostObservation, nonce string) bool {
+			return v.Challenge == nonce && v.Validate() == nil
+		})
 	})
 	mux.HandleFunc("/migration_source", func(w http.ResponseWriter, r *http.Request) { handleMigrationSource(w, r, callbacks.migration) })
 	if networkMonitoring {
