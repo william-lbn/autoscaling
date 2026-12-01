@@ -746,7 +746,7 @@ func runQEMU(
 		// 关闭原内存WAL再发布，不凭QMP断线或VM.Status推断容量归还。
 		process := exec.Command(bin, cmd...)
 		process.Stdout, process.Stderr = os.Stdout, os.Stderr
-		closeBacking, prepareErr := prepareOriginalHostBacking(ctx, vmSpec, cfg.managedMemory, process)
+		closeBacking, prepareErr := prepareOriginalHostBacking(ctx, vmSpec, cfg.managedMemory, managedCPUState, process)
 		if prepareErr != nil {
 			return prepareErr
 		}

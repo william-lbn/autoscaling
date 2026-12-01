@@ -10,17 +10,18 @@ import (
 )
 
 type normalImageReadback struct {
-	Kind                string            `json:"kind"`
-	ProtocolVersion     uint32            `json:"protocol_version"`
-	Architecture        string            `json:"architecture"`
-	BuildPlanSHA256     string            `json:"build_plan_sha256"`
-	BaseImageSHA256     string            `json:"base_image_sha256"`
-	SystemProfile       string            `json:"system_profile"`
-	SystemSHA256        string            `json:"system_manifest_sha256"`
-	NativeBirthSHA256   string            `json:"native_birth_manifest_sha256"`
-	PostgreSQLMajor     uint32            `json:"postgres_major"`
-	PostgreSQLELFSHA256 string            `json:"postgres_elf_sha256"`
-	RuntimeELFSHA256    map[string]string `json:"runtime_elf_sha256"`
+	Kind                string                                      `json:"kind"`
+	ProtocolVersion     uint32                                      `json:"protocol_version"`
+	Architecture        string                                      `json:"architecture"`
+	BuildPlanSHA256     string                                      `json:"build_plan_sha256"`
+	BaseImageSHA256     string                                      `json:"base_image_sha256"`
+	SystemProfile       string                                      `json:"system_profile"`
+	SystemSHA256        string                                      `json:"system_manifest_sha256"`
+	NativeBirthSHA256   string                                      `json:"native_birth_manifest_sha256"`
+	PostgreSQLMajor     uint32                                      `json:"postgres_major"`
+	PostgreSQLELFSHA256 string                                      `json:"postgres_elf_sha256"`
+	RuntimeELFSHA256    map[string]string                           `json:"runtime_elf_sha256"`
+	PhysicalKernel      *resourceguard.PhysicalKernelBuildReference `json:"physical_kernel,omitempty"`
 }
 
 // Readback uses the same closure builders as image generation against an
@@ -122,12 +123,19 @@ func readbackNormalImageForKernel(root string, planRaw []byte, baseSHA string, m
 	if len(runtimeELFs) != len(runtimePaths) {
 		return receipt, fmt.Errorf("normal Guest System3 lacks a runtime executable")
 	}
+	var physicalKernel *resourceguard.PhysicalKernelBuildReference
+	if kernelProfile != "" {
+		if inventory.Kernel.ProfileID != kernelProfile {
+			return receipt, fmt.Errorf("normal Guest mounted System3 differs from the explicit physical kernel")
+		}
+		physicalKernel = &inventory.Kernel
+	}
 
 	return normalImageReadback{
 		Kind: "normal-guest-root-readback", ProtocolVersion: 1, Architecture: targetArchLinuxAmd64,
 		BuildPlanSHA256: normalDigest(planRaw), BaseImageSHA256: baseSHA,
 		SystemProfile: resourceguard.NormalSystemSourceV3ProfileID, SystemSHA256: normalDigest(system),
 		NativeBirthSHA256: normalDigest(native), PostgreSQLMajor: major, PostgreSQLELFSHA256: postgresSHA,
-		RuntimeELFSHA256: runtimeELFs,
+		RuntimeELFSHA256: runtimeELFs, PhysicalKernel: physicalKernel,
 	}, nil
 }

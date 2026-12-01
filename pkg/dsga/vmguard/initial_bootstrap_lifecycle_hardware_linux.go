@@ -61,7 +61,7 @@ func validateInitialBootLaunch(cmd *exec.Cmd, r *Runner, bootArgs []string) erro
 	if cmd == nil || r == nil || r.birth.InitialMode == nil {
 		return fmt.Errorf("explicit original initial command required")
 	}
-	if _, e := initialBootArgv(cmd, r.birth.Identity, r.birth.InitialMode.OriginalBaseBytes); e != nil {
+	if _, e := r.initialCommandArgv(cmd, r.birth.Identity, r.birth.InitialMode.OriginalBaseBytes); e != nil {
 		return e
 	}
 	if _, _, e := initialBootSMPFromCommand(cmd, true); e != nil {
