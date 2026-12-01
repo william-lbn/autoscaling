@@ -38,6 +38,7 @@ type normalInflightSourceFacts struct {
 	NUMABalancingDisabled  bool                         `json:"numa_balancing_disabled"`
 	DemotionDisabled       bool                         `json:"demotion_disabled"`
 	MemmapOnMemoryDisabled bool                         `json:"memmap_on_memory_disabled"`
+	GuestHugeHstates       []guestHugeInflightHstate    `json:"guest_huge_hstates,omitempty"`
 	HugeStatesZero         bool                         `json:"huge_states_zero"`
 	MountInfoSHA256        string                       `json:"mountinfo_sha256"`
 	MountFilesystems       []string                     `json:"mount_filesystems"`
@@ -96,7 +97,7 @@ func (f normalInflightSourceFacts) validate() error {
 // 旧入口仍只选择369；新metadata只能显式消费准确编译五元组，绝不改写facts骗过旧门。
 func (f normalInflightSourceFacts) validateFixed(expected PhysicalKernelBuildReference) error {
 	known := false
-	for _, profile := range []string{NormalSplitV1PhysicalKernelProfileID, NormalSplitMetadataV1PhysicalKernelProfileID} {
+	for _, profile := range []string{NormalSplitV1PhysicalKernelProfileID, NormalSplitMetadataV1PhysicalKernelProfileID, GuestHugePhysicalKernelProfileID} {
 		ref, e := LookupPhysicalKernelBuild(profile)
 		if e == nil && ref == expected {
 			known = true
@@ -115,8 +116,11 @@ func (f normalInflightSourceFacts) validateFixed(expected PhysicalKernelBuildRef
 		c == nil || c.HardPIDMaxLimit == nil || *c.HardPIDMaxLimit != 512 || o.PIDMax != 512 {
 		return fmt.Errorf("inflight original hard PID/build/page/CPU source differs")
 	}
+	if _, _, err := f.guestHugePhysicalPools(); err != nil {
+		return err
+	}
 	if !f.ModulesDisabled || !f.ModulesEmpty || !f.NUMABalancingDisabled || !f.DemotionDisabled ||
-		!f.MemmapOnMemoryDisabled || !f.HugeStatesZero || !f.NoBalloonDevice || !f.NoXenHypervisor {
+		!f.MemmapOnMemoryDisabled || !f.NoBalloonDevice || !f.NoXenHypervisor {
 		return fmt.Errorf("inflight runtime prerequisite is missing")
 	}
 	if c.WatermarkBoostFactor != 0 || c.CompactionProactiveness != 0 || c.PerCPUPagelistHighFraction < 8 {
@@ -354,7 +358,11 @@ func normalInflightPlanCPUFixed(f normalInflightSourceFacts, in normalInflightPl
 	if e != nil {
 		return r, e
 	}
-	r.TotalRequiredBytes, e = normalInflightSum(r.ConditionalNormalTargetBytes, in.SystemBytes, r.OutsideKernelAndInitialRootBytes, t.KnownConditionalOccupiedBytes, t.CompactionIsolatedFreeReserveBytes, t.CPUStockPaidBytes, r.PCPTotalFreeReserveBytes, r.MovableWatermarkReserveBytes)
+	_, poolBytes, e := f.guestHugePhysicalPools()
+	if e != nil {
+		return r, e
+	}
+	r.TotalRequiredBytes, e = normalInflightSum(poolBytes, r.ConditionalNormalTargetBytes, in.SystemBytes, r.OutsideKernelAndInitialRootBytes, t.KnownConditionalOccupiedBytes, t.CompactionIsolatedFreeReserveBytes, t.CPUStockPaidBytes, r.PCPTotalFreeReserveBytes, r.MovableWatermarkReserveBytes)
 	if e != nil {
 		return r, e
 	}

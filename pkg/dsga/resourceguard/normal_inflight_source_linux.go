@@ -112,25 +112,44 @@ func readNormalInflightSourceFixed(id Identity, ref PhysicalKernelBuildReference
 			return normalInflightSourceFacts{}, fmt.Errorf("inflight prerequisite differs: %s", v.path)
 		}
 	}
-	states, err := filepath.Glob("/sys/kernel/mm/hugepages/hugepages-*kB")
-	if err != nil || len(states) == 0 {
-		return normalInflightSourceFacts{}, fmt.Errorf("inflight Huge state inventory unavailable")
-	}
-	for _, state := range states {
-		for _, key := range []string{"nr_hugepages", "free_hugepages", "resv_hugepages", "surplus_hugepages", "nr_overcommit_hugepages"} {
-			s, e := read(filepath.Join(state, key))
+	if ref.HugeMigrationPoolOnly() {
+		pools, e := allPools()
+		if e != nil {
+			return normalInflightSourceFacts{}, e
+		}
+		for _, p := range pools {
+			line, e := kernelText(filepath.Join(poolDirectory(p.PageSizeKB), "neon_dsga_migration_pool"))
 			if e != nil {
 				return normalInflightSourceFacts{}, e
 			}
-			if s != "0" {
-				return normalInflightSourceFacts{}, fmt.Errorf("inflight Huge state is not zero")
+			f.GuestHugeHstates = append(f.GuestHugeHstates, guestHugeInflightHstate{p.PageSizeKB, line})
+		}
+	} else {
+		states, err := filepath.Glob("/sys/kernel/mm/hugepages/hugepages-*kB")
+		if err != nil || len(states) == 0 {
+			return normalInflightSourceFacts{}, fmt.Errorf("inflight Huge state inventory unavailable")
+		}
+		for _, state := range states {
+			for _, key := range []string{"nr_hugepages", "free_hugepages", "resv_hugepages", "surplus_hugepages", "nr_overcommit_hugepages"} {
+				s, e := read(filepath.Join(state, key))
+				if e != nil {
+					return normalInflightSourceFacts{}, e
+				}
+				if s != "0" {
+					return normalInflightSourceFacts{}, fmt.Errorf("inflight Huge state is not zero")
+				}
 			}
 		}
+		f.HugeStatesZero = true
 	}
-	f.HugeStatesZero = true
 	raw, err := read("/proc/self/mountinfo")
 	if err != nil {
 		return normalInflightSourceFacts{}, err
+	}
+	if ref.HugeMigrationPoolOnly() {
+		if err := guestPagePoolAccountingMount(raw); err != nil {
+			return normalInflightSourceFacts{}, err
+		}
 	}
 	fs, err := normalInflightMountTypes(raw)
 	if err != nil {

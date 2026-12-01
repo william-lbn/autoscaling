@@ -78,7 +78,7 @@ func (g *Guard) prepareNormalQuotaBudgetSource(ctx context.Context) error {
 		if e != nil {
 			return e
 		}
-		if in.ProtocolVersion != 1 || in.Scope != normalMemoryGuestScope || in.Host.Validate() != nil || in.Physical.Validate() != nil || in.Region.validate() != nil || in.Host.ProfileID != NormalSplitMetadataV1PhysicalKernelProfileID || in.Physical.Identity != r.Identity || in.OriginalRoot.PID <= 1 || !physicalDigestValid(in.OriginalRoot.InstanceNonce) {
+		if in.ProtocolVersion != 1 || in.Scope != normalMemoryGuestScope || in.Host.Validate() != nil || in.Physical.Validate() != nil || in.Region.validate() != nil || !in.Region.Build.ControlMetadataGuard() || in.Host.ProfileID != in.Region.Build.ProfileID || in.Host.Prepared.Challenge.KernelBuildSHA256 != in.Region.Build.KernelArtifactSHA256 || in.Physical.Identity != r.Identity || in.OriginalRoot.PID <= 1 || !physicalDigestValid(in.OriginalRoot.InstanceNonce) {
 			return ErrUnknown
 		}
 		if done.ProtocolVersion != 1 || done.Scope != normalMemoryGuestScope || done.IntentSHA256 != physicalDigest(iraw) || done.Ack.GuestSourceSHA256 != done.IntentSHA256 || done.Ack.MatchReference(in.Host) != nil || done.Ack.RootInstanceNonce != in.OriginalRoot.InstanceNonce {
@@ -95,7 +95,7 @@ func (g *Guard) prepareNormalQuotaBudgetSource(ctx context.Context) error {
 		if e != nil {
 			return e
 		}
-		if inputs.requirements.MemoryOriginProtocolVersion() != 2 || inputs.requirements.ProfileID() != NormalSplitMetadataV1PhysicalKernelProfileID {
+		if inputs.requirements.MemoryOriginProtocolVersion() != 2 || inputs.requirements.KernelBuildReference() != in.Region.Build {
 			return ErrUnknown
 		}
 		prefix, e := initialPrebootGuestWitnessFamilyLocked(s, in.Host.Prepared.Challenge, family)
@@ -195,7 +195,7 @@ func (o *normalQuotaBudgetSource) freshLocked(ctx context.Context, s *lockedStat
 			return fail(e)
 		}
 	}
-	ref, e := normalInflightMetadataBuild()
+	ref, e := LookupPhysicalKernelBuild(o.origin.Host.ProfileID)
 	if e != nil {
 		return fail(e)
 	}
@@ -228,7 +228,7 @@ func (o *normalQuotaBudgetSource) freshLocked(ctx context.Context, s *lockedStat
 	if e != nil || strings.Join(strings.Fields(swaps), " ") != "Filename Type Size Used Priority" {
 		return fail(errors.Join(e, fmt.Errorf("normal quota requires original no-swap profile")))
 	}
-	region, e := readGuestMemoryMaximumMetadataComponent(r.Identity.GuestBootID)
+	region, e := readGuestMemoryMaximumFixedComponent(r.Identity.GuestBootID, ref.ProfileID)
 	if e != nil || o.origin.Region.match(region) != nil {
 		return fail(errors.Join(e, fmt.Errorf("normal quota original region changed")))
 	}
@@ -247,6 +247,15 @@ func (o *normalQuotaBudgetSource) freshLocked(ctx context.Context, s *lockedStat
 	b, e := readNormalInflightSourceFixed(r.Identity, ref)
 	if e != nil || !reflect.DeepEqual(a, b) {
 		return fail(errors.Join(e, fmt.Errorf("normal quota kernel source changed across read")))
+	}
+	if ref.HugeMigrationPoolOnly() {
+		limits := r.Bootstrap.Original.Limits
+		if r.Held != nil {
+			limits = r.Held.limits()
+		}
+		if e = b.matchOriginalGuestHugeLimits(limits); e != nil {
+			return fail(e)
+		}
 	}
 	t, e := normalInflightCalculateCPUFixed(b, ref, cpu)
 	if e != nil {

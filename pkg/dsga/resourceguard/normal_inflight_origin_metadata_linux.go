@@ -80,10 +80,10 @@ func (g *Guard) captureNormalInflightMetadataOriginLocked(ctx context.Context, s
 
 func normalInflightMetadataOriginalReference(g *Guard, memory *normalMemoryBrokerConsumerSource) (normalInflightMetadataOriginReference, error) {
 	var zero normalInflightMetadataOriginReference
-	if g == nil || memory == nil || memory.g != g || memory.kernel == nil || memory.reference.InitialWALFamily != normalInitialWALFamilyKernelPrepV2 || memory.intent.Host.ProfileID != NormalSplitMetadataV1PhysicalKernelProfileID {
+	if g == nil || memory == nil || memory.g != g || memory.kernel == nil || memory.reference.InitialWALFamily != normalInitialWALFamilyKernelPrepV2 || !memory.intent.Region.Build.ControlMetadataGuard() || memory.intent.Host.ProfileID != memory.intent.Region.Build.ProfileID || memory.intent.Host.Prepared.Challenge.KernelBuildSHA256 != memory.intent.Region.Build.KernelArtifactSHA256 {
 		return zero, ErrUnknown
 	}
-	ref, e := normalInflightMetadataBuild()
+	ref, e := LookupPhysicalKernelBuild(memory.intent.Host.ProfileID)
 	if e != nil {
 		return zero, e
 	}
