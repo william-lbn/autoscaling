@@ -229,6 +229,10 @@ func (g *Guard) bindNormalKernelPrepV2BrokerConsumerLocked(ctx context.Context, 
 	if e != nil || h != ref.PreparationSHA256 || done.PolicySHA256 != ref.KernelPolicySHA256 || done.RuntimeDocumentSHA256 != ref.RuntimeDocumentSHA256 || done.PhysicalOriginPolicySHA256 != ref.PhysicalPolicySHA256 || done.IntentSHA256 != ref.OriginalWAL[0].SHA256 || done.After.OriginalRoot != ref.OriginalRoot || done.After.Kernel.Identity != ref.Identity || done.After.Control != ref.OriginalControl || done.After.Lock != ref.OriginalLock || done.After.ProducerELFSHA256 != ref.ProducerELFSHA256 {
 		return fail(errors.Join(e, fmt.Errorf("kernel2 original completion source differs")))
 	}
+	build, e := measuredKernelPrepV2Build(done.After.Kernel)
+	if e != nil || build != ref.Build || build.ProfileID != out.policy.physical.ProfileID {
+		return fail(errors.Join(ErrUnknown, e))
+	}
 	if e = done.After.validate(out.policy); e != nil || !done.After.target(out.policy.policy) {
 		return fail(errors.Join(e, fmt.Errorf("kernel2 original target is incomplete")))
 	}

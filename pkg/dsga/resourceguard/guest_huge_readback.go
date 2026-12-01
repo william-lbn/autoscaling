@@ -14,6 +14,11 @@ func (v View) GuestHugeSourceSHA() (string, error) {
 		return "", fmt.Errorf("original HugeTLB Guest source is unconfirmed")
 	}
 	a := *v.GuestHugeReadback
+	for _, h := range a.Actual.HugeArrayPools.Pools {
+		if err := h.validateMigrationPool(); err != nil || h.Migration.Inflight != 0 {
+			return "", fmt.Errorf("original HugeTLB kernel migration or settlement remains unconfirmed")
+		}
+	}
 	stage := *a.GuestPagePoolStage
 	// Do not use a change of instantaneous occupancy as a persistent source
 	// change, and do not include it in the signer reference.

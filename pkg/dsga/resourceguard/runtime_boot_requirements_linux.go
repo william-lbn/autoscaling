@@ -32,7 +32,10 @@ func deriveRuntimeBootRequirementsPlatform(next RuntimeBootRequirements, documen
 	if err := json.Unmarshal(assets["dsga-physical-kernel.json"], &physical); err != nil {
 		return zero, err
 	}
-	if physical.ProfileID == NormalSplitMetadataV1PhysicalKernelProfileID {
+	if ref, err := LookupPhysicalKernelBuild(physical.ProfileID); err == nil && ref.ControlMetadataGuard() {
+		if ref.HugeMigrationPoolOnly() && (document.ProtocolVersion != 4 || !next.guestPagePool.enabled()) {
+			return zero, fmt.Errorf("Guest HugeTLB kernel requires original Runtime4 page-pool plan")
+		}
 		return deriveMetadataRuntimeBootRequirements(next, source, assets, physical)
 	}
 	if err := json.Unmarshal(assets["dsga-kernel-bootstrap.json"], &kernel); err != nil {
@@ -94,7 +97,7 @@ func deriveMetadataRuntimeBootRequirements(next RuntimeBootRequirements, source 
 	if e = json.Unmarshal(assets["dsga-normal-split.json"], &split); e != nil {
 		return zero, e
 	}
-	ref, e := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
+	ref, e := LookupPhysicalKernelBuild(physical.ProfileID)
 	if e != nil || physical.ProfileID != ref.ProfileID || decoded.policy.ProfileID != ref.ProfileID || !ref.ControlMetadataGuard() || !ref.StrictPageCounterIRQBoundary() || pre.ProtocolVersion != 3 || pre.PhysicalProfileID != ref.ProfileID || (split.ProtocolVersion != 4 && split.ProtocolVersion != 5) || split.PhysicalProfileID != ref.ProfileID || split.MemoryOriginProtocolVersion != 2 || !source.Config.SystemCgroup {
 		return zero, fmt.Errorf("metadata boot requires exact Kernel2/PreSystem3/Topology4/memory2 family")
 	}

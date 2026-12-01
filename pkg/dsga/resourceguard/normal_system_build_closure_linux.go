@@ -65,7 +65,11 @@ func BuildNormalSystemClosureManifestJSON(input []byte, canonical func(string) (
 	if m.ProtocolVersion != 3 {
 		return nil, fmt.Errorf("System closure build requires System3")
 	}
-	ref, e := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
+	profile := NormalSplitMetadataV1PhysicalKernelProfileID
+	if m.Kernel.HugeMigrationPoolOnly() {
+		profile = m.Kernel.ProfileID
+	}
+	ref, e := LookupPhysicalKernelBuild(profile)
 	if e != nil {
 		return nil, e
 	}

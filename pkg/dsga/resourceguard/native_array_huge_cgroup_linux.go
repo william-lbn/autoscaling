@@ -10,6 +10,7 @@ import (
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"io"
 	"math"
+	"os"
 	"os/user"
 	"path/filepath"
 	"reflect"
@@ -204,12 +205,23 @@ func hugeArrayReadObserved(source nativeBirthSourceBinding, id Identity, l Limit
 			}
 			*dst = control.Uint64(v)
 		}
-		for field, dst := range map[string]*control.Uint64{"nr_hugepages": &a.PoolPages, "free_hugepages": &a.FreePages, "resv_hugepages": &a.ReservedPages, "surplus_hugepages": &a.SurplusPages} {
-			v, e := readNumber(filepath.Join(poolDirectory(p.PageSizeKB), field), false)
-			if e != nil {
-				return nil, e
+		dir := poolDirectory(p.PageSizeKB)
+		migration, e := kernelText(filepath.Join(dir, "neon_dsga_migration_pool"))
+		switch {
+		case e == nil:
+			if e = decodeHugeMigrationPool(migration, &a); e != nil {
+				return nil, errors.Join(ErrUnknown, e)
 			}
-			*dst = control.Uint64(v)
+		case errors.Is(e, os.ErrNotExist):
+			for field, dst := range map[string]*control.Uint64{"nr_hugepages": &a.PoolPages, "free_hugepages": &a.FreePages, "resv_hugepages": &a.ReservedPages, "surplus_hugepages": &a.SurplusPages} {
+				v, e := readNumber(filepath.Join(dir, field), false)
+				if e != nil {
+					return nil, e
+				}
+				*dst = control.Uint64(v)
+			}
+		default:
+			return nil, e
 		}
 		out.Pools = append(out.Pools, a)
 	}

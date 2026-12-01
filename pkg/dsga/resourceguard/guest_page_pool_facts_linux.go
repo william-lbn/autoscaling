@@ -68,7 +68,11 @@ func (k *linuxKernel) guestPagePoolFacts() (guestPagePoolObservation, error) {
 	if e != nil {
 		return out, e
 	}
-	ref, e := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
+	profile, e := physicalKernelObservationBuild(actual.KernelRelease, actual.KernelNotesSHA256)
+	if e != nil {
+		return out, e
+	}
+	ref, e := LookupPhysicalKernelBuild(profile)
 	if e != nil || !ref.ControlMetadataGuard() || actual.KernelRelease != ref.KernelRelease || actual.KernelNotesSHA256 != ref.KernelNotesSHA256 {
 		return out, fmt.Errorf("Guest page-pool requires actual fixed metadata kernel")
 	}

@@ -113,13 +113,9 @@ func normalMemoryObserveConfirmedReferenceLocked(s *lockedState, expected normal
 		return errors.Join(ErrUnknown, fmt.Errorf("FS-bound memory2 original Host commit differs"))
 	}
 	family := expected.InitialWALFamily
-	if in.Host.ProfileID == NormalSplitMetadataV1PhysicalKernelProfileID {
-		selected, e := normalInitialWALFamilyForHost(in.Host)
-		if e != nil || selected != family {
-			return errors.Join(ErrUnknown, e)
-		}
-	} else if family != "" {
-		return ErrUnknown
+	selected, e := normalInitialWALFamilyForHost(in.Host)
+	if e != nil || selected != family {
+		return errors.Join(ErrUnknown, e)
 	}
 	prefix, e := initialPrebootGuestWitnessFamilyLocked(s, in.Host.Prepared.Challenge, family)
 	if e != nil || prefix != expected.InitialWAL {

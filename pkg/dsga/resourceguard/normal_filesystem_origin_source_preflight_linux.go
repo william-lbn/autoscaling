@@ -37,7 +37,7 @@ func normalFilesystemPreflightSameSuperblockState(config Config) error {
 		return out
 	}())
 	accepted := requirements.Enabled() && requirements.ProfileID() == NormalSplitV1PhysicalKernelProfileID
-	if requirements.ProfileID() == NormalSplitMetadataV1PhysicalKernelProfileID {
+	if requirements.KernelBuildReference().ControlMetadataGuard() {
 		family, familyErr := normalInitialWALFamilyForRequirements(requirements)
 		accepted = familyErr == nil && requirements.version == 2 && family == normalInitialWALFamilyKernelPrepV2
 	}
@@ -84,7 +84,7 @@ func normalFilesystemPreflightSameSuperblockState(config Config) error {
 	if e != nil || manifest.ProtocolVersion != 2 && manifest.ProtocolVersion != 3 {
 		return fmt.Errorf("same-superblock state requires original System v2/v3")
 	}
-	if requirements.ProfileID() == NormalSplitMetadataV1PhysicalKernelProfileID && manifest.ProtocolVersion != 3 {
+	if requirements.KernelBuildReference().ControlMetadataGuard() && (manifest.ProtocolVersion != 3 || manifest.Kernel != requirements.KernelBuildReference()) {
 		return fmt.Errorf("metadata state requires explicit System3 inventory")
 	}
 	// 原只读完整静态文件/配置清单包含vminit准确字节；不反调Native Birth总入口。

@@ -20,6 +20,9 @@ const NormalMemoryOriginProfileID = "neon-linux-6.12.26-dsga-normal-split-v1"
 const NormalMemoryOriginMetadataProfileID = "neon-linux-6.12.26-dsga-normal-split-metadata-v1"
 const NormalMemoryOriginMetadataKernelSHA256 = "18c9fd3a38bbe5a087b98998c856898e97ee3f0bc68681b13f0287912849e1ad"
 
+const GuestHugePhysicalKernelProfileID = "neon-linux-6.12.26-dsga-hugetlb-migration-pool-v1"
+const GuestHugePhysicalKernelSHA256 = "2a4667d7c89f56d2857ee3c171484f48a677ea4ec6c4bfc335e726bfef1176a2"
+
 // 六份[]byte保留同一QMP连接真实return原字节；不是调用者自报最大值。
 // 中立线类型只能核语法/绑定，无法凭JSON证明Host来源或持续控制写者。
 type NormalMemoryQMPInputs struct {
@@ -55,7 +58,10 @@ type NormalMemoryOriginHostReference struct {
 }
 
 func (r NormalMemoryOriginHostReference) Validate() error {
-	profileAllowed := r.ProfileID == NormalMemoryOriginProfileID || r.ProfileID == NormalMemoryOriginMetadataProfileID && r.Prepared.Challenge.KernelBuildSHA256 == NormalMemoryOriginMetadataKernelSHA256
+	build := r.Prepared.Challenge.KernelBuildSHA256
+	profileAllowed := r.ProfileID == NormalMemoryOriginProfileID ||
+		r.ProfileID == NormalMemoryOriginMetadataProfileID && build == NormalMemoryOriginMetadataKernelSHA256 ||
+		r.ProfileID == GuestHugePhysicalKernelProfileID && build == GuestHugePhysicalKernelSHA256
 	if r.ProtocolVersion != NormalMemoryOriginProtocolVersion || r.Scope != NormalMemoryOriginScope || !profileAllowed ||
 		r.Prepared.Validate() != nil || r.Movable.Validate() != nil || r.Movable.Challenge.Preboot != r.Prepared || r.Completion.MatchReceipt(r.Movable) != nil ||
 		r.Process.PID <= 1 || r.Process.StartTicks == 0 || r.Process.ExecutableDevice == 0 || r.Process.ExecutableInode == 0 ||

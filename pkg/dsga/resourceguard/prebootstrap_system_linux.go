@@ -403,7 +403,7 @@ func preSystemBootMarker(cmdline string, p prebootstrapSystemPolicy) error {
 	if p.PhysicalProfileID == NormalSplitV1PhysicalKernelProfileID {
 		want = PrebootstrapSystemNormalSplitKernelArg
 	}
-	if p.PhysicalProfileID == NormalSplitMetadataV1PhysicalKernelProfileID {
+	if ref, err := LookupPhysicalKernelBuild(p.PhysicalProfileID); err == nil && ref.ControlMetadataGuard() {
 		want = PrebootstrapSystemMetadataKernelArg
 	}
 	count := 0
@@ -432,7 +432,7 @@ func preSystemTaskGroupAllowed(profile, group string) bool {
 		return group == "/neon-postgres"
 	case NormalSplitV1PhysicalKernelProfileID:
 		return group == "/neon-postgres/private" || group == "/neon-postgres/arrays"
-	case NormalSplitMetadataV1PhysicalKernelProfileID:
+	case NormalSplitMetadataV1PhysicalKernelProfileID, GuestHugePhysicalKernelProfileID:
 		return group == "/neon-postgres/private" || group == "/neon-postgres/arrays"
 	default:
 		return false

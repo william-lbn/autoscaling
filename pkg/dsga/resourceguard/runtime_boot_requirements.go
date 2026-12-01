@@ -115,7 +115,10 @@ func (r RuntimeBootRequirements) ValidateKernelCommandLine(cmdline string) error
 		return nil
 	}
 	legacy := r.version == 1 && r.profile == NormalSplitV1PhysicalKernelProfileID
-	metadata := (r.version == 2 && r.memoryOriginProtocol == 2 || r.version == 3 && r.memoryOriginProtocol == 3) && r.profile == NormalSplitMetadataV1PhysicalKernelProfileID && r.kernelPreparationProtocol == 2 && r.initialWALFamily == "initial8-kernel-prep-userns-v2" && r.build.ControlMetadataGuard()
+	metadata := (r.version == 2 && r.memoryOriginProtocol == 2 || r.version == 3 && r.memoryOriginProtocol == 3) && r.profile == r.build.ProfileID && r.kernelPreparationProtocol == 2 && r.initialWALFamily == "initial8-kernel-prep-userns-v2" && r.build.ControlMetadataGuard()
+	if r.build.HugeMigrationPoolOnly() && (!r.guestPagePool.enabled() || r.version != 2 || r.memoryOriginProtocol != 2) {
+		return fmt.Errorf("Guest HugeTLB kernel requires original Runtime4 page-pool plan and separate Host backing")
+	}
 	if !(legacy || metadata) || !r.build.StrictPageCounterIRQBoundary() || len(r.args) != 8 || r.bootUpper == 0 || r.pidLimit == 0 {
 		return fmt.Errorf("incomplete runtime boot requirements")
 	}

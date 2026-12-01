@@ -355,8 +355,18 @@ func normalOrdinaryStockUdevKmodPseudoFact(f *os.File, path string, fsType int64
 // sysfs保留原RW热增语义，不把静态ext4的RO要求套到伪文件系统；原17graph/namespace与
 // 此父pin由RuntimeDirs复核，KernelPrep2模块禁用仍由Root factory另消费opaque。
 func normalOrdinaryStockUdevKmodCompressionMayBeAbsent(kernel PhysicalKernelBuildReference) bool {
-	expected, e := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
-	return e == nil && kernel == expected && kernel.KernelConfigSHA256 == "966e615127358d6d0dcf4f6ca884a07702e957ad07a95909cf95feca4aae5441"
+	expected, e := LookupPhysicalKernelBuild(kernel.ProfileID)
+	if e != nil || expected != kernel {
+		return false
+	}
+	switch kernel.ProfileID {
+	case NormalSplitMetadataV1PhysicalKernelProfileID:
+		return kernel.KernelConfigSHA256 == "966e615127358d6d0dcf4f6ca884a07702e957ad07a95909cf95feca4aae5441"
+	case GuestHugePhysicalKernelProfileID:
+		return kernel.KernelConfigSHA256 == "03e1e2372c308b079e5e3fc680f75652a2076401f5ac8f3cd5dc48de0dda4650"
+	default:
+		return false
+	}
 }
 func normalOrdinaryStockUdevKmodPinCompression(kernel PhysicalKernelBuildReference) (normalOrdinaryStockUdevKmodPseudoInput, *os.File, error) {
 	var zero normalOrdinaryStockUdevKmodPseudoInput

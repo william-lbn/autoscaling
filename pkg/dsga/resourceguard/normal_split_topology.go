@@ -45,8 +45,10 @@ func (p NormalSplitTopologyPolicy) validate() error {
 		return e
 	}
 	legacy := (p.ProtocolVersion == 1 && p.MemoryOriginProtocolVersion == 0 || p.ProtocolVersion == 2 && p.MemoryOriginProtocolVersion == 1 || p.ProtocolVersion == 3 && p.MemoryOriginProtocolVersion == 2) && p.PhysicalProfileID == NormalSplitV1PhysicalKernelProfileID
-	metaRef, metaErr := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
-	metadata := (p.ProtocolVersion == 4 || p.ProtocolVersion == 5) && p.MemoryOriginProtocolVersion == 2 && p.PhysicalProfileID == NormalSplitMetadataV1PhysicalKernelProfileID && metaErr == nil && metaRef.StrictPageCounterIRQBoundary() && metaRef.ControlMetadataGuard()
+	metaRef, metaErr := LookupPhysicalKernelBuild(p.PhysicalProfileID)
+	metadata := (p.ProtocolVersion == 4 || p.ProtocolVersion == 5) && p.MemoryOriginProtocolVersion == 2 &&
+		metaErr == nil && metaRef.StrictPageCounterIRQBoundary() && metaRef.ControlMetadataGuard() &&
+		(!metaRef.HugeMigrationPoolOnly() || p.GuestPagePoolProtocolVersion == 1)
 	if !(legacy || metadata) || p.Scope != normalSplitScope ||
 		!physicalDigestValid(p.RuntimeDocumentSHA256) || !physicalDigestValid(p.ResourceSourceSHA256) ||
 		p.PrivateMemoryMaxBytes == 0 || p.InitialArraysMemoryMaxBytes == 0 || uint64(p.PrivateMemoryMaxBytes)%(64<<10) != 0 || uint64(p.InitialArraysMemoryMaxBytes)%(64<<10) != 0 ||

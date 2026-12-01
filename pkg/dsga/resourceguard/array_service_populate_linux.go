@@ -447,6 +447,9 @@ func (s *arrayNativeServices) hugeArrayRPCObservation(r *record, limits Limits, 
 	}
 	for _, h := range actual.HugeArrayPools.Pools {
 		if uint64(h.PageSizeKB) == page/1024 {
+			if err := h.validateMigrationPool(); err != nil {
+				return zero, nil, errors.Join(ErrUnknown, err)
+			}
 			return h, actual.HugeArrayPools, nil
 		}
 	}

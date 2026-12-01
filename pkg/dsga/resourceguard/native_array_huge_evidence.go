@@ -10,15 +10,16 @@ import (
 // PG cgroup及整Guest池是同一原预算的不同实际事实；current/reserved不相加，
 // 池used+reserved原下限由nr/free/resv单独算。此证据从不授予Host或VM拔内存。
 type HugeArrayHstateEvidence struct {
-	PageSizeKB           control.Uint64 `json:"page_size_kb"`
-	MaxBytes             control.Uint64 `json:"max_bytes"`
-	CurrentBytes         control.Uint64 `json:"current_bytes"`
-	ReservedMaxBytes     control.Uint64 `json:"reserved_max_bytes"`
-	ReservedCurrentBytes control.Uint64 `json:"reserved_current_bytes"`
-	PoolPages            control.Uint64 `json:"pool_pages"`
-	FreePages            control.Uint64 `json:"free_pages"`
-	ReservedPages        control.Uint64 `json:"reserved_pages"`
-	SurplusPages         control.Uint64 `json:"surplus_pages"`
+	PageSizeKB           control.Uint64             `json:"page_size_kb"`
+	MaxBytes             control.Uint64             `json:"max_bytes"`
+	CurrentBytes         control.Uint64             `json:"current_bytes"`
+	ReservedMaxBytes     control.Uint64             `json:"reserved_max_bytes"`
+	ReservedCurrentBytes control.Uint64             `json:"reserved_current_bytes"`
+	PoolPages            control.Uint64             `json:"pool_pages"`
+	FreePages            control.Uint64             `json:"free_pages"`
+	ReservedPages        control.Uint64             `json:"reserved_pages"`
+	SurplusPages         control.Uint64             `json:"surplus_pages"`
+	Migration            HugeArrayMigrationEvidence `json:"migration,omitempty,omitzero"`
 }
 
 func (v *HugeArrayHstateEvidence) UnmarshalJSON(raw []byte) error {
@@ -26,6 +27,9 @@ func (v *HugeArrayHstateEvidence) UnmarshalJSON(raw []byte) error {
 	var p plain
 	if e := control.UnmarshalObject(raw, &p); e != nil {
 		return e
+	}
+	if !hugeArrayRPCField(raw, "migration", p.Migration.ProtocolVersion != 0) {
+		return fmt.Errorf("original HugeTLB kernel migration evidence is explicitly invalid")
 	}
 	*v = HugeArrayHstateEvidence(p)
 	return nil
@@ -60,6 +64,9 @@ func (e HugeArrayPoolsEvidence) validateFor(id Identity, l Limits) error {
 			return fmt.Errorf("HugeTLB target overflow")
 		}
 		cap := control.Uint64(uint64(p.Pages) * page)
+		if a.Migration.ProtocolVersion != 0 && a.validateMigrationPool() != nil {
+			return fmt.Errorf("original HugeTLB migration pool readback invalid")
+		}
 		if a.PageSizeKB != p.PageSizeKB || a.MaxBytes != cap || a.ReservedMaxBytes != cap || a.CurrentBytes > cap || a.ReservedCurrentBytes > cap || a.CurrentBytes%control.Uint64(page) != 0 || a.ReservedCurrentBytes%control.Uint64(page) != 0 || a.PoolPages != p.Pages || a.SurplusPages != 0 || a.FreePages > a.PoolPages || a.ReservedPages > a.FreePages {
 			return fmt.Errorf("actual HugeTLB constraints/pool differ")
 		}

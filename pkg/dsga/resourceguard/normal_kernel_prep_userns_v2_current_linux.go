@@ -15,13 +15,17 @@ func readGuestMemoryMaximumForRequirements(boot string, plan RuntimeBootRequirem
 		return guestMemoryMaximumObservation{}, e
 	}
 	if family == normalInitialWALFamilyKernelPrepV2 {
-		return readGuestMemoryMaximumMetadataComponent(boot)
+		return readGuestMemoryMaximumFixedComponent(boot, plan.ProfileID())
 	}
 	return readGuestMemoryMaximumComponent(boot)
 }
 
 func normalMemoryBrokerCurrentLocked(ctx context.Context, g *Guard, state *lockedState, in normalMemoryOriginIntent, kernel *normalKernelPrepV2BrokerConsumerSource) (guestMemoryMaximumObservation, error) {
-	if in.Host.ProfileID == NormalSplitMetadataV1PhysicalKernelProfileID {
+	family, err := normalInitialWALFamilyForHost(in.Host)
+	if err != nil {
+		return guestMemoryMaximumObservation{}, errors.Join(ErrUnknown, err)
+	}
+	if family == normalInitialWALFamilyKernelPrepV2 {
 		if kernel == nil {
 			return guestMemoryMaximumObservation{}, errors.Join(ErrUnknown, fmt.Errorf("metadata memory R2 cannot adopt JSON/current0 as Kernel2"))
 		}
@@ -42,7 +46,7 @@ func (g *Guard) normalMemoryOriginCurrentMetadataLocked(ctx context.Context, sta
 		return fail(e)
 	}
 	family, e := normalInitialWALFamilyForRequirements(in.requirements)
-	if e != nil || family != normalInitialWALFamilyKernelPrepV2 || v.Host.ProfileID != NormalSplitMetadataV1PhysicalKernelProfileID || in.requirements.MemoryOriginProtocolVersion() != 2 || v.Region.ProtocolVersion != 2 {
+	if e != nil || family != normalInitialWALFamilyKernelPrepV2 || v.Host.ProfileID != in.requirements.ProfileID() || v.Host.Prepared.Challenge.KernelBuildSHA256 != in.requirements.KernelBuildReference().KernelArtifactSHA256 || v.Region.Build != in.requirements.KernelBuildReference() || in.requirements.MemoryOriginProtocolVersion() != 2 || v.Region.ProtocolVersion != 2 {
 		return fail(errors.Join(e, fmt.Errorf("metadata memory explicit plan2/memory2/region2 required")))
 	}
 	before, e := initialPrebootGuestWitnessFamilyLocked(state, v.Host.Prepared.Challenge, family)
@@ -79,14 +83,14 @@ func (g *Guard) normalMemoryOriginCurrentMetadataLocked(ctx context.Context, sta
 	if now.Identity.GuestBootID != prepared.GuestBootID {
 		return fail(fmt.Errorf("metadata memory boot drifted"))
 	}
-	one, e := readGuestMemoryMaximumMetadataComponent(now.Identity.GuestBootID)
+	one, e := readGuestMemoryMaximumForRequirements(now.Identity.GuestBootID, in.requirements)
 	if e != nil {
 		return fail(e)
 	}
 	if e = v.Region.match(one); e != nil {
 		return fail(e)
 	}
-	two, e := readGuestMemoryMaximumMetadataComponent(now.Identity.GuestBootID)
+	two, e := readGuestMemoryMaximumForRequirements(now.Identity.GuestBootID, in.requirements)
 	if e != nil {
 		return fail(e)
 	}

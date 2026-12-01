@@ -69,19 +69,19 @@ func guestMaximumDirectory(path string) (*os.File, unix.Stat_t, error) {
 // Source消费者提供；独立测试用真实boot构造fixture，不能当生产原身份。
 // 准确369构建没有新能力补签，也没有从当前online量反推上限。
 func readGuestMemoryMaximumComponent(expectedBoot string) (guestMemoryMaximumObservation, error) {
-	return readGuestMemoryMaximumFixedComponent(expectedBoot, false)
+	return readGuestMemoryMaximumFixedComponent(expectedBoot, NormalSplitV1PhysicalKernelProfileID)
 }
 func readGuestMemoryMaximumMetadataComponent(expectedBoot string) (guestMemoryMaximumObservation, error) {
-	return readGuestMemoryMaximumFixedComponent(expectedBoot, true)
+	return readGuestMemoryMaximumFixedComponent(expectedBoot, NormalSplitMetadataV1PhysicalKernelProfileID)
 }
-func readGuestMemoryMaximumFixedComponent(expectedBoot string, metadata bool) (guestMemoryMaximumObservation, error) {
+func readGuestMemoryMaximumFixedComponent(expectedBoot, profile string) (guestMemoryMaximumObservation, error) {
 	var zero guestMemoryMaximumObservation
 	if os.Geteuid() != 0 || runtime.GOARCH != "amd64" || os.Getpagesize() != 4096 || !validGuestBoot(expectedBoot) {
 		return zero, fmt.Errorf("Guest maximum reader requires isolated supported root/boot")
 	}
-	profile := NormalSplitV1PhysicalKernelProfileID
-	if metadata {
-		profile = NormalSplitMetadataV1PhysicalKernelProfileID
+	metadata := profile == NormalSplitMetadataV1PhysicalKernelProfileID || profile == GuestHugePhysicalKernelProfileID
+	if !metadata && profile != NormalSplitV1PhysicalKernelProfileID {
+		return zero, ErrUnknown
 	}
 	ref, err := LookupPhysicalKernelBuild(profile)
 	if err != nil {

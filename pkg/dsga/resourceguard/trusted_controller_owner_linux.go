@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -105,12 +106,20 @@ func (o *trustedControllerOwner) ensureRootSystemLocked(r *record) error {
 		return e
 	}
 	if group != "/neon-system" {
-		ref, e := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
+		source, raw, assets, e := initialGuestChannelInputs()
+		if e != nil || group != "/" || !reflect.DeepEqual(source, o.source) {
+			return errors.Join(ErrUnknown, e)
+		}
+		plan, e := DeriveRuntimeBootRequirements(raw, assets)
+		if e != nil || !plan.KernelBuildReference().ControlMetadataGuard() {
+			return errors.Join(ErrUnknown, e)
+		}
+		release, e := kernelText("/proc/sys/kernel/osrelease")
 		if e != nil {
 			return e
 		}
-		release, e := kernelText("/proc/sys/kernel/osrelease")
-		if e != nil || release != ref.KernelRelease || group != "/" {
+		notes, e := physicalKernelNotes()
+		if e != nil || release != plan.KernelBuildReference().KernelRelease || physicalDigest(notes) != plan.KernelBuildReference().KernelNotesSHA256 {
 			return errors.Join(ErrUnknown, fmt.Errorf("trusted Root is outside original Guest System domain"))
 		}
 		// 原只读部署来源与Guest唯一boot已经由构造器核实；宿主服务层级不能进入此门。

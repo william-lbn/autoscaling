@@ -101,6 +101,7 @@ var (
 	normalNativePGMajor             = flag.Uint("normal-native-pg-major", 17, "Private image PG major selection: 17 default | 18 explicit; not collector ABI")
 	normalNativePostgresSHA         = flag.String("normal-native-postgres-sha256", "", "Original PostgreSQL ELF SHA256 from trusted build input; required for explicit PG18")
 	normalManifestRoot              = flag.String("normal-manifest-root", "", "Build-container-only final root inventory command")
+	normalPhysicalKernelProfile     = flag.String("normal-physical-kernel-profile", "", "Opt-in exact Guest HugeTLB physical kernel profile for System3")
 	normalReadback                  = flag.Bool("normal-readback", false, "Read-only System3 and NativeBirth closure report from an isolated final Guest root")
 	normalPrepareConfigsOnly        = flag.Bool("normal-prepare-configs-only", false, "Private pre-base preparation of canonical controls2 configurations only; emits no System/Native inventory")
 	normalPrepareTrustedComputeOnly = flag.Bool("normal-prepare-trusted-compute-only", false, "Explicit pre-base trusted-controller-v1 launcher refresh from the fixed build plan; no inventory or runtime authorization")
@@ -197,6 +198,13 @@ type inittabCommand struct {
 
 func main() {
 	flag.Parse()
+	if *normalPhysicalKernelProfile != "" &&
+		(*normalPhysicalKernelProfile != resourceguard.GuestHugePhysicalKernelProfileID || *normalManifestRoot == "" ||
+			*normalNativeBirthVersion != 1 || *normalNativeArrayHelperContract != 2 || *normalPrepareConfigsOnly ||
+			*normalPrepareTrustedComputeOnly || *normalOrdinaryInputRoot != "" || *normalOrdinaryPackageLockSHA != "" ||
+			!(*normalReadback || *normalOrdinaryControls == 2)) {
+		log.Fatal("explicit Guest HugeTLB kernel requires isolated System3 root, ordinary2 and helper ABI2")
+	}
 	if *normalOrdinaryInputRoot != "" || *normalOrdinaryPackageLockSHA != "" {
 		if *normalManifestRoot != "" || *normalReadback || *normalPrepareConfigsOnly || *normalPrepareTrustedComputeOnly || *srcImage != "" || *dstImage != "" || *version {
 			log.Fatal("ordinary input verification is a separate read-only build action")
@@ -237,7 +245,8 @@ func main() {
 			log.Fatal("normal plan unavailable")
 		}
 		if *normalReadback {
-			receipt, e := readbackNormalImageForArrayHelper(*normalManifestRoot, raw, *normalBaseDigest, uint32(*normalNativePGMajor), *normalNativePostgresSHA, uint32(*normalNativeArrayHelperContract), *normalNativeArrayHelperSHA)
+			receipt, e := readbackNormalImageForKernel(*normalManifestRoot, raw, *normalBaseDigest, uint32(*normalNativePGMajor), *normalNativePostgresSHA,
+				uint32(*normalNativeArrayHelperContract), *normalNativeArrayHelperSHA, *normalPhysicalKernelProfile)
 			if e != nil {
 				log.Fatal(e)
 			}
@@ -294,7 +303,7 @@ func main() {
 		} else if *systemModeFlag != "legacy" && *systemModeFlag != normalSplitBuildMode {
 			log.Fatal("unsupported final inventory mode")
 		}
-		b, e := generateNormalSystemManifestForVersion(*normalManifestRoot, plan, *normalBaseDigest, version)
+		b, e := generateNormalSystemManifestForKernel(*normalManifestRoot, plan, *normalBaseDigest, version, *normalPhysicalKernelProfile)
 		if e != nil {
 			log.Fatal(e)
 		}

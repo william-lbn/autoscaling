@@ -36,6 +36,11 @@ func (g *Guard) checkHugeQuotaArraysLocked(r *record, source nativeBirthSourceBi
 		r.Bootstrap.GuestPagePool.Policy.ResourceSourceSHA256 != source.Policy.ResourceSourceSHA256 {
 		return errors.Join(ErrUnknown, err, fmt.Errorf("original HugeTLB quota or pool readback unconfirmed"))
 	}
+	for _, h := range actual.HugeArrayPools.Pools {
+		if err := h.validateMigrationPool(); err != nil {
+			return errors.Join(ErrUnknown, err)
+		}
+	}
 	if v.Phase == "pre-grow" {
 		return nil
 	}
@@ -66,6 +71,9 @@ func (g *Guard) checkHugeQuotaArraysLocked(r *record, source nativeBirthSourceBi
 }
 
 func checkHugeQuotaReleasedPrefix(h HugeArrayHstateEvidence, prefixBytes uint64) error {
+	if err := h.validateMigrationPool(); err != nil || h.Migration.Inflight != 0 {
+		return errors.Join(ErrUnknown, err, fmt.Errorf("original HugeTLB migration still holds a temporary pool charge"))
+	}
 	if _, err := hugeArrayHeadroom(h); err != nil {
 		return errors.Join(ErrUnknown, err)
 	}

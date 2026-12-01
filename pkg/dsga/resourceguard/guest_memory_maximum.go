@@ -48,11 +48,10 @@ func guestMaximumCanonicalPath(name, canonical string) bool {
 }
 
 func (o guestMemoryMaximumObservation) validate() error {
-	profile := NormalSplitV1PhysicalKernelProfileID
-	versionOK := o.ProtocolVersion == 1 && o.Scope == guestMemoryMaximumScope
+	profile := o.Build.ProfileID
+	versionOK := profile == NormalSplitV1PhysicalKernelProfileID && o.ProtocolVersion == 1 && o.Scope == guestMemoryMaximumScope
 	if o.ProtocolVersion == 2 && o.Scope == guestMemoryMaximumMetadataScope {
-		profile = NormalSplitMetadataV1PhysicalKernelProfileID
-		versionOK = true
+		versionOK = profile == NormalSplitMetadataV1PhysicalKernelProfileID || profile == GuestHugePhysicalKernelProfileID
 	}
 	ref, err := LookupPhysicalKernelBuild(profile)
 	if err != nil || o.Build != ref || !versionOK ||

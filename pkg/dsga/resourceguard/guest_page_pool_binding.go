@@ -60,7 +60,7 @@ func (o *guestPagePoolHstateObservation) UnmarshalJSON(raw []byte) error {
 // 不增加另一预算权威。新页池轴只给原全量Source内的hstate上限，不能改变原任务/
 // System/AS。normal、Guest WholePool、Host backing保持独立；旧normal零池原门仍在。
 func guestPagePoolImmutableTarget(plan RuntimeBootRequirements, source SourceConfig, target Limits) error {
-	if !plan.guestPagePool.enabled() || plan.version != 2 || plan.profile != NormalSplitMetadataV1PhysicalKernelProfileID || plan.memoryOriginProtocol != 2 || plan.kernelPreparationProtocol != 2 || plan.initialWALFamily != "initial8-kernel-prep-userns-v2" || !plan.build.ControlMetadataGuard() || source.Validate() != nil || plan.sourceSHA != plan.guestPagePool.ResourceSourceSHA256 || plan.runtimeSHA != plan.guestPagePool.RuntimeDocumentSHA256 {
+	if !plan.guestPagePool.enabled() || plan.version != 2 || plan.profile != plan.build.ProfileID || plan.memoryOriginProtocol != 2 || plan.kernelPreparationProtocol != 2 || plan.initialWALFamily != "initial8-kernel-prep-userns-v2" || !plan.build.ControlMetadataGuard() || source.Validate() != nil || plan.sourceSHA != plan.guestPagePool.ResourceSourceSHA256 || plan.runtimeSHA != plan.guestPagePool.RuntimeDocumentSHA256 {
 		return fmt.Errorf("original Guest page-pool runtime plan incomplete")
 	}
 	if _, e := plan.guestPagePool.sha(); e != nil {

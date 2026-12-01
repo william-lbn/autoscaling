@@ -1,6 +1,10 @@
 package resourceguard
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
+)
 
 // NormalV1PhysicalKernelProfileID 是首个受限 normal 真降限候选内核的独立构建身份。
 // 常量本身不授予 Origin/预归组/PG 出生或预算资格；lookup 只给已核构建参考。
@@ -18,6 +22,8 @@ const NormalSplitV1PhysicalKernelProfileID = "neon-linux-6.12.26-dsga-normal-spl
 
 // 独立Guest metadata候选构建，旧369五元组原样保留；不授予normal资格。
 const NormalSplitMetadataV1PhysicalKernelProfileID = "neon-linux-6.12.26-dsga-normal-split-metadata-v1"
+
+const GuestHugePhysicalKernelProfileID = bootprotocol.GuestHugePhysicalKernelProfileID
 
 // PhysicalKernelBuildReference 只引用独立审阅的构建收据，不是 Guest 测量证明。
 // 所有返回值均为只读值副本；没有请求可注册的全局 map 或任意 release 前缀入口。
@@ -83,6 +89,14 @@ func LookupPhysicalKernelBuild(profileID string) (PhysicalKernelBuildReference, 
 			KernelConfigSHA256:   "966e615127358d6d0dcf4f6ca884a07702e957ad07a95909cf95feca4aae5441",
 			KernelNotesSHA256:    "a496a3c44fc0b374f100ba0331a2e21f02d6e79ac999769a8d3ad4d71b76024e",
 		}, nil
+	case GuestHugePhysicalKernelProfileID:
+		return PhysicalKernelBuildReference{
+			ProfileID:            profileID,
+			KernelRelease:        "6.12.26-william-b3-huge-pool-v1-66b73a08",
+			KernelArtifactSHA256: bootprotocol.GuestHugePhysicalKernelSHA256,
+			KernelConfigSHA256:   "03e1e2372c308b079e5e3fc680f75652a2076401f5ac8f3cd5dc48de0dda4650",
+			KernelNotesSHA256:    "384450c84855886d7b6b5c360843438b3e29c4188cfd03a568df53f8ba9a8ff1",
+		}, nil
 	default:
 		return PhysicalKernelBuildReference{}, fmt.Errorf("physical kernel build profile is not recognized")
 	}
@@ -94,7 +108,7 @@ func LookupPhysicalKernelBuild(profileID string) (PhysicalKernelBuildReference, 
 // 但本方法不证明该内核在Guest运行、原出生、force/I/FS闭合或任何降限资格；
 // 后继消费者仍须真实notes、原Origin/Source及持续约束联合核验。
 func (ref PhysicalKernelBuildReference) StrictPageCounterIRQBoundary() bool {
-	for _, profile := range []string{NormalSplitV1PhysicalKernelProfileID, NormalSplitMetadataV1PhysicalKernelProfileID} {
+	for _, profile := range []string{NormalSplitV1PhysicalKernelProfileID, NormalSplitMetadataV1PhysicalKernelProfileID, GuestHugePhysicalKernelProfileID} {
 		expected, err := LookupPhysicalKernelBuild(profile)
 		if err == nil && ref == expected {
 			return true
@@ -105,12 +119,19 @@ func (ref PhysicalKernelBuildReference) StrictPageCounterIRQBoundary() bool {
 
 // 已核新构建具有原early_param硬PID来源；旧552虽可晚写pid_max，不能补签。
 func physicalKernelHasPIDHardSource(profile string) bool {
-	return profile == NormalV1PIDCappedPhysicalKernelProfileID || profile == NormalSplitV1PhysicalKernelProfileID || profile == NormalSplitMetadataV1PhysicalKernelProfileID
+	return profile == NormalV1PIDCappedPhysicalKernelProfileID || profile == NormalSplitV1PhysicalKernelProfileID || profile == NormalSplitMetadataV1PhysicalKernelProfileID || profile == GuestHugePhysicalKernelProfileID
 }
 
 // ControlMetadataGuard只回答完整冻结构建的编译属性；不接受请求bool/ID单值。
 // 还须Guest真实notes/LSM/初始DAC与全部FD/未来writer/原Root来源，绝不是normal许可。
 func (ref PhysicalKernelBuildReference) ControlMetadataGuard() bool {
 	expected, e := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
-	return e == nil && ref == expected
+	return e == nil && ref == expected || ref.HugeMigrationPoolOnly()
+}
+
+// HugeMigrationPoolOnly answers one property of an exact independently compiled
+// Guest kernel. No physical or Host settlement follows from this build fact.
+func (ref PhysicalKernelBuildReference) HugeMigrationPoolOnly() bool {
+	expected, err := LookupPhysicalKernelBuild(GuestHugePhysicalKernelProfileID)
+	return err == nil && ref == expected
 }

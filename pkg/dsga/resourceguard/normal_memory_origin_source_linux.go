@@ -54,7 +54,11 @@ type normalMemoryOriginSource struct {
 // 不重放Kernel/Origin/PreSys准备，仅复用原KernelPrep的只读Observe和Physical.Match。
 func (g *Guard) normalMemoryOriginCurrentLocked(ctx context.Context, s *lockedState, v normalMemoryOriginIntent) (guestMemoryMaximumObservation, error) {
 	var zero guestMemoryMaximumObservation
-	if v.Host.ProfileID == NormalSplitMetadataV1PhysicalKernelProfileID {
+	family, err := normalInitialWALFamilyForHost(v.Host)
+	if err != nil {
+		return zero, errors.Join(ErrUnknown, err)
+	}
+	if family == normalInitialWALFamilyKernelPrepV2 {
 		o, e := g.normalKernelPrepV2OriginalLocked(ctx, s)
 		if e != nil {
 			return zero, e

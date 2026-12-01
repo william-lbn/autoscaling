@@ -32,8 +32,8 @@ func normalInitialWALFamilyForProfileBuild(profile, artifact string) (string, er
 		if e == nil && artifact == ref.KernelArtifactSHA256 {
 			return "", nil
 		}
-	case NormalSplitMetadataV1PhysicalKernelProfileID:
-		ref, e := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
+	case NormalSplitMetadataV1PhysicalKernelProfileID, GuestHugePhysicalKernelProfileID:
+		ref, e := LookupPhysicalKernelBuild(profile)
 		if e == nil && ref.ControlMetadataGuard() && ref.StrictPageCounterIRQBoundary() && artifact == ref.KernelArtifactSHA256 {
 			return normalInitialWALFamilyKernelPrepV2, nil
 		}

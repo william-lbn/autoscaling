@@ -40,7 +40,10 @@ func readPhysicalKernelComponent(id Identity) (PhysicalKernelObservation, error)
 	pidCapped, pidErr := LookupPhysicalKernelBuild(NormalV1PIDCappedPhysicalKernelProfileID)
 	split, splitErr := LookupPhysicalKernelBuild(NormalSplitV1PhysicalKernelProfileID)
 	metadata, metadataErr := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
-	if err != nil || pidErr != nil || splitErr != nil || metadataErr != nil || (release != physicalKernelRelease && release != normal.KernelRelease && release != pidCapped.KernelRelease && release != split.KernelRelease && release != metadata.KernelRelease) {
+	huge, hugeErr := LookupPhysicalKernelBuild(GuestHugePhysicalKernelProfileID)
+	if err != nil || pidErr != nil || splitErr != nil || metadataErr != nil || hugeErr != nil ||
+		(release != physicalKernelRelease && release != normal.KernelRelease && release != pidCapped.KernelRelease &&
+			release != split.KernelRelease && release != metadata.KernelRelease && release != huge.KernelRelease) {
 		return o, fmt.Errorf("physical profile requires an exact reviewed kernel artifact release")
 	}
 	boot, err := kernelText("/proc/sys/kernel/random/boot_id")

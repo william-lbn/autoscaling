@@ -403,7 +403,11 @@ func normalFilesystemInitialFamilyFromInput(system normalSystemLifecycleBinding,
 	if e != nil {
 		return "", e
 	}
-	if in.Challenge.KernelBuildSHA256 != build.KernelArtifactSHA256 {
+	huge, e := LookupPhysicalKernelBuild(GuestHugePhysicalKernelProfileID)
+	if e != nil {
+		return "", e
+	}
+	if in.Challenge.KernelBuildSHA256 != build.KernelArtifactSHA256 && in.Challenge.KernelBuildSHA256 != huge.KernelArtifactSHA256 {
 		return "", nil // 原369及旧调用约束保持；不是任何recognized kernel的放行。
 	}
 	source, raw, e := runtimeSource()
@@ -420,7 +424,7 @@ func normalFilesystemInitialFamilyFromInput(system normalSystemLifecycleBinding,
 		return "", e
 	}
 	family, e := normalInitialWALFamilyForRequirements(inputs.requirements)
-	if e != nil || family != normalInitialWALFamilyKernelPrepV2 {
+	if e != nil || family != normalInitialWALFamilyKernelPrepV2 || inputs.requirements.KernelBuildReference().KernelArtifactSHA256 != in.Challenge.KernelBuildSHA256 {
 		return "", errors.Join(ErrUnknown, e, fmt.Errorf("filesystem metadata needs original plan2/kernel2 family"))
 	}
 	return family, nil

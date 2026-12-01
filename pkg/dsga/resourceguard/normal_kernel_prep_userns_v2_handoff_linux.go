@@ -33,7 +33,7 @@ type normalKernelPrepV2HandoffReference struct {
 }
 
 func (r normalKernelPrepV2HandoffReference) validate() error {
-	ref, e := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
+	ref, e := LookupPhysicalKernelBuild(r.Build.ProfileID)
 	if e != nil || r.ProtocolVersion != 1 || r.Family != normalInitialWALFamilyKernelPrepV2 || r.Build != ref || !ref.ControlMetadataGuard() || !ref.StrictPageCounterIRQBoundary() || r.Identity.Validate() != nil || r.OriginalRoot.PID <= 1 || r.OriginalRoot.StartTicks == 0 || !physicalDigestValid(r.OriginalRoot.InstanceNonce) || r.StateDevice == 0 || r.StateInode == 0 {
 		return errors.Join(ErrUnknown, fmt.Errorf("kernel2 original handoff identity/version differs"))
 	}
@@ -122,9 +122,9 @@ func (g *Guard) pinOriginalKernelPrepV2ForBrokerLocked(ctx context.Context, stat
 		return nil, e
 	}
 	after := src.evidence.After
-	build, e := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
-	if e != nil {
-		return nil, e
+	build, e := measuredKernelPrepV2Build(after.Kernel)
+	if e != nil || build.ProfileID != src.policy.physical.ProfileID || build.KernelArtifactSHA256 != src.policy.physical.KernelArtifactSHA256 {
+		return nil, errors.Join(ErrUnknown, e)
 	}
 	ref := normalKernelPrepV2HandoffReference{ProtocolVersion: 1, Family: normalInitialWALFamilyKernelPrepV2, PreparationSHA256: original.preparationSHA, RuntimeDocumentSHA256: src.evidence.RuntimeDocumentSHA256, PhysicalPolicySHA256: src.evidence.PhysicalOriginPolicySHA256, KernelPolicySHA256: src.evidence.PolicySHA256, ProducerELFSHA256: after.ProducerELFSHA256, OriginalRoot: after.OriginalRoot, Identity: after.Kernel.Identity, Build: build, StateDevice: uint64(after.Kernel.StateDevice), StateInode: uint64(after.Kernel.StateInode), OriginalLock: after.Lock, OriginalControl: after.Control}
 	if len(after.Namespaces) != len(ref.OriginalNamespaces) {

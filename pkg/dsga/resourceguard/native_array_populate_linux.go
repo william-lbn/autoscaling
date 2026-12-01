@@ -355,7 +355,7 @@ func arrayPopulateKernelBuild(c arrayPopulateContext, source SourceConfig, raw [
 	}
 	assets[RuntimeResourceAssetName] = raw
 	plan, e := DeriveRuntimeBootRequirements(raw, assets)
-	if e != nil || plan.ProfileID() != NormalSplitMetadataV1PhysicalKernelProfileID || plan.MemoryOriginProtocolVersion() != 2 || plan.KernelPreparationProtocolVersion() != 2 || !plan.KernelBuildReference().ControlMetadataGuard() {
+	if e != nil || plan.MemoryOriginProtocolVersion() != 2 || plan.KernelPreparationProtocolVersion() != 2 || !plan.KernelBuildReference().ControlMetadataGuard() {
 		return zero, errors.Join(ErrUnknown, fmt.Errorf("array helper original metadata boot source differs"), e)
 	}
 	return plan.KernelBuildReference(), nil

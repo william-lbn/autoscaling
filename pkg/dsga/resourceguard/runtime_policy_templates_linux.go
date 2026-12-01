@@ -37,9 +37,13 @@ func validateRenderedRuntimePolicyAssets(raw []byte, document RuntimeDocument, s
 	if err := physical.Validate(); err != nil {
 		return err
 	}
+	if ref, err := LookupPhysicalKernelBuild(physical.ProfileID); err == nil && ref.HugeMigrationPoolOnly() &&
+		(document.ProtocolVersion != 4 || !effective.enabled()) {
+		return fmt.Errorf("Guest HugeTLB kernel requires original Runtime4")
+	}
 	if policy, ok := assets["dsga-kernel-bootstrap.json"]; ok {
 		inputs := kernelPrepRawInputs{RuntimeRaw: raw, PhysicalPolicyRaw: assets["dsga-physical-kernel.json"], PolicyRaw: policy}
-		if physical.ProfileID == NormalSplitMetadataV1PhysicalKernelProfileID {
+		if ref, err := LookupPhysicalKernelBuild(physical.ProfileID); err == nil && ref.ControlMetadataGuard() {
 			if _, err := decodeNormalKernelPrepV2(inputs, source.Config); err != nil {
 				return err
 			}

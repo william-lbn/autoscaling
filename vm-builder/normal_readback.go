@@ -29,6 +29,10 @@ func readbackNormalImage(root string, planRaw []byte, baseSHA string, major uint
 	return readbackNormalImageForArrayHelper(root, planRaw, baseSHA, major, postgresSHA, 0, "")
 }
 func readbackNormalImageForArrayHelper(root string, planRaw []byte, baseSHA string, major uint32, postgresSHA string, helperContract uint32, helperSHA string) (normalImageReadback, error) {
+	return readbackNormalImageForKernel(root, planRaw, baseSHA, major, postgresSHA, helperContract, helperSHA, "")
+}
+
+func readbackNormalImageForKernel(root string, planRaw []byte, baseSHA string, major uint32, postgresSHA string, helperContract uint32, helperSHA, kernelProfile string) (normalImageReadback, error) {
 	var receipt normalImageReadback
 	if !normalNativePGDigest(baseSHA) || !normalNativePGDigest(postgresSHA) {
 		return receipt, fmt.Errorf("normal readback requires canonical base and PostgreSQL ELF digests")
@@ -65,7 +69,7 @@ func readbackNormalImageForArrayHelper(root string, planRaw []byte, baseSHA stri
 		return receipt, fmt.Errorf("normal Guest plan differs from original build input")
 	}
 
-	systemInput, err := generateNormalSystemManifestForVersion(root, plan, baseSHA, 3)
+	systemInput, err := generateNormalSystemManifestForKernel(root, plan, baseSHA, 3, kernelProfile)
 	if err != nil {
 		return receipt, err
 	}

@@ -239,6 +239,13 @@ func normalValidateKernelInitAlias(root string) error {
 }
 
 func generateNormalSystemManifestForVersion(root string, plan normalBuildPlan, baseSHA string, version uint32) ([]byte, error) {
+	return generateNormalSystemManifestForKernel(root, plan, baseSHA, version, "")
+}
+
+func generateNormalSystemManifestForKernel(root string, plan normalBuildPlan, baseSHA string, version uint32, kernelProfile string) ([]byte, error) {
+	if kernelProfile != "" && (kernelProfile != resourceguard.GuestHugePhysicalKernelProfileID || version != 3) {
+		return nil, fmt.Errorf("invalid explicit physical kernel for System3")
+	}
 	if version != 2 && version != 3 {
 		return nil, fmt.Errorf("unsupported final System inventory version")
 	}
@@ -327,7 +334,10 @@ func generateNormalSystemManifestForVersion(root string, plan normalBuildPlan, b
 			paths[lockPath] = "config"
 			stockExpected[lockPath] = resourceguard.NormalSystemSourceFile{Path: lockPath, CanonicalPath: lockPath, Kind: "config", Bytes: uint64(len(lockRaw)), SHA256: lockSHA}
 			// 新stock/普通控制2只配同一已登记18c，不移动旧模式的kernel选择。
-			m.Kernel, e = resourceguard.LookupPhysicalKernelBuild(resourceguard.NormalSplitMetadataV1PhysicalKernelProfileID)
+			if kernelProfile == "" {
+				kernelProfile = resourceguard.NormalSplitMetadataV1PhysicalKernelProfileID
+			}
+			m.Kernel, e = resourceguard.LookupPhysicalKernelBuild(kernelProfile)
 			if e != nil {
 				return nil, e
 			}
@@ -352,6 +362,9 @@ func generateNormalSystemManifestForVersion(root string, plan normalBuildPlan, b
 		} else if !os.IsNotExist(err) {
 			return nil, err
 		}
+	}
+	if kernelProfile == resourceguard.GuestHugePhysicalKernelProfileID && len(stockExpected) == 0 {
+		return nil, fmt.Errorf("explicit Guest HugeTLB kernel requires the locked ordinary control inputs")
 	}
 	if len(stockExpected) > 0 {
 		known := map[string]bool{}

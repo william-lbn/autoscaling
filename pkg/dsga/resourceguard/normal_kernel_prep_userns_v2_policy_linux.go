@@ -41,7 +41,7 @@ func (p NormalV2KernelBootstrapPolicy) Validate() error {
 		return e
 	}
 	ref, e := LookupPhysicalKernelBuild(p.ProfileID)
-	if e != nil || p.ProtocolVersion != 2 || p.ProfileID != NormalSplitMetadataV1PhysicalKernelProfileID || !ref.ControlMetadataGuard() || !ref.StrictPageCounterIRQBoundary() || p.MaxUserNamespaces == nil || *p.MaxUserNamespaces != 0 || p.ModulesDisabled != 1 || p.NUMABalancing != 0 || p.DemotionEnabled || !physicalDigestValid(p.RuntimeDocumentSHA256) || !physicalDigestValid(p.PhysicalOriginPolicySHA256) {
+	if e != nil || p.ProtocolVersion != 2 || ref.HugeMigrationPoolOnly() && p.GuestPagePoolProtocolVersion != 1 || !ref.ControlMetadataGuard() || !ref.StrictPageCounterIRQBoundary() || p.MaxUserNamespaces == nil || *p.MaxUserNamespaces != 0 || p.ModulesDisabled != 1 || p.NUMABalancing != 0 || p.DemotionEnabled || !physicalDigestValid(p.RuntimeDocumentSHA256) || !physicalDigestValid(p.PhysicalOriginPolicySHA256) {
 		return fmt.Errorf("kernel preparation v2 requires explicit exact18c userns-zero policy")
 	}
 	return p.Controls.Validate()
@@ -89,7 +89,8 @@ func decodeNormalKernelPrepV2(in kernelPrepRawInputs, cfg Config) (normalKernelP
 	if e = json.Unmarshal(in.PolicyRaw, &d.policy); e != nil {
 		return d, e
 	}
-	if d.physical.ProfileID != NormalSplitMetadataV1PhysicalKernelProfileID || d.policy.ProfileID != d.physical.ProfileID || d.physical.RuntimeDocumentSHA256 != physicalDigest(in.RuntimeRaw) || d.policy.RuntimeDocumentSHA256 != physicalDigest(in.RuntimeRaw) || d.policy.PhysicalOriginPolicySHA256 != physicalDigest(in.PhysicalPolicyRaw) {
+	ref, e := LookupPhysicalKernelBuild(d.physical.ProfileID)
+	if e != nil || !ref.ControlMetadataGuard() || ref.HugeMigrationPoolOnly() && d.document.ProtocolVersion != 4 || d.policy.ProfileID != d.physical.ProfileID || d.physical.RuntimeDocumentSHA256 != physicalDigest(in.RuntimeRaw) || d.policy.RuntimeDocumentSHA256 != physicalDigest(in.RuntimeRaw) || d.policy.PhysicalOriginPolicySHA256 != physicalDigest(in.PhysicalPolicyRaw) {
 		return d, fmt.Errorf("v2 full original ISO source differs")
 	}
 	return d, nil

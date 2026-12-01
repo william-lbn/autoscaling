@@ -128,7 +128,7 @@ func normalSystemOrdinaryV2ExactBuild(s *normalSystemLifecycleSource) error {
 	if s == nil {
 		return ErrUnknown
 	}
-	want, e := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
+	want, e := LookupPhysicalKernelBuild(s.manifest.Kernel.ProfileID)
 	if e != nil || s.manifest.Kernel != want || !want.ControlMetadataGuard() || !want.StrictPageCounterIRQBoundary() {
 		return ErrUnknown
 	}

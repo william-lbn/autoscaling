@@ -446,6 +446,21 @@ func normalKernelPrepV2MakeSource(state *lockedState, b normalKernelPrepV2Backen
 
 var _ json.Unmarshaler = (*NormalV2KernelBootstrapPolicy)(nil)
 
+// Resolve the measured release and notes together. The decoded policy independently
+// binds the selected build to the Runtime and original physical policy.
+func measuredKernelPrepV2Build(s kernelPrepSnapshot) (PhysicalKernelBuildReference, error) {
+	if err := normalKernelPrepV2Marker(s.CommandLine); err != nil {
+		return PhysicalKernelBuildReference{}, err
+	}
+	for _, profile := range []string{NormalSplitMetadataV1PhysicalKernelProfileID, GuestHugePhysicalKernelProfileID} {
+		ref, err := LookupPhysicalKernelBuild(profile)
+		if err == nil && ref.StrictPageCounterIRQBoundary() && ref.ControlMetadataGuard() && ref.KernelRelease == s.KernelRelease && ref.KernelNotesSHA256 == s.KernelNotesSHA256 {
+			return ref, nil
+		}
+	}
+	return PhysicalKernelBuildReference{}, fmt.Errorf("kernel preparation exact build differs")
+}
+
 func (k *linuxKernel) kernelPrepV2BaseRead() (kernelPrepSnapshot, error) {
 	var s kernelPrepSnapshot
 	if runtime.GOARCH != "amd64" || os.Getpagesize() != 4096 {
@@ -465,15 +480,11 @@ func (k *linuxKernel) kernelPrepV2BaseRead() (kernelPrepSnapshot, error) {
 		return s, e
 	}
 	s.KernelNotesSHA256 = physicalDigest(notes)
-	ref, e := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
-	if e != nil || !ref.StrictPageCounterIRQBoundary() || !ref.ControlMetadataGuard() || s.KernelRelease != ref.KernelRelease || s.KernelNotesSHA256 != ref.KernelNotesSHA256 {
-		return s, fmt.Errorf("kernel preparation exact strict build differs")
-	}
 	s.CommandLine, e = kernelText("/proc/cmdline")
 	if e != nil {
 		return s, e
 	}
-	if e = normalKernelPrepV2Marker(s.CommandLine); e != nil {
+	if _, e = measuredKernelPrepV2Build(s); e != nil {
 		return s, e
 	}
 	s.HardPIDMax, e = readPhysicalKernelPIDHardLimit(s.CommandLine)
