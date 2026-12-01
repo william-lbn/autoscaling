@@ -51,6 +51,9 @@ func (i *Issuer) capture(ctx context.Context, r Report) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if view.Actual.HugeArrayPools != nil {
+		return "", ErrGuestHugeHostSourceRequired
+	}
 	if discovered.Instance.ComputeInstanceID != q.Identity.ComputeInstanceID || discovered.OwnerEpoch != m.Owner.Epoch || view.Identity != q.Identity || view.IssuerFloorEpoch != m.Owner.Epoch || qualificationNormalProtocolMatches(r, view) != nil || view.ArrayAuthorityProtocolVersion != 1 || view.Birth == nil {
 		return "", fmt.Errorf("Root identity, original birth or current owner changed")
 	}

@@ -29,8 +29,9 @@ import (
 var ErrGuestHugePhysicalSourceRequired = errors.New("independent Guest HugeTLB migration and settlement source required")
 
 type QualifiedIntent struct {
-	VMMemoryBytes        control.Uint64 `json:"vm_memory_bytes"`
-	NormalMemoryMaxBytes control.Uint64 `json:"normal_memory_max_bytes,omitempty"`
+	HugePools            []resourceguard.HugePool `json:"huge_pools,omitempty"`
+	VMMemoryBytes        control.Uint64           `json:"vm_memory_bytes"`
+	NormalMemoryMaxBytes control.Uint64           `json:"normal_memory_max_bytes,omitempty"`
 }
 type CollectorConfig struct {
 	CacheAllocationBase *budget.QualificationSource `json:"cache_allocation_base,omitempty"`
@@ -52,11 +53,14 @@ func (c CollectorConfig) Validate() error {
 	if e := c.validateCacheCollection(); e != nil {
 		return e
 	}
-	if (c.ProtocolVersion != 1 && c.ProtocolVersion != 2) || control.ValidateID(c.Binding.Namespace, "namespace") != nil || control.ValidateID(c.Binding.Name, "VM name") != nil || control.ValidateID(string(c.Binding.VMUID), "VM UID") != nil || control.ValidateIncarnation(c.Binding.Incarnation) != nil || control.ValidateID(c.NodeName, "Node name") != nil || control.ValidateID(c.NodeUID, "Node UID") != nil || c.TimeoutSeconds < 1 || c.TimeoutSeconds > 120 || len(c.Targets) < 1 || len(c.Targets) > 32 || !filepath.IsAbs(c.OutputDirectory) || filepath.Clean(c.OutputDirectory) != c.OutputDirectory || c.OutputDirectory == "/" {
+	if (c.ProtocolVersion != 1 && c.ProtocolVersion != 2 && c.ProtocolVersion != 3) || control.ValidateID(c.Binding.Namespace, "namespace") != nil || control.ValidateID(c.Binding.Name, "VM name") != nil || control.ValidateID(string(c.Binding.VMUID), "VM UID") != nil || control.ValidateIncarnation(c.Binding.Incarnation) != nil || control.ValidateID(c.NodeName, "Node name") != nil || control.ValidateID(c.NodeUID, "Node UID") != nil || c.TimeoutSeconds < 1 || c.TimeoutSeconds > 120 || len(c.Targets) < 1 || len(c.Targets) > 32 || !filepath.IsAbs(c.OutputDirectory) || filepath.Clean(c.OutputDirectory) != c.OutputDirectory || c.OutputDirectory == "/" {
 		return fmt.Errorf("fixed original collector binding, exact targets, finite timeout and private output directory required")
 	}
 	var previous control.Uint64
 	for _, target := range c.Targets {
+		if err := target.validateHugeIntent(c.ProtocolVersion); err != nil {
+			return err
+		}
 		if target.VMMemoryBytes <= previous {
 			return fmt.Errorf("collector targets must be exact increasing VM sizes")
 		}
@@ -77,7 +81,7 @@ func (c *CollectorConfig) UnmarshalJSON(raw []byte) error {
 	if e := json.Unmarshal(raw, &fields); e != nil {
 		return e
 	}
-	if p.ProtocolVersion == 1 {
+	if p.ProtocolVersion == 1 || p.ProtocolVersion == 3 {
 		for _, field := range []string{"cache_allocation_base", "cache_targets", "cache_transitions"} {
 			if _, present := fields[field]; present {
 				return fmt.Errorf("legacy collector cannot carry cache source fields")
@@ -175,7 +179,16 @@ func qualifiedTargets(a resourceguard.GuestQualificationArtifact, floors map[con
 			return nil, fmt.Errorf("exact target usable floor unavailable")
 		}
 		limits := a.CurrentLimits
-		limits.HugePools = append([]resourceguard.HugePool(nil), limits.HugePools...)
+		pools := limits.HugePools
+		if a.GuestHugeRoot != nil {
+			if err := intent.validateHugeIntent(3); err != nil {
+				return nil, err
+			}
+			pools = intent.HugePools
+		} else if intent.HugePools != nil {
+			return nil, fmt.Errorf("explicit pool target has no original Guest source")
+		}
+		limits.HugePools = append([]resourceguard.HugePool(nil), pools...)
 		if intent.NormalMemoryMaxBytes != 0 {
 			limits.MemoryMaxBytes = intent.NormalMemoryMaxBytes
 		}
@@ -296,12 +309,16 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 	if e != nil {
 		return report, bundle, &collectionFailure{"gather_guest_root", e}
 	}
-	if view.Actual.HugeArrayPools != nil {
-		if _, err := view.GuestHugeSourceSHA(); err != nil {
-			return report, bundle, &collectionFailure{"gather_guest_huge_root", err}
+	huge := view.Actual.HugeArrayPools != nil
+	if huge || c.config.ProtocolVersion == 3 {
+		if !huge || c.config.ProtocolVersion != 3 || view.GuestQualification == nil || view.GuestQualification.GuestHugeRoot == nil ||
+			view.GuestQualificationUnavailable != nil || view.GuestQualification.MatchView(view) != nil {
+			return report, bundle, &collectionFailure{"gather_guest_huge_physical", ErrGuestHugePhysicalSourceRequired}
 		}
-		return report, bundle, &collectionFailure{"gather_guest_huge_physical",
-			ErrGuestHugePhysicalSourceRequired}
+		pg := view.GuestQualification.GuestHugeRoot.PGBootID
+		if model.PGInstance == nil || model.PGInstance.PGBootID != pg || discovered.Instance.PGBootID != pg {
+			return report, bundle, &collectionFailure{"gather_guest_huge_root", ErrGuestHugePhysicalSourceRequired}
+		}
 	}
 	if view.GuestQualification == nil || view.GuestQualificationUnavailable != nil {
 		return report, bundle, fmt.Errorf("original Guest qualification source unavailable; old state success is not qualification")
@@ -400,6 +417,16 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 	targets, e := qualifiedTargets(a, floors, c.config.Targets)
 	if e != nil {
 		return report, bundle, e
+	}
+	if huge {
+		limits := make([]resourceguard.Limits, len(targets))
+		for index := range targets {
+			limits[index] = targets[index].Limits
+		}
+		if err := a.ValidateGuestHugeQualificationTargets(runtimeRaw, limits); err != nil {
+			return report, bundle, &collectionFailure{"gather_guest_huge_targets", err}
+		}
+		return report, bundle, &collectionFailure{"gather_guest_huge_host", ErrGuestHugeHostSourceRequired}
 	}
 	node, e := c.core.Nodes().Get(ctx, c.config.NodeName, metav1.GetOptions{})
 	if e != nil {

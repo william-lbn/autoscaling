@@ -12,7 +12,7 @@ import (
 )
 
 func (c CollectorConfig) validateCacheCollection() error {
-	if c.ProtocolVersion == 1 {
+	if c.ProtocolVersion == 1 || c.ProtocolVersion == 3 {
 		if c.CacheAllocationBase != nil || c.CacheTargets != nil || c.CacheTransitions != nil {
 			return fmt.Errorf("legacy collector cannot select cache allocation")
 		}
@@ -54,7 +54,7 @@ func (c *Collector) Collect(ctx context.Context) (Collection, error) {
 	if c == nil || c.config.Validate() != nil {
 		return Collection{}, fmt.Errorf("collector fixed source unavailable")
 	}
-	if c.config.ProtocolVersion == 1 {
+	if c.config.ProtocolVersion == 1 || c.config.ProtocolVersion == 3 {
 		return c.collectBase(ctx)
 	}
 	return c.CollectNormalAllocation(ctx, *c.config.CacheAllocationBase, c.config.CacheTargets, c.config.CacheTransitions)
@@ -65,7 +65,7 @@ func (c *Collector) CollectNormalAllocation(ctx context.Context, source budget.Q
 	if c == nil || ctx == nil || ctx.Err() != nil || source.Validate() != nil {
 		return zero, fmt.Errorf("original normal cache collector unavailable")
 	}
-	if c.config.Validate() != nil || c.config.ProtocolVersion == 2 && (c.config.CacheAllocationBase == nil || *c.config.CacheAllocationBase != source) {
+	if c.config.ProtocolVersion == 3 || c.config.Validate() != nil || c.config.ProtocolVersion == 2 && (c.config.CacheAllocationBase == nil || *c.config.CacheAllocationBase != source) {
 		return zero, fmt.Errorf("cache collector fixed original Base differs")
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(c.config.TimeoutSeconds)*time.Second)

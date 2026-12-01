@@ -166,7 +166,7 @@ func collectQualification(ctx context.Context, collect func(context.Context) (qu
 		// is verified. The frozen limits cannot change by repeating this read.
 		if err == nil || !automatic || ctx.Err() != nil || apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) ||
 			errors.Is(err, qualificationissuer.ErrOutsideBudgetBelowProof) || errors.Is(err, qualificationissuer.ErrTargetBudgetAboveUsableMemory) ||
-			errors.Is(err, qualificationissuer.ErrGuestHugePhysicalSourceRequired) {
+			errors.Is(err, qualificationissuer.ErrGuestHugePhysicalSourceRequired) || errors.Is(err, qualificationissuer.ErrGuestHugeHostSourceRequired) {
 			return result, err
 		}
 		timer := time.NewTimer(time.Second)
@@ -248,6 +248,8 @@ func main() {
 			reason = "outside_budget_below_proof"
 		case errors.Is(err, qualificationissuer.ErrTargetBudgetAboveUsableMemory):
 			reason = "target_budget_above_usable_memory"
+		case errors.Is(err, qualificationissuer.ErrGuestHugeHostSourceRequired):
+			reason = "guest_huge_host_source_required"
 		case errors.Is(err, qualificationissuer.ErrGuestHugePhysicalSourceRequired):
 			reason = "guest_huge_physical_source_required"
 		case errors.Is(err, context.DeadlineExceeded):
