@@ -25,6 +25,9 @@ import (
 
 // QualifiedIntent只是Root保护配置里的确切目标，不提供Guest usable/Outside证明。
 // 原Root在实际normal动作时仍独立核PG完成事实、P/A/F/I及完整cap事务。
+// A settled Root pool does not cover allocator migration or delayed physical release.
+var ErrGuestHugePhysicalSourceRequired = errors.New("independent Guest HugeTLB migration and settlement source required")
+
 type QualifiedIntent struct {
 	VMMemoryBytes        control.Uint64 `json:"vm_memory_bytes"`
 	NormalMemoryMaxBytes control.Uint64 `json:"normal_memory_max_bytes,omitempty"`
@@ -292,6 +295,13 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 	discovered, view, e := c.root.Read(ctx, b)
 	if e != nil {
 		return report, bundle, &collectionFailure{"gather_guest_root", e}
+	}
+	if view.Actual.HugeArrayPools != nil {
+		if _, err := view.GuestHugeSourceSHA(); err != nil {
+			return report, bundle, &collectionFailure{"gather_guest_huge_root", err}
+		}
+		return report, bundle, &collectionFailure{"gather_guest_huge_physical",
+			ErrGuestHugePhysicalSourceRequired}
 	}
 	if view.GuestQualification == nil || view.GuestQualificationUnavailable != nil {
 		return report, bundle, fmt.Errorf("original Guest qualification source unavailable; old state success is not qualification")

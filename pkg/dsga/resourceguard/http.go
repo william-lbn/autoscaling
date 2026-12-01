@@ -282,7 +282,19 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// 沿原认证GET state携带可选只读能力，无新路由/令牌/执行动作。
 		// 不可用不能伪装成资格成功，也不能破坏旧state本身的有效观察。
-		if err == nil && h.source.Config.ExecutionModel == TrustedControllerExecutionModel {
+		if err == nil && h.source.Config.ExecutionModel == TrustedControllerExecutionModel && state.Actual.HugeArrayPools != nil {
+			if observe, ok := h.guard.(interface {
+				ObserveMigrationIdle(context.Context) (MigrationIdleReadback, error)
+			}); ok {
+				idle, readErr := observe.ObserveMigrationIdle(r.Context())
+				if readErr == nil && idle.matchHugeView(state) == nil {
+					state.GuestHugeReadback = &idle
+					if raw, marshalErr := json.Marshal(state); marshalErr != nil || len(raw) > 32*1024 {
+						state.GuestHugeReadback = nil
+					}
+				}
+			}
+		} else if err == nil && h.source.Config.ExecutionModel == TrustedControllerExecutionModel {
 			observe, ok := h.guard.(interface {
 				InspectGuestQualificationArtifact(context.Context) (GuestQualificationArtifact, error)
 			})

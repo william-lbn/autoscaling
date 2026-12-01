@@ -255,6 +255,12 @@ func migrationIdleArrayHistoryLocked(s *lockedState, b *arrayGuardBinding, id Id
 			if e != nil || done == nil || intent.Birth != b.original.birthRef || intent.ResourceFloor > floor {
 				return "", migrationIdleUnknown(fmt.Errorf("original array RPC pending/source differs: %v", e))
 			}
+			source := b.original.pending.Source
+			if (intent.ProtocolVersion == 2) != !source.Policy.ArrayProvider.empty() ||
+				intent.ProtocolVersion == 2 && (intent.HugeAdmission.Identity != id || intent.HugeAdmission.PolicySHA256 != source.PolicySHA256 ||
+					intent.HugeAdmission.PostgresGID != source.Policy.ArrayProvider.HugetlbShmGroupGID) {
+				return "", migrationIdleUnknown(fmt.Errorf("original HugeTLB RPC source does not bind the active Guest"))
+			}
 			if _, ok := b.rpc.durable.Load(w); !ok {
 				return "", migrationIdleUnknown(fmt.Errorf("original array RPC lacks this Guard durability witness"))
 			}

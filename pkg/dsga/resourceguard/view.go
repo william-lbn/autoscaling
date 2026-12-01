@@ -84,9 +84,15 @@ type View struct {
 	// 可选只读能力v1；旧Guest保持省略，新发布者缺项或unavailable必须failclosed。
 	GuestQualification            *GuestQualificationArtifact    `json:"guest_qualification,omitempty"`
 	GuestQualificationUnavailable *GuestQualificationUnavailable `json:"guest_qualification_unavailable,omitempty"`
+	GuestHugeReadback             *MigrationIdleReadback         `json:"guest_huge_readback,omitempty"`
 }
 
 func (v View) Validate() error {
+	if v.GuestHugeReadback != nil {
+		if v.GuestQualification != nil || v.GuestHugeReadback.matchHugeView(v) != nil {
+			return fmt.Errorf("original HugeTLB readback changed or conflicts with the normal qualification")
+		}
+	}
 	if v.GuestQualification != nil && v.GuestQualificationUnavailable != nil {
 		return fmt.Errorf("Guest qualification response has conflicting availability")
 	}
@@ -115,6 +121,9 @@ func (v *View) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	next := View(p)
+	if !hugeArrayRPCField(b, "guest_huge_readback", next.GuestHugeReadback != nil) {
+		return fmt.Errorf("original HugeTLB readback cannot be null")
+	}
 	if err := next.Validate(); err != nil {
 		return err
 	}

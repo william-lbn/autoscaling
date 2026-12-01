@@ -265,6 +265,12 @@ func (g *Guard) normalQuotaArraysLocked(ctx context.Context, state *lockedState,
 	if validateNativeArrayHelperPolicy(policy, true) != nil {
 		return 0, 0, normalQuotaFailure(3240, ErrUnknown)
 	}
+	if !policy.ArrayProvider.empty() {
+		if e := g.checkHugeQuotaArraysLocked(r, o.pending.Source, v, current.request, before.Arrays.MemoryMaxBytes); e != nil {
+			return 0, 0, normalQuotaFailure(3240, e)
+		}
+		return before.Arrays.MemoryMaxBytes, control.Uint64(current.request.MappingGeneration), nil
+	}
 	if v.ProtocolVersion == 3 {
 		// 原类型已由NativeBirth完整解码/审核；只读挑出明确新profile，不能旧1隐式升级。
 		raw, e := json.Marshal(policy)

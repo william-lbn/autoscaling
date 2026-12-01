@@ -19,19 +19,21 @@ import (
 // RPC级意图与helper四链分别持久。helper退出不等于PG已经发布H/gen；本记录
 // 只允许相同原报文回读原结果，决不重跑未确认的populate，也不签normal许可。
 type arrayRPCIntent struct {
-	ProtocolVersion   uint32         `json:"protocol_version"`
-	Scope             string         `json:"scope"`
-	Nonce             string         `json:"nonce"`
-	Birth             NativeBirthRef `json:"birth"`
-	RegistrationNonce string         `json:"registration_nonce"`
-	RequestHex        string         `json:"request_hex"`
-	RequestSHA256     string         `json:"request_sha256"`
-	ResourceFloor     control.Uint64 `json:"resource_floor"`
+	ProtocolVersion   uint32                `json:"protocol_version"`
+	Scope             string                `json:"scope"`
+	Nonce             string                `json:"nonce"`
+	Birth             NativeBirthRef        `json:"birth"`
+	RegistrationNonce string                `json:"registration_nonce"`
+	RequestHex        string                `json:"request_hex"`
+	RequestSHA256     string                `json:"request_sha256"`
+	ResourceFloor     control.Uint64        `json:"resource_floor"`
+	HugeAdmission     hugeArrayRPCAdmission `json:"huge_admission,omitempty,omitzero"`
 }
 type arrayRPCComplete struct {
-	ProtocolVersion uint32   `json:"protocol_version"`
-	IntentSHA256    string   `json:"intent_sha256"`
-	HelperNonces    []string `json:"helper_nonces"`
+	ProtocolVersion uint32                  `json:"protocol_version"`
+	IntentSHA256    string                  `json:"intent_sha256"`
+	HelperNonces    []string                `json:"helper_nonces"`
+	HugeAfter       HugeArrayHstateEvidence `json:"huge_after,omitempty,omitzero"`
 }
 type arrayRPCWitness struct {
 	StateDevice, StateInode, LockDevice, LockInode uint64
@@ -57,8 +59,13 @@ func arrayRPCRead(s *lockedState, key string) (arrayRPCIntent, *arrayRPCComplete
 	if e != nil {
 		return fail(e)
 	}
-	if control.UnmarshalObject(raw, &intent) != nil || intent.ProtocolVersion != 1 || intent.Scope != "original-four-array-rpc-v1" || intent.RequestSHA256 != key || intent.Birth.validate() != nil || intent.ResourceFloor == 0 {
+	if control.UnmarshalObject(raw, &intent) != nil || intent.RequestSHA256 != key || intent.Birth.validate() != nil || intent.ResourceFloor == 0 {
 		return fail(fmt.Errorf("array RPC original intent invalid"))
+	}
+	huge := intent.ProtocolVersion == 2 && intent.Scope == hugeArrayRPCScope
+	normal := intent.ProtocolVersion == 1 && intent.Scope == "original-four-array-rpc-v1"
+	if (!normal && !huge) || !hugeArrayRPCField(raw, "huge_admission", huge) {
+		return fail(fmt.Errorf("array RPC original capacity envelope differs"))
 	}
 	if _, e = nativeBirthDigest(intent.Nonce); e != nil {
 		return fail(e)
@@ -73,6 +80,9 @@ func arrayRPCRead(s *lockedState, key string) (arrayRPCIntent, *arrayRPCComplete
 	q, e := decodeArrayRegistryWire(packet)
 	if e != nil || q.Op != arrayRegistryPopulate || hex.EncodeToString(q.RegistrationNonce[:]) != intent.RegistrationNonce {
 		return fail(fmt.Errorf("array RPC original wire invalid"))
+	}
+	if huge && intent.HugeAdmission.validate(q.Bytes, q.Ranges[q.Array].Page) != nil {
+		return fail(fmt.Errorf("array RPC original HugeTLB admission differs from the mapped range"))
 	}
 	witness.Nonce = intent.Nonce
 	witness.SHA[0] = physicalDigest(raw)
@@ -89,8 +99,11 @@ func arrayRPCRead(s *lockedState, key string) (arrayRPCIntent, *arrayRPCComplete
 		return fail(e)
 	}
 	var complete arrayRPCComplete
-	if control.UnmarshalObject(raw, &complete) != nil || complete.ProtocolVersion != 1 || complete.IntentSHA256 != witness.SHA[0] || len(complete.HelperNonces) == 0 || len(complete.HelperNonces) > 8192 {
+	if control.UnmarshalObject(raw, &complete) != nil || complete.ProtocolVersion != intent.ProtocolVersion || complete.IntentSHA256 != witness.SHA[0] || len(complete.HelperNonces) == 0 || len(complete.HelperNonces) > 8192 {
 		return fail(fmt.Errorf("array RPC completion differs"))
+	}
+	if !hugeArrayRPCField(raw, "huge_after", huge) || huge && intent.HugeAdmission.observe(complete.HugeAfter) != nil {
+		return fail(fmt.Errorf("array RPC completion lacks original HugeTLB readback"))
 	}
 	seen := map[string]bool{}
 	for _, nonce := range complete.HelperNonces {
@@ -303,7 +316,16 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 		if e != nil {
 			return e
 		}
+		if base.huge() != (prior.ProtocolVersion == 2) {
+			return errors.Join(ErrUnknown, fmt.Errorf("array RPC original memory domain differs"))
+		}
+		if base.huge() && (prior.HugeAdmission.Identity != r.Identity || prior.HugeAdmission.PolicySHA256 != s.source.binding.PolicySHA256 ||
+			prior.HugeAdmission.PostgresGID != s.source.binding.Policy.ArrayProvider.HugetlbShmGroupGID) {
+			return errors.Join(ErrUnknown, fmt.Errorf("array RPC original HugeTLB source differs"))
+		}
 		expected.Nonce = prior.Nonce
+		expected.ProtocolVersion, expected.Scope = prior.ProtocolVersion, prior.Scope
+		expected.HugeAdmission = prior.HugeAdmission
 		if e = b.rpc.known(state, key, expected); e != nil {
 			return e
 		}
@@ -326,6 +348,18 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 		return e
 	}
 	expected.Nonce = nonce
+	if base.huge() {
+		observation, provider, e := s.hugeArrayRPCObservation(r, limits, uint64(base.ArrayPageBytes))
+		if e != nil {
+			return e
+		}
+		expected.ProtocolVersion, expected.Scope = 2, hugeArrayRPCScope
+		expected.HugeAdmission = hugeArrayRPCAdmission{PolicySHA256: provider.PolicySHA256, Identity: r.Identity,
+			PostgresGID: provider.PostgresGID, Bytes: control.Uint64(q.Bytes), Before: observation}
+		if e = expected.HugeAdmission.validate(q.Bytes, q.Ranges[q.Array].Page); e != nil {
+			return e
+		}
+	}
 	intentRaw, e := json.Marshal(expected)
 	if e != nil {
 		return e
@@ -353,7 +387,7 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 	if chunk == 0 {
 		return errors.Join(ErrUnknown, fmt.Errorf("original helper AS has no array span"))
 	}
-	complete := arrayRPCComplete{ProtocolVersion: 1, IntentSHA256: physicalDigest(intentRaw)}
+	complete := arrayRPCComplete{ProtocolVersion: expected.ProtocolVersion, IntentSHA256: physicalDigest(intentRaw)}
 	for offset, left := q.Offset, q.Bytes; left > 0; {
 		length := left
 		if length > chunk {
@@ -373,6 +407,14 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 		offset += length
 		left -= length
 	}
+	if base.huge() {
+		observation, provider, e := s.hugeArrayRPCObservation(r, limits, uint64(base.ArrayPageBytes))
+		if e != nil || provider.PolicySHA256 != expected.HugeAdmission.PolicySHA256 || provider.PostgresGID != expected.HugeAdmission.PostgresGID ||
+			expected.HugeAdmission.observe(observation) != nil {
+			return errors.Join(ErrUnknown, e, fmt.Errorf("original HugeTLB RPC after-state is unconfirmed"))
+		}
+		complete.HugeAfter = observation
+	}
 	doneRaw, e := json.Marshal(complete)
 	if e != nil {
 		return e
@@ -387,4 +429,26 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 		o.current.startup[q.Array] = true
 	}
 	return arrayRegistryPIDFDAlive(pidfd)
+}
+
+// Read from the original Guest kernel and Root limits while holding its resource lock.
+// This observes an allocation RPC only. PG publish, delayed release and Host settlement
+// depend on their separate operation evidence.
+func (s *arrayNativeServices) hugeArrayRPCObservation(r *record, limits Limits, page uint64) (HugeArrayHstateEvidence, *HugeArrayPoolsEvidence, error) {
+	zero := HugeArrayHstateEvidence{}
+	stage := r.Bootstrap.GuestPagePool
+	if stage == nil || stage.Policy.ResourceSourceSHA256 != s.source.binding.Policy.ResourceSourceSHA256 {
+		return zero, nil, errors.Join(ErrUnknown, fmt.Errorf("original HugeTLB Guest pool stage missing"))
+	}
+	actual, err := s.guard.kernel.ReadBounds(r.Identity, limits)
+	if err != nil || actual.matchesLimits(r.Identity, limits) != nil ||
+		actual.HugeArrayPools == nil || actual.HugeArrayPools.PolicySHA256 != s.source.binding.PolicySHA256 {
+		return zero, nil, errors.Join(ErrUnknown, err, fmt.Errorf("original HugeTLB RPC hstate or cgroup is unconfirmed"))
+	}
+	for _, h := range actual.HugeArrayPools.Pools {
+		if uint64(h.PageSizeKB) == page/1024 {
+			return h, actual.HugeArrayPools, nil
+		}
+	}
+	return zero, nil, errors.Join(ErrUnknown, fmt.Errorf("original HugeTLB allocation hstate unavailable"))
 }
