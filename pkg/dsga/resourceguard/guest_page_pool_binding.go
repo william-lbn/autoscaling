@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
-	"math"
 	"reflect"
 )
 
@@ -124,6 +123,16 @@ func validateGuestPagePoolNativeRuntime(raw []byte, source SourceConfig, policy 
 // 创建侧只核同原NativeBirth模板的四数组初值覆盖；bootstrap_buffer_bytes是buffer
 // 数据域，不能再与normal MemoryMax比较。完整Guest上界仍须由调用方另核一次。
 func ValidateGuestPagePoolBootstrapBuffers(templatesRaw []byte, limits Limits, bufferBytes uint64) error {
+	return validateGuestPagePoolBuffers(templatesRaw, limits, bufferBytes, true)
+}
+
+// ValidateGuestPagePoolTargetBuffers checks the separately rounded physical
+// extents of all four native arrays against the selected target's whole pool.
+func ValidateGuestPagePoolTargetBuffers(templatesRaw []byte, limits Limits, bufferBytes uint64) error {
+	return validateGuestPagePoolBuffers(templatesRaw, limits, bufferBytes, false)
+}
+
+func validateGuestPagePoolBuffers(templatesRaw []byte, limits Limits, bufferBytes uint64, birth bool) error {
 	t, e := parseRuntimePolicyTemplates(templatesRaw)
 	if e != nil || t.ProtocolVersion != 2 || t.GuestPagePool == nil || t.GuestPagePool.Validate() != nil || bufferBytes == 0 {
 		return fmt.Errorf("original Guest page-pool bootstrap template incomplete")
@@ -138,10 +147,14 @@ func ValidateGuestPagePoolBootstrapBuffers(templatesRaw []byte, limits Limits, b
 			return e
 		}
 		p := nativeBirthPolicy(v)
-		if p.ProtocolVersion != 2 || p.ArrayProvider.empty() || p.ElementBytes[1] == 0 || p.StartupBuffers == 0 || p.StartupBuffers > p.MaxBuffers || uint64(p.StartupBuffers) > math.MaxUint64/p.ElementBytes[1] || uint64(p.StartupBuffers)*p.ElementBytes[1] != bufferBytes {
+		if p.ProtocolVersion != 2 || p.ArrayProvider.empty() || p.ElementBytes[1] == 0 || p.StartupBuffers == 0 || p.StartupBuffers > p.MaxBuffers || bufferBytes%p.ElementBytes[1] != 0 {
 			return fmt.Errorf("native bootstrap buffers differ from original four-array geometry")
 		}
-		return p.ArrayProvider.validateBudget(p.StartupBuffers, p.ElementBytes, limits)
+		count := bufferBytes / p.ElementBytes[1]
+		if count < uint64(p.StartupBuffers) || count > uint64(p.MaxBuffers) || birth && count != uint64(p.StartupBuffers) {
+			return fmt.Errorf("native target buffers outside original physical geometry")
+		}
+		return p.ArrayProvider.validateBudget(uint32(count), p.ElementBytes, limits)
 	}
 	return fmt.Errorf("original NativeBirth2 template absent")
 }

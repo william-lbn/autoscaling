@@ -45,6 +45,17 @@ func TestGuestHugeRuntime4UsesExactKernelAndOriginalPoolStage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, build, plan.KernelBuildReference())
 	require.True(t, plan.guestPagePool.enabled())
+	require.True(t, plan.SupportsOrdinaryHostMemoryOrigin())
+	require.NoError(t, ValidateGuestHugeCreationTemplates(document.PolicyTemplatesJSON))
+	damaged := plan
+	damaged.build.KernelNotesSHA256 = damaged.build.KernelConfigSHA256
+	require.False(t, damaged.SupportsOrdinaryHostMemoryOrigin())
+	damaged = plan
+	damaged.guestPagePool = guestPagePoolEffectivePolicy{}
+	require.False(t, damaged.SupportsOrdinaryHostMemoryOrigin())
+	damaged = plan
+	damaged.initialWALFamily = "other"
+	require.False(t, damaged.SupportsOrdinaryHostMemoryOrigin())
 	source, err := document.Source()
 	require.NoError(t, err)
 	require.NoError(t, normalImmutableBoundsTarget(plan, source, source.Limits))

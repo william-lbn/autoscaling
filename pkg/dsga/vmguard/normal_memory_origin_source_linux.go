@@ -482,9 +482,7 @@ func normalMemoryHostPlan(raw []byte, source initialBootSource) (resourceguard.R
 	if e != nil {
 		return zero, e
 	}
-	legacy := plan.ProfileID() == bootprotocol.NormalMemoryOriginProfileID && plan.ProtocolVersion() == 1
-	metadata := plan.ProfileID() == bootprotocol.NormalMemoryOriginMetadataProfileID && plan.ProtocolVersion() == 2 && plan.KernelPreparationProtocolVersion() == 2 && plan.MemoryOriginProtocolVersion() == 2 && plan.InitialWALFamily() == "initial8-kernel-prep-userns-v2" && plan.KernelBuildReference().KernelArtifactSHA256 == bootprotocol.NormalMemoryOriginMetadataKernelSHA256
-	if !plan.Enabled() || !(legacy || metadata) || plan.KernelBuildReference().KernelArtifactSHA256 != source.KernelBuildSHA256 || plan.ResourceSourceSHA256() != source.ResourceSHA256 {
+	if !plan.SupportsOrdinaryHostMemoryOrigin() || plan.KernelBuildReference().KernelArtifactSHA256 != source.KernelBuildSHA256 || plan.ResourceSourceSHA256() != source.ResourceSHA256 {
 		return zero, fmt.Errorf("memory protocol differs from original full source")
 	}
 	v := plan.MemoryOriginProtocolVersion()
