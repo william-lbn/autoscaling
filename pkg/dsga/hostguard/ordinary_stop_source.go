@@ -54,27 +54,28 @@ type OrdinaryStopPodFacts struct {
 }
 
 type OrdinaryStopProbe struct {
-	NodeName       string                `json:"node_name"`
-	NodeUID        string                `json:"node_uid"`
-	BootBefore     string                `json:"boot_before"`
-	BootAfter      string                `json:"boot_after"`
-	APINodeBefore  OrdinaryStopNodeFacts `json:"api_node_before"`
-	APINodeAfter   OrdinaryStopNodeFacts `json:"api_node_after"`
-	Kubelet        OrdinaryStopKubelet   `json:"kubelet"`
-	SelfPID        uint32                `json:"self_pid"`
-	SelfNS         OrdinaryStopNS        `json:"self_ns"`
-	InitNS         OrdinaryStopNS        `json:"init_ns"`
-	KubeletNS      OrdinaryStopNS        `json:"kubelet_ns"`
-	Mount          OrdinaryStopMount     `json:"mount"`
-	Runtime        OrdinaryStopRuntime   `json:"runtime"`
-	CgroupDirs     []string              `json:"cgroup_dirs"`
-	WalkErrors     []string              `json:"walk_errors"`
-	WalkTruncated  bool                  `json:"walk_truncated"`
-	ProcEnumerated []uint32              `json:"proc_enumerated"`
-	Processes      []OrdinaryStopProcess `json:"processes"`
-	ProcErrors     []string              `json:"proc_errors"`
-	Issues         []string              `json:"issues"`
-	Live           OrdinaryStopLive      `json:"live"`
+	RuntimeIdentity *NodeStopRuntimeObservation `json:"runtime_identity,omitempty"`
+	NodeName        string                      `json:"node_name"`
+	NodeUID         string                      `json:"node_uid"`
+	BootBefore      string                      `json:"boot_before"`
+	BootAfter       string                      `json:"boot_after"`
+	APINodeBefore   OrdinaryStopNodeFacts       `json:"api_node_before"`
+	APINodeAfter    OrdinaryStopNodeFacts       `json:"api_node_after"`
+	Kubelet         OrdinaryStopKubelet         `json:"kubelet"`
+	SelfPID         uint32                      `json:"self_pid"`
+	SelfNS          OrdinaryStopNS              `json:"self_ns"`
+	InitNS          OrdinaryStopNS              `json:"init_ns"`
+	KubeletNS       OrdinaryStopNS              `json:"kubelet_ns"`
+	Mount           OrdinaryStopMount           `json:"mount"`
+	Runtime         OrdinaryStopRuntime         `json:"runtime"`
+	CgroupDirs      []string                    `json:"cgroup_dirs"`
+	WalkErrors      []string                    `json:"walk_errors"`
+	WalkTruncated   bool                        `json:"walk_truncated"`
+	ProcEnumerated  []uint32                    `json:"proc_enumerated"`
+	Processes       []OrdinaryStopProcess       `json:"processes"`
+	ProcErrors      []string                    `json:"proc_errors"`
+	Issues          []string                    `json:"issues"`
+	Live            OrdinaryStopLive            `json:"live"`
 }
 
 type OrdinaryStopNodeFacts struct {
@@ -241,7 +242,7 @@ func ordinaryID(id string) bool { return retirementDigest(id) }
 func (v OrdinaryStopSource) Validate() error {
 	validPlacement := v.Scope == OrdinaryStopScope && ordinaryPlacement(v.Placement) ||
 		managedNodeStopScope(v.Scope) && managedPreBirthPlacement(v.Placement)
-	if v.ProtocolVersion != 1 || v.Binding.Validate() != nil || control.ValidateIncarnation(v.Origin) != nil || !validPlacement {
+	if v.validateRuntimeIdentity() != nil || v.Binding.Validate() != nil || control.ValidateIncarnation(v.Origin) != nil || !validPlacement {
 		return fmt.Errorf("ordinary stop source changed original allocation domain")
 	}
 	b, a, p := v.Before, v.After, v.Probe
@@ -259,7 +260,7 @@ func (v OrdinaryStopSource) Validate() error {
 		return fmt.Errorf("ordinary stop original Node capture changed")
 	}
 	k := p.Kubelet
-	if k.PID == 0 || k.BirthBefore == 0 || k.BirthBefore != k.BirthAfter || k.Exe != "/usr/local/bin/kubelet" || !retirementDigest(k.ExeSHA256) || k.Version != "Kubernetes v1.31.2" || (k.Endpoint != "unix:///run/containerd/containerd.sock" && k.Endpoint != "unix:///var/run/containerd/containerd.sock") || k.ResolvedSocket != "/run/containerd/containerd.sock" {
+	if k.PID == 0 || k.BirthBefore == 0 || k.BirthBefore != k.BirthAfter || !retirementDigest(k.ExeSHA256) {
 		return fmt.Errorf("ordinary stop trusted kubelet/runtime capture is incomplete")
 	}
 	if p.SelfPID == 0 || p.SelfNS.PID == 0 || p.SelfNS.Mount == 0 || p.SelfNS.Cgroup == 0 || p.SelfNS != p.InitNS || p.SelfNS != p.KubeletNS || p.Mount.Root != "/" || p.Mount.Point != "/sys/fs/cgroup" || p.Mount.FSType != "cgroup2" {
@@ -351,7 +352,8 @@ func (v OrdinaryStopSource) Validate() error {
 }
 func ordinaryFactsMatch(v OrdinaryStopSource, pod *core.Pod) error {
 	validPod := v.Scope == OrdinaryStopScope && ordinaryPod(pod) ||
-		managedNodeStopScope(v.Scope) && ManagedPreBirthEvictedPod(pod, v.Placement)
+		v.Scope == UnpublishedBootStopScope && ManagedPreBirthEvictedPod(pod, v.Placement) ||
+		v.Scope == ManagedPreBirthStopScope && ManagedPreBirthNodeStopPod(pod, v.Placement)
 	if !validPod || v.After.Namespace != pod.Namespace || v.After.Name != pod.Name || v.After.UID != string(pod.UID) || v.After.NodeName != pod.Spec.NodeName || v.After.Phase != pod.Status.Phase {
 		return fmt.Errorf("ordinary stop original terminal Pod differs")
 	}
@@ -435,6 +437,9 @@ func (s *Store) readNodeStop(ctx context.Context, snapshot *Snapshot, pod *core.
 		!source.Placement.sameOriginal(placement) || source.After.SpecSHA256 != ref.SpecSHA256 ||
 		(managedNodeStopScope(scope) && source.Placement != placement) {
 		return none, fmt.Errorf("ordinary stop source changed original Host allocation")
+	}
+	if err := s.inspectConfiguredNodeStop(source, snapshot, pod); err != nil {
+		return none, err
 	}
 	if err := ordinaryFactsMatch(source, pod); err != nil {
 		return none, err

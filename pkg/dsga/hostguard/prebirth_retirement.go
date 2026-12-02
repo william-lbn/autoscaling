@@ -3,7 +3,6 @@ package hostguard
 import (
 	"fmt"
 	core "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // PreBirthStop把未发布出生来源的独立终态关闭绑定到原VM日志，不伪造Runner
@@ -46,18 +45,7 @@ func PreBirthTerminalPod(pod *core.Pod) error {
 // ManagedPreBirthEvictedPod verifies the immutable Pod identity for the
 // separate trusted Node stop source. The Node source proves physical absence.
 func ManagedPreBirthEvictedPod(pod *core.Pod, p Placement) bool {
-	if pod == nil || pod.ResourceVersion == "" || pod.DeletionTimestamp == nil ||
-		pod.Spec.RestartPolicy != core.RestartPolicyNever || pod.Status.Phase != core.PodFailed ||
-		pod.Status.Reason != "Evicted" || pod.Spec.NodeName == "" ||
-		len(pod.Spec.EphemeralContainers) != 0 || len(pod.Status.EphemeralContainerStatuses) != 0 ||
-		len(pod.Spec.Containers) != 1 || pod.Spec.Containers[0].Name != "neonvm-runner" ||
-		pod.Namespace != p.Namespace || pod.Name != p.PodName || string(pod.UID) != p.PodUID ||
-		len(pod.OwnerReferences) != 1 {
-		return false
-	}
-	owner := metav1.GetControllerOf(pod)
-	return owner != nil && owner.APIVersion == "vm.neon.tech/v1" && owner.Kind == "VirtualMachine" &&
-		owner.Name == p.VMName && string(owner.UID) == p.VMUID
+	return originalDeletingManagedPod(pod, p) && pod.Status.Reason == "Evicted"
 }
 
 func managedPreBirthPlacement(p Placement) bool {

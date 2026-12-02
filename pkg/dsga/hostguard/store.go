@@ -40,19 +40,31 @@ var (
 )
 
 type Store struct {
-	core    coreclient.CoreV1Interface
-	coord   coordclient.CoordinationV1Interface
-	binding Binding
-	holder  string
+	stopRuntime *NodeStopRuntimePolicy
+	core        coreclient.CoreV1Interface
+	coord       coordclient.CoordinationV1Interface
+	binding     Binding
+	holder      string
 }
 
 // Store只接受启动流程固定的可信客户端、Node/Lease UID和本进程holder。
 // 不能按远程请求/同名对象临时换绑；Lease选主与Scheduler授予接线由上层完成。
 func NewStore(core coreclient.CoreV1Interface, coord coordclient.CoordinationV1Interface, b Binding, holder string) (*Store, error) {
+	return NewStoreWithStopRuntime(core, coord, b, holder, nil)
+}
+
+func NewStoreWithStopRuntime(core coreclient.CoreV1Interface, coord coordclient.CoordinationV1Interface, b Binding, holder string, policy *NodeStopRuntimePolicy) (*Store, error) {
+	if policy != nil {
+		if err := policy.Validate(); err != nil {
+			return nil, err
+		}
+		copy := *policy
+		policy = &copy
+	}
 	if core == nil || coord == nil || b.Validate() != nil || control.ValidateID(holder, "Host allocator holder") != nil {
 		return nil, fmt.Errorf("host allocator requires original Node/Lease/client/holder")
 	}
-	return &Store{core: core, coord: coord, binding: b, holder: holder}, nil
+	return &Store{core: core, coord: coord, binding: b, holder: holder, stopRuntime: policy}, nil
 }
 
 func LeaseMarker(b Binding) string { return "1:" + string(b.NodeUID) + ":" + b.NodeName }

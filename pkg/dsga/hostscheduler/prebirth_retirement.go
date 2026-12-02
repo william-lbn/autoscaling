@@ -27,7 +27,7 @@ func unusedPreBirthJournal(m journal.Model) bool {
 func (s *Service) preBirthTerminal(ctx context.Context, pod *core.Pod, p hostguard.Placement, expected *hostguard.PreBirthStop, nodeStop bool) (hostguard.PreBirthStop, error) {
 	var none hostguard.PreBirthStop
 	if !p.Managed || p.Settled != nil || p.Barrier != nil ||
-		(nodeStop && !hostguard.ManagedPreBirthEvictedPod(pod, p)) ||
+		(nodeStop && !hostguard.ManagedPreBirthNodeStopPod(pod, p)) ||
 		(!nodeStop && hostguard.PreBirthTerminalPod(pod) != nil) {
 		return none, fmt.Errorf("pre-birth cleanup lacks original unused managed terminal Pod")
 	}

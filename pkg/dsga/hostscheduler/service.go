@@ -99,7 +99,7 @@ func NewWithElectionClient(coreClient coreclient.CoreV1Interface, coord, electio
 			pools := slices.Clone(*n.SystemHugePools)
 			n.SystemHugePools = &pools
 		}
-		store, err := hostguard.NewStore(coreClient, coord, n.Binding, s.holder)
+		store, err := hostguard.NewStoreWithStopRuntime(coreClient, coord, n.Binding, s.holder, n.StopRuntime)
 		if err != nil {
 			return nil, err
 		}

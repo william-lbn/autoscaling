@@ -222,7 +222,7 @@ func retirementPod(pod *core.Pod, r Retirement) error {
 			want = r.ManagedPreBirthStopSource
 		}
 		spec, specErr := OrdinaryPodSpecSHA(pod)
-		if !ManagedPreBirthEvictedPod(pod, p) || err != nil || ref != *want || specErr != nil || spec != ref.SpecSHA256 {
+		if !(r.ProtocolVersion == 4 && ManagedPreBirthNodeStopPod(pod, p) || r.ProtocolVersion == 5 && ManagedPreBirthEvictedPod(pod, p)) || err != nil || ref != *want || specErr != nil || spec != ref.SpecSHA256 {
 			return fmt.Errorf("managed pre-birth Pod or Node stop source changed")
 		}
 	} else {

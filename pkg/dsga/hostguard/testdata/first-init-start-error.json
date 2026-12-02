@@ -1,0 +1,87 @@
+{
+  "metadata": {
+    "deletionTimestamp": "2026-12-02T15:29:56Z",
+    "name": "cp-e80d2db801b6d251-f5lbx",
+    "namespace": "neon-product",
+    "ownerReferences": [
+      {
+        "apiVersion": "vm.neon.tech/v1",
+        "blockOwnerDeletion": true,
+        "controller": true,
+        "kind": "VirtualMachine",
+        "name": "cp-e80d2db801b6d251",
+        "uid": "3f0a9e24-1043-412f-8e40-b3a1bf6c132b"
+      }
+    ],
+    "resourceVersion": "8357859",
+    "uid": "c5b1fc04-ab69-46b5-b691-96529e258ee2"
+  },
+  "spec": {
+    "containers": [
+      {
+        "name": "neonvm-runner"
+      }
+    ],
+    "initContainers": [
+      {
+        "name": "init"
+      },
+      {
+        "name": "init-kernel"
+      }
+    ],
+    "nodeName": "node2",
+    "restartPolicy": "Never"
+  },
+  "status": {
+    "containerStatuses": [
+      {
+        "imageID": "",
+        "lastState": {},
+        "name": "neonvm-runner",
+        "ready": false,
+        "restartCount": 0,
+        "started": false,
+        "state": {
+          "waiting": {
+            "reason": "PodInitializing"
+          }
+        }
+      }
+    ],
+    "initContainerStatuses": [
+      {
+        "containerID": "containerd://ae4186e447bcf95fbee564aa6e5cc79d749706fe69ce3e41a0cbfbaf502c3416",
+        "imageID": "10.11.9.236:5000/neon/vm-compute-node-v17@sha256:d6c368138c2820db4486afea9ffe06ca4efa76bce8da539f82dbf00bc5f357b5",
+        "lastState": {},
+        "name": "init",
+        "ready": false,
+        "restartCount": 0,
+        "started": false,
+        "state": {
+          "terminated": {
+            "containerID": "containerd://ae4186e447bcf95fbee564aa6e5cc79d749706fe69ce3e41a0cbfbaf502c3416",
+            "exitCode": 128,
+            "finishedAt": "2026-12-02T15:29:53Z",
+            "reason": "StartError",
+            "startedAt": "1970-01-01T00:00:00Z"
+          }
+        }
+      },
+      {
+        "imageID": "",
+        "lastState": {},
+        "name": "init-kernel",
+        "ready": false,
+        "restartCount": 0,
+        "started": false,
+        "state": {
+          "waiting": {
+            "reason": "PodInitializing"
+          }
+        }
+      }
+    ],
+    "phase": "Failed"
+  }
+}

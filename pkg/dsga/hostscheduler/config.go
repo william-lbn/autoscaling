@@ -17,12 +17,13 @@ const CPUAccountingUpgradeSnapshot = "original-placement-snapshot-v1"
 const MemoryAccountingUpgradeSnapshot = "original-physical-placement-snapshot-v1"
 
 type NodeConfig struct {
-	PlacementFloorUpgradeMode   string                     `json:"placement_floor_upgrade_mode,omitempty"`
-	MemoryAccountingUpgradeMode string                     `json:"memory_accounting_upgrade_mode,omitempty"`
-	SystemHugePools             *[]hostguard.HugePoolBytes `json:"system_huge_pools,omitempty"`
-	CPUAccountingUpgradeMode    string                     `json:"cpu_accounting_upgrade_mode,omitempty"`
-	Binding                     hostguard.Binding          `json:"binding"`
-	Profile                     hostguard.Profile          `json:"profile"`
+	StopRuntime                 *hostguard.NodeStopRuntimePolicy `json:"stop_runtime,omitempty"`
+	PlacementFloorUpgradeMode   string                           `json:"placement_floor_upgrade_mode,omitempty"`
+	MemoryAccountingUpgradeMode string                           `json:"memory_accounting_upgrade_mode,omitempty"`
+	SystemHugePools             *[]hostguard.HugePoolBytes       `json:"system_huge_pools,omitempty"`
+	CPUAccountingUpgradeMode    string                           `json:"cpu_accounting_upgrade_mode,omitempty"`
+	Binding                     hostguard.Binding                `json:"binding"`
+	Profile                     hostguard.Profile                `json:"profile"`
 	// 旧模式为原持续硬约束系统域；显式 KubernetesBudget 模式下仅为
 	// Allocatable 内额外系统预算，不声称整台 Host 内核绝对硬上界。
 	SystemBytes      control.Uint64                    `json:"system_bytes"`
@@ -50,6 +51,11 @@ func (c Config) Validate(schedulerName string) error {
 		}
 		if err := validateHostMemoryConfig(n); err != nil {
 			return err
+		}
+		if n.StopRuntime != nil {
+			if err := n.StopRuntime.Validate(); err != nil {
+				return err
+			}
 		}
 		if n.Binding.Validate() != nil || n.Profile.Validate() != nil || n.Profile.SchedulerName != schedulerName || n.SystemBytes == 0 {
 			return fmt.Errorf("invalid original Node domain/profile/system upper bound")
