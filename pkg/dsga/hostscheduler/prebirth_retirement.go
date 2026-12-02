@@ -24,14 +24,15 @@ func unusedPreBirthJournal(m journal.Model) bool {
 	return m.Validate() == nil && m.ProtocolVersion == 1 && m.HighWater == nil && m.Active == nil && len(m.History) == 0 && m.ExpiredResults == 0 && m.ResourceIdentity == nil && m.PGInstance == nil && m.BudgetHeld == nil && m.CapacityHeld == nil && m.InitialHeld == nil && m.BudgetBoundary == nil && m.ServiceClosure == nil && m.ServiceLifecycle == nil && m.RetainedCoverage == nil && m.RetainedContextSHA256 == ""
 }
 
-func (s *Service) preBirthTerminal(ctx context.Context, pod *core.Pod, p hostguard.Placement, expected *hostguard.PreBirthStop, nodeStop bool) (hostguard.PreBirthStop, error) {
+func (s *Service) preBirthTerminal(ctx context.Context, pod *core.Pod, p hostguard.Placement, expected *hostguard.PreBirthStop, version uint32) (hostguard.PreBirthStop, error) {
 	var none hostguard.PreBirthStop
+	nodeStop := version == 4 || version == hostguard.FirstInitStopRetirement
 	if !p.Managed || p.Settled != nil || p.Barrier != nil ||
-		(nodeStop && !hostguard.ManagedPreBirthNodeStopPod(pod, p)) ||
+		(version == 4 && !hostguard.ManagedPreBirthEvictedPod(pod, p) || version == hostguard.FirstInitStopRetirement && !hostguard.FirstInitStartError(pod, p)) ||
 		(!nodeStop && hostguard.PreBirthTerminalPod(pod) != nil) {
 		return none, fmt.Errorf("pre-birth cleanup lacks original unused managed terminal Pod")
 	}
-	binding, sha, err := s.originalUnpublishedVMJournal(ctx, pod, p)
+	binding, sha, err := s.originalUnpublishedVMJournal(ctx, pod, p, version)
 	if err != nil {
 		return none, err
 	}
@@ -45,15 +46,16 @@ func (s *Service) preBirthTerminal(ctx context.Context, pod *core.Pod, p hostgua
 	return source, nil
 }
 
-func (s *Service) originalUnpublishedVMJournal(ctx context.Context, pod *core.Pod, p hostguard.Placement) (journal.Binding, string, error) {
+func (s *Service) originalUnpublishedVMJournal(ctx context.Context, pod *core.Pod, p hostguard.Placement, version uint32) (journal.Binding, string, error) {
 	binding := journal.Binding{Namespace: p.Namespace, Name: p.VMName, VMUID: types.UID(p.VMUID), Incarnation: p.Incarnation}
 	vm, err := s.vm.NeonvmV1().VirtualMachines(p.Namespace).Get(ctx, p.VMName, metav1.GetOptions{})
 	if err != nil {
 		return binding, "", err
 	}
 	owner := metav1.GetControllerOf(pod)
+	attempt := hostguard.Retirement{ProtocolVersion: version, Placement: p, Binding: hostguard.Binding{NodeName: pod.Spec.NodeName}}
 	if vm.UID != binding.VMUID || vm.ResourceVersion == "" || vm.Spec.DSGABootstrap == nil ||
-		vm.Spec.DSGABootstrap.Incarnation != binding.Incarnation || vm.DeletionTimestamp == nil ||
+		vm.Spec.DSGABootstrap.Incarnation != binding.Incarnation || !attempt.AllowsOriginalVMClosure(vm) ||
 		pod.Namespace != p.Namespace || pod.Name != p.PodName || string(pod.UID) != p.PodUID || len(pod.OwnerReferences) != 1 ||
 		owner == nil || owner.APIVersion != "vm.neon.tech/v1" || owner.Kind != "VirtualMachine" || owner.Name != p.VMName || owner.UID != binding.VMUID {
 		return binding, "", fmt.Errorf("unpublished cleanup original deleting VM/Pod identity differs")
@@ -74,7 +76,7 @@ func (s *Service) registeredUnpublishedTerminal(ctx context.Context, d domain, p
 	if !p.Managed || p.Settled != nil || p.Barrier != nil || !hostguard.ManagedPreBirthEvictedPod(pod, p) {
 		return empty, none, fmt.Errorf("registered unpublished cleanup requires original evicted Runner")
 	}
-	binding, sha, err := s.originalUnpublishedVMJournal(ctx, pod, p)
+	binding, sha, err := s.originalUnpublishedVMJournal(ctx, pod, p, 5)
 	if err != nil {
 		return empty, none, err
 	}
@@ -100,7 +102,7 @@ func (s *Service) verifyTerminalRunner(ctx context.Context, d domain, pod *core.
 		return nil
 	}
 	if r.PreBirthOnly() {
-		_, err := s.preBirthTerminal(ctx, pod, r.Placement, r.PreBirth, r.ProtocolVersion == 4)
+		_, err := s.preBirthTerminal(ctx, pod, r.Placement, r.PreBirth, r.ProtocolVersion)
 		return err
 	}
 	_, _, _, err := s.terminalRunner(ctx, d, pod, r.Placement, &r)

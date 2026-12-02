@@ -177,7 +177,7 @@ func (s *Service) recordVMRetirement(ctx context.Context, r hostguard.Retirement
 	if err != nil {
 		return err
 	}
-	if r.UnpublishedBootOnly() && (vm.DeletionTimestamp == nil || vmguard.SourceDigest([]byte(vm.Annotations[control.JournalAnnotation])) != r.UnpublishedJournalDigest()) {
+	if r.UnpublishedBootOnly() && (!r.AllowsOriginalVMClosure(vm) || vmguard.SourceDigest([]byte(vm.Annotations[control.JournalAnnotation])) != r.UnpublishedJournalDigest()) {
 		return fmt.Errorf("pre-birth original VM journal changed before closing anchor")
 	}
 	if prior := vm.Annotations[hostguard.VMRetirementAnnotation]; prior != "" {
@@ -250,8 +250,11 @@ func (s *Service) retirePod(ctx context.Context, d domain, expected *core.Pod) e
 						return err
 					}
 					r.ProtocolVersion, r.TerminalSHA256, r.ManagedPreBirthStopSource = 4, ref.SHA256, &ref
+					if hostguard.FirstInitStartError(pod, p) {
+						r.ProtocolVersion = hostguard.FirstInitStopRetirement
+					}
 				}
-				source, err := s.preBirthTerminal(ctx, pod, p, nil, r.ProtocolVersion == 4)
+				source, err := s.preBirthTerminal(ctx, pod, p, nil, r.ProtocolVersion)
 				if err != nil {
 					return err
 				}

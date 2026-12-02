@@ -50,7 +50,7 @@ func (r *VMReconciler) inspectUnboundClosure(ctx context.Context, vm *vmv1.Virtu
 // Pod可能已经GC，关闭锚点也可能来自旧缓存；恢复读者必须重新核对当前原VM
 // 日志的冻结摘要及真正缺失的birth/state，不能把新来源当可收集的旧垃圾。
 func (r *VMReconciler) inspectUnpublishedClosure(ctx context.Context, vm *vmv1.VirtualMachine, closed hostguard.Retirement) error {
-	actual, err := r.readOriginalUnbornVM(ctx, vm)
+	actual, err := r.readOriginalClosureVM(ctx, vm, closed)
 	if err != nil {
 		return err
 	}
@@ -107,6 +107,10 @@ func (r *VMReconciler) inspectRegisteredRunnerCollection(ctx context.Context, vm
 }
 
 func (r *VMReconciler) readOriginalUnbornVM(ctx context.Context, expected *vmv1.VirtualMachine) (*vmv1.VirtualMachine, error) {
+	return r.readOriginalClosureVM(ctx, expected, hostguard.Retirement{})
+}
+
+func (r *VMReconciler) readOriginalClosureVM(ctx context.Context, expected *vmv1.VirtualMachine, closed hostguard.Retirement) (*vmv1.VirtualMachine, error) {
 	if expected == nil || expected.UID == "" || expected.Spec.DSGABootstrap == nil {
 		return nil, fmt.Errorf("unborn closure lacks original VM")
 	}
@@ -114,7 +118,7 @@ func (r *VMReconciler) readOriginalUnbornVM(ctx context.Context, expected *vmv1.
 	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(expected), actual); err != nil {
 		return nil, err
 	}
-	if actual.UID != expected.UID || actual.ResourceVersion == "" || actual.DeletionTimestamp == nil || actual.Spec.DSGABootstrap == nil || actual.Spec.DSGABootstrap.Incarnation != expected.Spec.DSGABootstrap.Incarnation {
+	if actual.UID != expected.UID || actual.ResourceVersion == "" || !closed.AllowsOriginalVMClosure(actual) || actual.Spec.DSGABootstrap == nil || actual.Spec.DSGABootstrap.Incarnation != expected.Spec.DSGABootstrap.Incarnation {
 		return nil, fmt.Errorf("original unborn VM changed on direct reread")
 	}
 	return actual, nil

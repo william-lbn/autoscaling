@@ -55,7 +55,7 @@ func retirementDigest(s string) bool {
 }
 
 func (r Retirement) Validate() error {
-	if (r.ProtocolVersion < 1 || r.ProtocolVersion > 5) || r.Binding.Validate() != nil || control.ValidateIncarnation(r.Origin) != nil || r.BeforeSequence == 0 || !retirementDigest(r.TerminalSHA256) {
+	if (r.ProtocolVersion < 1 || r.ProtocolVersion > FirstInitStopRetirement) || r.Binding.Validate() != nil || control.ValidateIncarnation(r.Origin) != nil || r.BeforeSequence == 0 || !retirementDigest(r.TerminalSHA256) {
 		return fmt.Errorf("invalid original Pod retirement")
 	}
 	if _, err := r.Placement.Bytes(); err != nil {
@@ -81,7 +81,7 @@ func (r Retirement) Validate() error {
 			r.RunnerExitSHA != "" || r.OrdinaryStopSource != nil || r.PreBirth == nil || !retirementDigest(r.PreBirth.VMJournalSHA256) {
 			return fmt.Errorf("pre-birth retirement requires its own original terminal source")
 		}
-		if r.ProtocolVersion == 4 {
+		if r.preBirthNodeStop() {
 			ref := r.ManagedPreBirthStopSource
 			if !managedPreBirthPlacement(r.Placement) || ref == nil || ref.Validate() != nil || ref.Claim.Name != OrdinaryStopClaimName(r.Placement.PodUID) || r.TerminalSHA256 != ref.SHA256 {
 				return fmt.Errorf("managed pre-birth retirement requires original immutable Node stop source")
@@ -114,7 +114,7 @@ func (r Retirement) Validate() error {
 }
 
 func (r Retirement) PreBirthOnly() bool {
-	return r.ProtocolVersion == 3 || r.ProtocolVersion == 4
+	return r.ProtocolVersion == 3 || r.preBirthNodeStop()
 }
 
 func (r Retirement) UnpublishedBootOnly() bool {
@@ -210,7 +210,7 @@ func retirementPod(pod *core.Pod, r Retirement) error {
 		if !ordinaryPod(pod) || err != nil || ref != *r.OrdinaryStopSource || specErr != nil || spec != ref.SpecSHA256 {
 			return fmt.Errorf("ordinary original terminal Pod/source intent changed")
 		}
-	} else if r.ProtocolVersion == 4 || r.ProtocolVersion == 5 {
+	} else if r.preBirthNodeStop() || r.ProtocolVersion == 5 {
 		var ref OrdinaryStopReference
 		var err error
 		var want *OrdinaryStopReference
@@ -222,7 +222,7 @@ func retirementPod(pod *core.Pod, r Retirement) error {
 			want = r.ManagedPreBirthStopSource
 		}
 		spec, specErr := OrdinaryPodSpecSHA(pod)
-		if !(r.ProtocolVersion == 4 && ManagedPreBirthNodeStopPod(pod, p) || r.ProtocolVersion == 5 && ManagedPreBirthEvictedPod(pod, p)) || err != nil || ref != *want || specErr != nil || spec != ref.SpecSHA256 {
+		if !((r.ProtocolVersion == 4 || r.ProtocolVersion == 5) && ManagedPreBirthEvictedPod(pod, p) || r.ProtocolVersion == FirstInitStopRetirement && FirstInitStartError(pod, p)) || err != nil || ref != *want || specErr != nil || spec != ref.SpecSHA256 {
 			return fmt.Errorf("managed pre-birth Pod or Node stop source changed")
 		}
 	} else {
@@ -279,7 +279,7 @@ func (s *Store) Retire(ctx context.Context, snapshot *Snapshot, r Retirement) (*
 			return nil, err
 		}
 	}
-	if r.ProtocolVersion == 4 {
+	if r.preBirthNodeStop() {
 		if _, err := s.ReadManagedPreBirthStop(ctx, snapshot, pod, r.Placement, r.ManagedPreBirthStopSource); err != nil {
 			return nil, err
 		}

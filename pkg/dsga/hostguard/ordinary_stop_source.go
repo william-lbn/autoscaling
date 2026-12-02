@@ -456,7 +456,7 @@ func (s *Store) InspectRetiredPodWithSource(ctx context.Context, snapshot *Snaps
 	switch r.ProtocolVersion {
 	case 2:
 		_, err = s.ReadOrdinaryStop(ctx, snapshot, pod, r.Placement, r.OrdinaryStopSource)
-	case 4:
+	case 4, FirstInitStopRetirement:
 		_, err = s.ReadManagedPreBirthStop(ctx, snapshot, pod, r.Placement, r.ManagedPreBirthStopSource)
 	case 5:
 		_, err = s.ReadUnpublishedBootStop(ctx, snapshot, pod, r.Placement, &r.UnpublishedBoot.NodeStop)

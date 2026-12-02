@@ -2,6 +2,7 @@ package hostguard
 
 import (
 	"fmt"
+	vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
 	"path"
 	"slices"
 	"strings"
@@ -111,7 +112,7 @@ func (v OrdinaryStopSource) validateRuntimeIdentity() error {
 // Only the first regular init container's native StartError is admitted.
 // No later container or previous attempt may have an execution identity.
 // This predicate alone never releases a reservation.
-func preBirthInitStartError(pod *core.Pod, p Placement) bool {
+func FirstInitStartError(pod *core.Pod, p Placement) bool {
 	if !originalDeletingManagedPod(pod, p) || pod.Status.Reason != "" || len(pod.Spec.InitContainers) == 0 ||
 		len(pod.Status.InitContainerStatuses) != len(pod.Spec.InitContainers) || len(pod.Status.ContainerStatuses) != 1 {
 		return false
@@ -147,7 +148,7 @@ func neverCreated(s core.ContainerStatus) bool {
 
 func (s *Store) inspectConfiguredNodeStop(v OrdinaryStopSource, snapshot *Snapshot, pod *core.Pod) error {
 	if v.ProtocolVersion == 1 {
-		if preBirthInitStartError(pod, v.Placement) {
+		if FirstInitStartError(pod, v.Placement) {
 			return fmt.Errorf("first-init StartError requires a site-bound node stop source")
 		}
 		return nil
@@ -156,7 +157,7 @@ func (s *Store) inspectConfiguredNodeStop(v OrdinaryStopSource, snapshot *Snapsh
 		snapshot.node.UID != s.binding.NodeUID || snapshot.node.Name != s.binding.NodeName ||
 		snapshot.node.Status.NodeInfo.BootID != v.Probe.BootBefore || snapshot.node.Status.NodeInfo.KubeletVersion != s.stopRuntime.NodeKubeletVersion ||
 		snapshot.node.Status.NodeInfo.ContainerRuntimeVersion != "containerd://"+s.stopRuntime.RuntimeVersion ||
-		!preBirthInitStartError(pod, v.Placement) {
+		!FirstInitStartError(pod, v.Placement) {
 		return fmt.Errorf("site-approved Node stop runtime or original init failure does not match")
 	}
 	sha, err := OrdinaryPodStatusSHA(pod)
@@ -188,5 +189,32 @@ func originalDeletingManagedPod(pod *core.Pod, p Placement) bool {
 	return owner != nil && owner.APIVersion == "vm.neon.tech/v1" && owner.Kind == "VirtualMachine" && owner.Name == p.VMName && string(owner.UID) == p.VMUID
 }
 func ManagedPreBirthNodeStopPod(pod *core.Pod, p Placement) bool {
-	return ManagedPreBirthEvictedPod(pod, p) || preBirthInitStartError(pod, p)
+	return ManagedPreBirthEvictedPod(pod, p) || FirstInitStartError(pod, p)
+}
+
+// FirstInitStopRetirement may close the original Pod while the failed VM and
+// its project are retained. Its immutable source must use runtime protocol v2.
+const FirstInitStopRetirement uint32 = 6
+
+func (r Retirement) preBirthNodeStop() bool {
+	return r.ProtocolVersion == 4 || r.ProtocolVersion == FirstInitStopRetirement
+}
+
+// AllowsOriginalVMClosure checks the VM side only. The host transaction also
+// rereads the original Pod, its immutable node attestation, the journal digest
+// and both Runner birth objects before releasing the exact original placement.
+func (r Retirement) AllowsOriginalVMClosure(vm *vmv1.VirtualMachine) bool {
+	if vm == nil {
+		return false
+	}
+	if r.ProtocolVersion != FirstInitStopRetirement {
+		return vm.DeletionTimestamp != nil
+	}
+	p := r.Placement
+	held, err := vm.DSGABootstrapHeld()
+	return err == nil && !held && vm.Spec.DSGABootstrap != nil && vm.Spec.DSGABootstrap.Ready &&
+		vm.Namespace == p.Namespace && vm.Name == p.VMName && string(vm.UID) == p.VMUID &&
+		vm.Spec.DSGABootstrap.Incarnation == p.Incarnation && vm.ResourceVersion != "" &&
+		vm.Status.Phase == vmv1.VmFailed && vm.Status.PodName == p.PodName && vm.Status.RestartCount == 0 &&
+		(vm.Status.Node == "" || vm.Status.Node == r.Binding.NodeName)
 }
