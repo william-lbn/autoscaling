@@ -39,7 +39,12 @@ type Config struct {
 }
 
 func (c Config) Validate() error {
-	if len(c.Targets) < 2 || len(c.Targets) > 32 || c.SampleIntervalSeconds == 0 || c.SampleIntervalSeconds > 60 || c.MaximumSampleGapSeconds < c.SampleIntervalSeconds || c.MaximumSampleGapSeconds > 300 || c.GrowWindowSeconds < c.SampleIntervalSeconds || c.GrowWindowSeconds > 3600 || c.ShrinkWindowSeconds <= c.GrowWindowSeconds || c.ShrinkWindowSeconds > 86400 || c.CooldownSeconds < c.SampleIntervalSeconds || c.CooldownSeconds > 86400 || c.RequestDeadlineSeconds < 60 || c.RequestDeadlineSeconds > 3600 || c.ShrinkThresholdPermille == 0 || c.ShrinkThresholdPermille >= c.GrowThresholdPermille || c.GrowThresholdPermille >= c.EmergencyThresholdPermille || c.EmergencyThresholdPermille > 1000 {
+	// A fixed endpoint has one original capacity and both explicit bounds.
+	// Missing bounds on a singleton cannot describe an elastic policy.
+	if len(c.Targets) == 1 && (c.MinimumVMMemoryBytes != c.Targets[0].VMMemoryBytes || c.MaximumVMMemoryBytes != c.Targets[0].VMMemoryBytes) {
+		return fmt.Errorf("single memory target requires exact fixed bounds")
+	}
+	if len(c.Targets) == 0 || len(c.Targets) > 32 || c.SampleIntervalSeconds == 0 || c.SampleIntervalSeconds > 60 || c.MaximumSampleGapSeconds < c.SampleIntervalSeconds || c.MaximumSampleGapSeconds > 300 || c.GrowWindowSeconds < c.SampleIntervalSeconds || c.GrowWindowSeconds > 3600 || c.ShrinkWindowSeconds <= c.GrowWindowSeconds || c.ShrinkWindowSeconds > 86400 || c.CooldownSeconds < c.SampleIntervalSeconds || c.CooldownSeconds > 86400 || c.RequestDeadlineSeconds < 60 || c.RequestDeadlineSeconds > 3600 || c.ShrinkThresholdPermille == 0 || c.ShrinkThresholdPermille >= c.GrowThresholdPermille || c.GrowThresholdPermille >= c.EmergencyThresholdPermille || c.EmergencyThresholdPermille > 1000 {
 		return fmt.Errorf("invalid explicit memory policy windows or thresholds")
 	}
 	for i, t := range c.Targets {
