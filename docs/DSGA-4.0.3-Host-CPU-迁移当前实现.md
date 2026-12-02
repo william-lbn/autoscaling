@@ -34,10 +34,12 @@ CPU target cap、相对weight、Pod固定调度承诺和Guest在线整数vCPU分
 
 Source NoResume先在原VM/Owner状态及原Runner WAL持久化，再关闭Ready。Controller和Runner保留原源禁止重起/恢复约束。真实completed/postmigrate后，先原quit intent落盘，再唯一QMP quit与本次唯一Wait，形成不可变SourceSeal；原Owner从原Lease/VM/Lease、原Birth/Seal/ExitUID恢复并CAS到SourceExit，PG/Root下线不阻塞该关闭链。failed/cancelled只通过原durable stop intent停止同一进程；paused不是IO结清、不是SourceExit，不授Target执行或释放预算。
 
-创建时已可冻结独立MigrationProfile引用Ref1（同VM namespace的ConfigMap名称、真实UID、原内容摘要），API/CRD/deepcopy均禁止后加、删除或改引；nil保留历史业务，不自动授予迁移。仍需完成引用对应的portable CPU/QEMU机器ABI/Guest内核/rootdisk full-precopy/单Ready协议Definition与实际启动选择、Target独立原生启动与资格、原Guest/Root/CPU受控重绑定和公开SQL/WAL/连接恢复。源可能已sealed或Target可能执行后禁止回源；wholePod/native真实退出前不退原Host持有。不能只打开迁移门或读Completed状态就算完成。
+创建时已可冻结独立MigrationProfile引用Ref1（同VM namespace的ConfigMap名称、真实UID、原内容摘要），API/CRD/deepcopy均禁止后加、删除或改引；nil保留历史业务，不自动授予迁移。引用对应的Definition1与原Store/immutableCM/Store读取已实现，固定命名CPU、版本化机器/二进制/Guest内核及明确accelerator；Source在初始化脚本前读取私有Snapshot并核原spec dump，生成显式CPU/machine/accelerator，KVM不可用不fallback。pre-Start独立M出生WAL绑定原Birth/VM/Node/Owner/Lease、定义原字节、命令/二进制及原VM UUID种子；initialSource正交marker1与Ready原inode门已接，旧omitempty字节保留。该来源仅证明出生选择；有效CPU/完整机器ABI、Target独立原生启动与资格、原Guest/Root/CPU受控重绑定和公开SQL/WAL/连接恢复仍须完成。源可能已sealed或Target可能执行后禁止回源；wholePod/native真实退出前不退原Host持有。不能只打开迁移门或读Completed状态就算完成。
 
 ## 验证和交付
 
 本次受影响Source/WAL与旧普通页路径6项、RAMBlock/schema/address13个测试事件通过；真实独占Guest中的QEMU组件通过，Node预算释放与产品资格标志始终为false。严格umask下原只读锁测试7个事件通过，生产validator不变。已通过且未改的矩阵不重复。
 
 Root统一合并最新维护源码、相关CI、118固定构建与Harbor、最新Helm和228真实页面/控制面/SQL/WAL/生命周期/干净一键安装验收。单元、实际组件、CI和228产品验收分别记录，全部满足本轮目标前不宣布完成。
+
+命名CPU模板展开与已realize CPU须分开。固定QEMU8.1.5实际探针读过全部456个CPU属性，模板phys-bits=0而真实QOM为40；二者不能互相替代。Target必须保留原VM/Guest UUID和设备拓扑，另有独立RunnerBootID/Pod/Node/原进程身份，不能用新随机RunnerBootID替换Guest UUID。当前Source命令严格拒绝incoming或paused Target角色，后者必须经原双端迁移WAL单独授权。该探针未运行Guest SQL或KVM迁移，不授Node/迁移资格。

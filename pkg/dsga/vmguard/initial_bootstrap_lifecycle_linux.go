@@ -17,6 +17,7 @@ import (
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 	"github.com/neondatabase/autoscaling/pkg/dsga/budget"
+	"github.com/neondatabase/autoscaling/pkg/dsga/migrationprofile"
 	"golang.org/x/sys/unix"
 )
 
@@ -26,18 +27,22 @@ type initialBootCompleteEvidence struct {
 	Actual  Observation                        `json:"actual"`
 }
 type linuxInitialLifecycle struct {
-	r            *Runner
-	config       InitialBootstrapConfig
-	q            *nativeQMP
-	mu           sync.Mutex
-	processGuard sync.RWMutex
-	source       *initialBootSource
-	process      *initialBootProcess
-	ready        *InitialBootstrapPublication
-	hostBacking  *hostBackingLaunch
-	memoryOrigin *normalMemoryHostOriginSource
-	hostOrigin   *hostBackingHostOriginSource
-	stopped      bool
+	profileSelected bool
+	profile         *migrationprofile.Snapshot
+	portableBirth   *portableBirthEvidence
+	portableModel   *portableModelEvidence
+	r               *Runner
+	config          InitialBootstrapConfig
+	q               *nativeQMP
+	mu              sync.Mutex
+	processGuard    sync.RWMutex
+	source          *initialBootSource
+	process         *initialBootProcess
+	ready           *InitialBootstrapPublication
+	hostBacking     *hostBackingLaunch
+	memoryOrigin    *normalMemoryHostOriginSource
+	hostOrigin      *hostBackingHostOriginSource
+	stopped         bool
 }
 
 func newInitialLifecycle(r *Runner, c *InitialBootstrapConfig) (initialLifecycle, error) {
@@ -195,10 +200,24 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 		if e != nil {
 			return e
 		}
+		model, e := capturePortableModelLocked(ctx, s, l, source, process, hardware)
+		if e != nil {
+			return e
+		}
+		modelSHA := ""
+		if model != nil {
+			modelSHA = model.rawSHA
+		}
 		ref, e = initialBootAppend(s, ref, initialBootCanonical(struct {
-			Geometry originalMemoryGeometry `json:"geometry"`
-			Hardware initialBootHardware    `json:"hardware"`
-		}{base, hardware}))
+			Geometry    originalMemoryGeometry `json:"geometry"`
+			Hardware    initialBootHardware    `json:"hardware"`
+			ModelSHA256 string                 `json:"portable_model_sha256,omitempty"`
+		}{base, hardware, modelSHA}))
+		if e == nil && model != nil {
+			l.mu.Lock()
+			l.portableModel = model
+			l.mu.Unlock()
+		}
 		if e != nil {
 			return e
 		}
@@ -438,6 +457,9 @@ func (l *linuxInitialLifecycle) gateLocked(s *lockedState) error {
 		return errInitialBootUnavailable
 	}
 	if e := p.alive(); e != nil {
+		return e
+	}
+	if e := l.portableBirthGateLocked(s); e != nil {
 		return e
 	}
 	entries, e := initialBootRead(s)

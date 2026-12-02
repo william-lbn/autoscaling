@@ -36,6 +36,7 @@ import (
 	"github.com/neondatabase/autoscaling/pkg/api"
 	"github.com/neondatabase/autoscaling/pkg/api/runnerdiagnostic"
 	"github.com/neondatabase/autoscaling/pkg/dsga/bootstrap"
+	"github.com/neondatabase/autoscaling/pkg/dsga/migrationprofile"
 	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
 	"github.com/neondatabase/autoscaling/pkg/dsga/vmguard"
 	"github.com/neondatabase/autoscaling/pkg/util"
@@ -107,9 +108,10 @@ func runInitScript(logger *zap.Logger, script string) error {
 }
 
 type Config struct {
-	vmSpecDump   string
-	vmStatusDump string
-	resourceDump string
+	migrationProfile *migrationprofile.Snapshot
+	vmSpecDump       string
+	vmStatusDump     string
+	resourceDump     string
 	// 静态启动需求由同份Runtime文档派生；不是已完成的Guest/Host来源。
 	runtimeBoot      *resourceguard.RuntimeBootRequirements
 	initialBootstrap *vmguard.InitialBootstrapConfig
@@ -251,6 +253,23 @@ func run(logger *zap.Logger) (runErr error) {
 		}()
 	}
 
+	if vmSpec.DSGABootstrap != nil && vmSpec.DSGABootstrap.MigrationProfile != nil {
+		if cfg.managedMemory == nil {
+			return runnerdiagnostic.At(runnerdiagnostic.StageRuntimeSpec, fmt.Errorf("portable profile requires original managed Runner"))
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cfg.migrationProfile, err = cfg.managedMemory.PrepareOriginalMigrationProfile(ctx)
+		cancel()
+		if err != nil {
+			return runnerdiagnostic.At(runnerdiagnostic.StageRuntimeSpec, fmt.Errorf("original portable profile unavailable: %w", err))
+		}
+		if cfg.migrationProfile == nil {
+			return runnerdiagnostic.At(runnerdiagnostic.StageRuntimeSpec, fmt.Errorf("creation-selected portable profile is unavailable"))
+		}
+		if err = cfg.migrationProfile.ValidateVMSpec(vmSpec); err != nil {
+			return runnerdiagnostic.At(runnerdiagnostic.StageRuntimeSpec, err)
+		}
+	}
 	var enableSSH bool
 	if vmSpec.EnableSSH != nil && *vmSpec.EnableSSH {
 		enableSSH = true
@@ -374,9 +393,13 @@ func buildQEMUCmd(
 	hostname string,
 ) ([]string, error) {
 	// prepare qemu command line
+	selectedMachine := getMachineType(cfg.architecture)
+	if cfg.migrationProfile != nil {
+		selectedMachine = cfg.migrationProfile.Definition().QEMU.MachineType
+	}
 	qemuCmd := []string{
 		"-runas", "qemu",
-		"-machine", getMachineType(cfg.architecture),
+		"-machine", selectedMachine,
 		"-nographic",
 		"-no-reboot",
 		"-nodefaults",
@@ -425,15 +448,32 @@ func buildQEMUCmd(
 		logger.Fatal("unsupported architecture", zap.String("architecture", cfg.architecture))
 	}
 
-	// cpu details
-	// NB: EnableAcceleration guaranteed non-nil because the k8s API server sets the default for us.
-	if *vmSpec.EnableAcceleration && checkKVM() {
-		logger.Info("using KVM acceleration")
-		qemuCmd = append(qemuCmd, "-enable-kvm")
+	if cfg.migrationProfile != nil {
+		def := cfg.migrationProfile.Definition()
+		if err := cfg.migrationProfile.ValidateVMSpec(vmSpec); err != nil {
+			return nil, err
+		}
+		if def.Architecture != cfg.architecture {
+			return nil, fmt.Errorf("portable profile architecture differs")
+		}
+		if vmSpec.EnableAcceleration == nil || (*vmSpec.EnableAcceleration) != (def.QEMU.Accelerator == "kvm") {
+			return nil, fmt.Errorf("portable accelerator differs from frozen VM")
+		}
+		if def.QEMU.Accelerator == "kvm" && !checkKVM() {
+			return nil, fmt.Errorf("portable KVM supply unavailable; fallback forbidden")
+		}
+		qemuCmd = append(qemuCmd, "-accel", def.QEMU.Accelerator, "-cpu", def.QEMU.CPUModel+",enforce=on")
 	} else {
-		logger.Warn("not using KVM acceleration")
+		// cpu details
+		// NB: EnableAcceleration guaranteed non-nil because the k8s API server sets the default for us.
+		if *vmSpec.EnableAcceleration && checkKVM() {
+			logger.Info("using KVM acceleration")
+			qemuCmd = append(qemuCmd, "-enable-kvm")
+		} else {
+			logger.Warn("not using KVM acceleration")
+		}
+		qemuCmd = append(qemuCmd, "-cpu", "max")
 	}
-	qemuCmd = append(qemuCmd, "-cpu", "max")
 
 	// cpu scaling details
 	maxCPUs := vmSpec.Guest.CPUs.Max.RoundedUp()
