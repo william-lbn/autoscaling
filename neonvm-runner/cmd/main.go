@@ -729,6 +729,12 @@ func runQEMU(
 	}
 	wg.Add(1)
 	monitoring := vmSpec.EnableNetworkMonitoring != nil && *vmSpec.EnableNetworkMonitoring
+	if vmSpec.DSGABootstrap != nil {
+		callbacks.clock = newGuestClockObserver()
+		wg.Add(2)
+		go func() { defer wg.Done(); callbacks.clock.run(ctx) }()
+		go func() { defer wg.Done(); serveManagedGuestClock(ctx, logger) }()
+	}
 	go listenForHTTPRequests(ctx, logger, vmSpec.RunnerPort, callbacks, &wg, monitoring)
 	wg.Add(1)
 	go forwardLogs(ctx, logger, &wg)

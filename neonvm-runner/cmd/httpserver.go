@@ -20,6 +20,7 @@ import (
 )
 
 type cpuServerCallbacks struct {
+	clock     *guestClockObserver
 	migration func(context.Context, string) (*vmguard.MigrationExecutionReadback, error)
 	get       func(*zap.Logger) (*api.VCPUCgroup, int, error)
 	set       func(context.Context, *zap.Logger, api.VCPUChange) (int, error)
@@ -53,13 +54,21 @@ func listenForHTTPRequests(
 		}
 	})
 	mux.HandleFunc("/migration_source", func(w http.ResponseWriter, r *http.Request) { handleMigrationSource(w, r, callbacks.migration) })
-	if networkMonitoring {
+	if networkMonitoring || callbacks.clock != nil {
 		reg := prometheus.NewRegistry()
-		metrics := NewMonitoringMetrics(reg)
+		if callbacks.clock != nil {
+			reg.MustRegister(callbacks.clock)
+		}
+		var metrics *NetworkMonitoringMetrics
+		if networkMonitoring {
+			metrics = NewMonitoringMetrics(reg)
+		}
+		handler := promhttp.HandlerFor(reg, promhttp.HandlerOpts{Registry: reg})
 		mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
-			metrics.update(logger)
-			h := promhttp.HandlerFor(reg, promhttp.HandlerOpts{Registry: reg})
-			h.ServeHTTP(w, r)
+			if metrics != nil {
+				metrics.update(logger)
+			}
+			handler.ServeHTTP(w, r)
 		})
 	}
 	server := http.Server{
