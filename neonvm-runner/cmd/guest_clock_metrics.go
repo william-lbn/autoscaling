@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/neondatabase/autoscaling/pkg/neonvm/guestclock"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -29,25 +30,37 @@ func measureGuestDate(start, end, guest time.Time) (guestClockSample, bool) {
 }
 
 type guestClockObserver struct {
-	mu     sync.RWMutex
-	sample guestClockSample
-	valid  *prometheus.Desc
-	offset *prometheus.Desc
+	host      *prometheus.Desc
+	hostError *prometheus.Desc
+	mu        sync.RWMutex
+	sample    guestClockSample
+	valid     *prometheus.Desc
+	offset    *prometheus.Desc
 }
 
 func newGuestClockObserver() *guestClockObserver {
 	return &guestClockObserver{
-		valid:  prometheus.NewDesc("neonvm_guest_clock_observation_valid", "Whether the private Guest HTTP Date produced a fresh bounded observation.", nil, nil),
-		offset: prometheus.NewDesc("neonvm_guest_clock_offset_seconds", "Bound on Guest wall clock minus Runner wall clock, including transport and HTTP Date precision.", []string{"bound"}, nil),
+		host:      prometheus.NewDesc("neonvm_guest_clock_host_synchronized", "Whether the node kernel reports synchronized time within the Guest clock source error limit.", nil, nil),
+		hostError: prometheus.NewDesc("neonvm_guest_clock_host_max_error_seconds", "Maximum node clock error reported by the synchronized node kernel.", nil, nil),
+		valid:     prometheus.NewDesc("neonvm_guest_clock_observation_valid", "Whether the private Guest HTTP Date produced a fresh bounded observation.", nil, nil),
+		offset:    prometheus.NewDesc("neonvm_guest_clock_offset_seconds", "Bound on Guest wall clock minus Runner wall clock, including transport and HTTP Date precision.", []string{"bound"}, nil),
 	}
 }
 
 func (o *guestClockObserver) Describe(c chan<- *prometheus.Desc) {
 	c <- o.valid
 	c <- o.offset
+	c <- o.host
+	c <- o.hostError
 }
 
 func (o *guestClockObserver) Collect(c chan<- prometheus.Metric) {
+	if errorBound, ok := guestclock.NodeUncertainty(); ok {
+		c <- prometheus.MustNewConstMetric(o.host, prometheus.GaugeValue, 1)
+		c <- prometheus.MustNewConstMetric(o.hostError, prometheus.GaugeValue, errorBound.Seconds())
+	} else {
+		c <- prometheus.MustNewConstMetric(o.host, prometheus.GaugeValue, 0)
+	}
 	o.mu.RLock()
 	s := o.sample
 	o.mu.RUnlock()

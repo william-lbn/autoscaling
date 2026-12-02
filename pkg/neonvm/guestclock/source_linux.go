@@ -23,7 +23,8 @@ func putTimestamp(buf []byte, at time.Time) {
 	binary.BigEndian.PutUint32(buf[4:8], uint32((uint64(at.Nanosecond())<<32)/1_000_000_000))
 }
 
-func hostDispersion() (time.Duration, bool) {
+// NodeUncertainty reads the Linux kernel clock state and current maximum error.
+func NodeUncertainty() (time.Duration, bool) {
 	var tx unix.Timex
 	// modes=0 queries the kernel clock discipline, including its maximum error; it does not set time.
 	state, err := unix.Adjtimex(&tx)
@@ -121,7 +122,7 @@ func Serve(ctx context.Context, device string, local, peer net.IP) error {
 		if !ok || !addr.IP.Equal(peer) || n != 48 || received.Sub(last) < 100*time.Millisecond {
 			continue
 		}
-		uncertainty, ok := hostDispersion()
+		uncertainty, ok := NodeUncertainty()
 		reply, ok := answer(buf[:n], received, time.Now(), uncertainty, ok)
 		if !ok {
 			continue

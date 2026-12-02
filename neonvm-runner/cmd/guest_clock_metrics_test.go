@@ -28,13 +28,15 @@ func TestGuestClockMeasurementBoundsAndExpiry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		expected := 1
-		if !obs.IsZero() && time.Since(obs) < time.Second {
-			expected = 2
+		seen := map[string]bool{}
+		for _, family := range found {
+			seen[family.GetName()] = true
 		}
-		if len(found) != expected {
-			t.Fatal("stale clock presented as current", len(found), expected)
+		if !seen["neonvm_guest_clock_host_synchronized"] || !seen["neonvm_guest_clock_observation_valid"] ||
+			seen["neonvm_guest_clock_offset_seconds"] != (!obs.IsZero() && time.Since(obs) < time.Second) {
+			t.Fatal(seen)
 		}
+
 	}
 }
 func TestGuestClockOldDaemonTransport(t *testing.T) {
