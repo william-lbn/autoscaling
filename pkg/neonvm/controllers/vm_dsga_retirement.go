@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
+	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/budgetclaims"
 	"github.com/neondatabase/autoscaling/pkg/dsga/hostguard"
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
@@ -85,6 +86,11 @@ func (r *VMReconciler) finalizeManagedMemory(ctx context.Context, vm *vmv1.Virtu
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	// Initialize atomically writes both markers and rejects deleting VMs. A
+	// damaged or one-sided marker must still take the normal retirement path.
+	if !control.Managed(vm.Annotations) {
+		return r.inspectPreJournalCancellation(ctx, vm)
+	}
 	pods := new(core.PodList)
 	if err := r.APIReader.List(ctx, pods, client.InNamespace(vm.Namespace)); err != nil {
 		return err
@@ -136,6 +142,13 @@ func (r *VMReconciler) finalizeManagedMemory(ctx context.Context, vm *vmv1.Virtu
 			return fmt.Errorf("original warm VM has no persistent retirement anchor")
 		}
 	}
+	if err := r.inspectAllNodesUnheld(ctx, vm); err != nil {
+		return err
+	}
+	return r.collectManagedMemorySources(ctx, vm)
+}
+
+func (r *VMReconciler) inspectAllNodesUnheld(ctx context.Context, vm *vmv1.VirtualMachine) error {
 	// 必须核全部实际Node，不能只看VM.Status.Node而漏掉旧调度尝试/
 	// 另一Pod的持有。这里仅在删除时分页读取，不进入每秒运行中热路径。
 	nodes := new(core.NodeList)
@@ -154,7 +167,7 @@ func (r *VMReconciler) finalizeManagedMemory(ctx context.Context, vm *vmv1.Virtu
 		}
 		options = []client.ListOption{client.Limit(64), client.Continue(nodes.Continue)}
 	}
-	return r.collectManagedMemorySources(ctx, vm)
+	return nil
 }
 
 // 只处理本协议拥有、唯一原VM controller名/UID一致的CM。任意其他标签、

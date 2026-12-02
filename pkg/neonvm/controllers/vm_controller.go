@@ -246,6 +246,11 @@ func (r *VMReconciler) doFinalizerOperationsForVirtualMachine(ctx context.Contex
 		if err := r.finalizeManagedMemory(ctx, vm); err != nil {
 			return err
 		}
+		// A proved pre-journal hold never reached network allocation. Releasing
+		// an IP by namespace/name here could affect another incarnation.
+		if !control.Managed(vm.Annotations) {
+			return nil
+		}
 	}
 
 	// Release overlay IP address
