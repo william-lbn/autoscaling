@@ -115,7 +115,12 @@ func (session *Session) newResourceWorker(ctx context.Context, config resourcegu
 			client.CloseIdleConnections()
 		}
 	}()
-	view, err := client.InspectState(callCtx)
+	var view resourceguard.View
+	if recovery && !initial {
+		view, err = inspectRetainedRoot(callCtx, session.Check, client.InspectState)
+	} else {
+		view, err = client.InspectState(callCtx)
+	}
 	var readback *resourceguard.ClientError
 	if recovery && !initial && model.Active != nil && model.ServiceClosure != nil &&
 		!model.ServiceClosure.Pending() && model.ServiceClosure.Reason == "finalize_source_unconfirmed" &&

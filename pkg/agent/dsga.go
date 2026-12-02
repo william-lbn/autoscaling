@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -307,6 +308,11 @@ func logDSGAOwnerCallbackFailure(logger *zap.Logger, stage string, err error) {
 		stage = "unclassified"
 	}
 	code := dsgaOwnerFailureCode(err)
+	var resourceErr *resourceguard.ClientError
+	if stage == "resource_recovery_new" && errors.As(err, &resourceErr) && resourceErr != nil && resourceErr.HTTPStatus >= 100 && resourceErr.HTTPStatus <= 599 {
+		logger.Warn("DSGA owner callback stopped", zap.String("stage", stage), zap.String("code", code), zap.Int("resource_http_status", resourceErr.HTTPStatus))
+		return
+	}
 	logger.Warn("DSGA owner callback stopped", zap.String("stage", stage), zap.String("code", code))
 }
 
