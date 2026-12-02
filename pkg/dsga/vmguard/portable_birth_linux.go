@@ -160,7 +160,7 @@ func (m *portableBirthEvidence) recheckLocked(s *lockedState, source initialBoot
 }
 func (l *linuxInitialLifecycle) portableBirthGateLocked(s *lockedState) error {
 	l.mu.Lock()
-	source, m := l.source, l.portableBirth
+	source, m, model, p := l.source, l.portableBirth, l.portableModel, l.process
 	l.mu.Unlock()
 	if source == nil {
 		return ErrUnknown
@@ -174,5 +174,11 @@ func (l *linuxInitialLifecycle) portableBirthGateLocked(s *lockedState) error {
 	if m == nil {
 		return fmt.Errorf("original portable birth witness unavailable")
 	}
-	return m.recheckLocked(s, *source)
+	if err := m.recheckLocked(s, *source); err != nil {
+		return err
+	}
+	if model == nil {
+		return fmt.Errorf("original post-Start model readback unavailable")
+	}
+	return model.recheckLocked(s, *source, p)
 }

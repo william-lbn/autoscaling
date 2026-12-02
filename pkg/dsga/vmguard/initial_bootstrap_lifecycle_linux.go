@@ -30,6 +30,7 @@ type linuxInitialLifecycle struct {
 	profileSelected bool
 	profile         *migrationprofile.Snapshot
 	portableBirth   *portableBirthEvidence
+	portableModel   *portableModelEvidence
 	r               *Runner
 	config          InitialBootstrapConfig
 	q               *nativeQMP
@@ -199,10 +200,24 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 		if e != nil {
 			return e
 		}
+		model, e := capturePortableModelLocked(ctx, s, l, source, process, hardware)
+		if e != nil {
+			return e
+		}
+		modelSHA := ""
+		if model != nil {
+			modelSHA = model.rawSHA
+		}
 		ref, e = initialBootAppend(s, ref, initialBootCanonical(struct {
-			Geometry originalMemoryGeometry `json:"geometry"`
-			Hardware initialBootHardware    `json:"hardware"`
-		}{base, hardware}))
+			Geometry    originalMemoryGeometry `json:"geometry"`
+			Hardware    initialBootHardware    `json:"hardware"`
+			ModelSHA256 string                 `json:"portable_model_sha256,omitempty"`
+		}{base, hardware, modelSHA}))
+		if e == nil && model != nil {
+			l.mu.Lock()
+			l.portableModel = model
+			l.mu.Unlock()
+		}
 		if e != nil {
 			return e
 		}
