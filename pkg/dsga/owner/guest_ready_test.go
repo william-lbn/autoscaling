@@ -41,6 +41,8 @@ type guestRootFixture struct {
 	// 最终准入测试的独立读取/出生竞态钩子；均在fixture锁内访问。
 	afterProcess    func()
 	processOverride *resourceguard.ProcessIdentity
+	idleReadPath    string
+	idleReadStatus  int
 }
 
 func guestRoot(t *testing.T, store *journal.Store) (*guestRootFixture, resourceguard.ClientConfig) {
@@ -100,6 +102,14 @@ func guestRoot(t *testing.T, store *journal.Store) (*guestRootFixture, resourceg
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.idleReadStatus != 0 && r.Method == http.MethodGet && r.URL.Path == f.idleReadPath {
+			status := f.idleReadStatus
+			f.idleReadStatus = 0
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			return
+		}
 		switch r.URL.Path {
 		case "/dsg/v1/resource/identity":
 			pgReply(w, f.view.Identity)

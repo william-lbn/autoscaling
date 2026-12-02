@@ -400,6 +400,9 @@ func productionInitialService(t *testing.T, mode string) {
 func productionInitialServiceWithFixtureHook(t *testing.T, mode string, fixtureHook initialServiceFixtureHook) {
 	t.Helper()
 	policy := control.AdmissionPolicyLease
+	if mode == "service-diagnostic-idle-reobserve-budget" {
+		policy = control.AdmissionPolicyEnforcedBudget
+	}
 	if mode == "enforced-budget-host-publication" {
 		policy = control.AdmissionPolicyEnforcedBudget
 		mode = "host-publication-wait"
@@ -924,6 +927,10 @@ func productionInitialServiceWithFixtureHook(t *testing.T, mode string, fixtureH
 				progress, err := worker.Advance(ctx)
 				require.NoError(t, err)
 				require.Equal(t, pgexec.Recorded, progress)
+			}
+			if strings.HasPrefix(mode, "service-diagnostic-idle-reobserve-") {
+				verifyIdleRootSameSession(t, ctx, store, worker, root, mode)
+				return nil
 			}
 			verifyIdleServiceDiagnostic(t, ctx, store, worker, pg, root)
 			return nil

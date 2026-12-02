@@ -35,6 +35,23 @@ type ClientError struct {
 	MayHaveExecuted bool
 	Code            string
 	HTTPStatus      int
+	responsePart    string
+}
+
+// ResponsePart is deliberately restricted to the original HTTP envelope; no
+// endpoint, response body, token or transport error escapes through diagnostics.
+func (e *ClientError) ResponsePart() string {
+	if e == nil {
+		return "unknown"
+	}
+	switch e.responsePart {
+	case "headers", "body_read", "body_limit", "body_decode":
+		return e.responsePart
+	}
+	if e.HTTPStatus >= 100 && e.HTTPStatus <= 599 {
+		return "http_status"
+	}
+	return "unknown"
 }
 
 func (e *ClientError) Error() string { return "DSGA resource call: " + e.Code }
@@ -198,12 +215,21 @@ func (c *Client) call(ctx context.Context, observer bool, path string, body any,
 	}
 	defer response.Body.Close()
 	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if response.StatusCode != http.StatusOK || err != nil || media != "application/json" || response.Header.Get("Cache-Control") != "no-store" || response.Header.Get("Content-Encoding") != "" {
+	if response.StatusCode != http.StatusOK {
 		return &ClientError{MayHaveExecuted: true, Code: "response_unconfirmed", HTTPStatus: response.StatusCode}
 	}
+	if err != nil || media != "application/json" || response.Header.Get("Cache-Control") != "no-store" || response.Header.Get("Content-Encoding") != "" {
+		return &ClientError{MayHaveExecuted: true, Code: "response_unconfirmed", HTTPStatus: response.StatusCode, responsePart: "headers"}
+	}
 	data, err = io.ReadAll(io.LimitReader(response.Body, 32*1024+1))
-	if err != nil || len(data) > 32*1024 || json.Unmarshal(data, result) != nil {
-		return &ClientError{MayHaveExecuted: true, Code: "response_unconfirmed"}
+	if err != nil {
+		return &ClientError{MayHaveExecuted: true, Code: "response_unconfirmed", HTTPStatus: response.StatusCode, responsePart: "body_read"}
+	}
+	if len(data) > 32*1024 {
+		return &ClientError{MayHaveExecuted: true, Code: "response_unconfirmed", HTTPStatus: response.StatusCode, responsePart: "body_limit"}
+	}
+	if json.Unmarshal(data, result) != nil {
+		return &ClientError{MayHaveExecuted: true, Code: "response_unconfirmed", HTTPStatus: response.StatusCode, responsePart: "body_decode"}
 	}
 	return nil
 }

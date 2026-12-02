@@ -67,20 +67,12 @@ func (w *PGWorker) inspectIdleService(ctx context.Context, s *journal.Snapshot) 
 	if w.resourceOwner == nil || m.ResourceIdentity == nil || !s.Dispatchable() {
 		return fmt.Errorf("idle service lost original resource or VM binding")
 	}
-	stage = "root_state_read"
-	view, err := w.resourceOwner.client.InspectState(ctx)
+	facts, err := w.readIdleRoot(ctx, s)
+	stage = facts.stage
 	if err != nil {
 		return err
 	}
-	stage = "root_limits"
-	if _, err := view.ConfirmedLimits(); err != nil {
-		return err
-	}
-	stage = "root_process_read"
-	process, err := w.resourceOwner.client.InspectProcess(ctx)
-	if err != nil {
-		return err
-	}
+	view, process := facts.view, facts.process
 	stage = "root_identity_floor"
 	if view.Identity != *m.ResourceIdentity || view.Birth == nil || process != *view.Birth || view.IssuerFloorEpoch != w.session.Actor().Epoch {
 		return fmt.Errorf("idle service changed original Root birth or floor")
