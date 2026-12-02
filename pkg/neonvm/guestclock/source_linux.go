@@ -38,7 +38,9 @@ func answer(request []byte, received, transmitted time.Time, uncertainty time.Du
 	if len(request) != len(reply) || request[0]&7 != 3 || (request[0]>>3)&7 != 4 || binary.BigEndian.Uint64(request[40:48]) == 0 {
 		return reply, false
 	}
-	if transmitted.Before(received) || transmitted.Sub(received) > time.Second || uncertainty < 0 || uncertainty > time.Second {
+	elapsed := transmitted.Sub(received)
+	wall := transmitted.Round(0).Sub(received.Round(0))
+	if elapsed < 0 || elapsed > time.Second || wall < 0 || (elapsed-wall).Abs() > 20*time.Millisecond || uncertainty < 0 || uncertainty > time.Second {
 		synchronized = false
 	}
 	reply[0] = 4<<3 | 4
@@ -65,6 +67,10 @@ func Serve(ctx context.Context, device string, local, peer net.IP) error {
 	if device == "" || local.To4() == nil || peer.To4() == nil || local.IsUnspecified() || peer.IsUnspecified() || local.Equal(peer) {
 		return fmt.Errorf("invalid private Guest clock binding")
 	}
+	original, err := net.InterfaceByName(device)
+	if err != nil {
+		return err
+	}
 	lc := net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
 		var bindErr error
 		if err := raw.Control(func(fd uintptr) {
@@ -82,11 +88,30 @@ func Serve(ctx context.Context, device string, local, peer net.IP) error {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	buf := make([]byte, 49)
-	var last time.Time
+	var last, check time.Time
 	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if now := time.Now(); !now.Before(check) {
+			current, err := net.InterfaceByName(device)
+			if err != nil {
+				return err
+			}
+			if current.Index != original.Index || current.Flags&net.FlagUp == 0 {
+				return fmt.Errorf("private Guest clock interface changed")
+			}
+			check = now.Add(5 * time.Second)
+			if err := conn.SetReadDeadline(check); err != nil {
+				return err
+			}
+		}
 		n, from, err := conn.ReadFrom(buf)
 		received := time.Now()
 		if err != nil {
+			if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+				continue
+			}
 			if ctx.Err() != nil && errors.Is(err, net.ErrClosed) {
 				return nil
 			}
