@@ -351,6 +351,9 @@ func (s *Service) reconcile(ctx context.Context, d domain) error {
 	defer d.work.running.Store(false)
 	snapshot, err := d.store.Load(ctx)
 	if errors.Is(err, hostguard.ErrUninitialized) {
+		if d.config.PlacementFloorUpgradeMode != "" {
+			return fmt.Errorf("ordinary placement floor upgrade cannot initialize a missing original ledger")
+		}
 		bootstrapVersion := d.config.InitializeAtResourceVersion
 		if bootstrapVersion == "" && d.config.InitializeMode != KubernetesSnapshotBootstrap {
 			return fmt.Errorf("explicit original Node bootstrap resourceVersion is required")
@@ -411,7 +414,13 @@ func (s *Service) reconcile(ctx context.Context, d domain) error {
 		return err
 	}
 	unboundErr := s.reconcileUnbound(ctx, d)
-	return errors.Join(unboundErr, s.reconcileWork(ctx, d, snapshot))
+	if err := errors.Join(unboundErr, s.reconcileWork(ctx, d, snapshot)); err != nil {
+		return err
+	}
+	if d.config.PlacementFloorUpgradeMode == OrdinaryPlacementFloorSnapshot && snapshot.State().ProtocolVersion != 10 {
+		return s.upgradeOrdinaryPlacementFloor(ctx, d)
+	}
+	return nil
 }
 
 func (s *Service) publish(ctx context.Context, d domain, pod *core.Pod, p hostguard.Placement) error {

@@ -12,10 +12,12 @@ import (
 // KubernetesSnapshotBootstrap 只授权对原 UID/Lease/预算策略做首次建账。
 // resourceVersion 是单次快照的 CAS 条件，不是部署期间必须保持不变的身份。
 const KubernetesSnapshotBootstrap = "kubernetes-current-snapshot-v1"
+const OrdinaryPlacementFloorSnapshot = "original-ordinary-placement-snapshot-v1"
 const CPUAccountingUpgradeSnapshot = "original-placement-snapshot-v1"
 const MemoryAccountingUpgradeSnapshot = "original-physical-placement-snapshot-v1"
 
 type NodeConfig struct {
+	PlacementFloorUpgradeMode   string                     `json:"placement_floor_upgrade_mode,omitempty"`
 	MemoryAccountingUpgradeMode string                     `json:"memory_accounting_upgrade_mode,omitempty"`
 	SystemHugePools             *[]hostguard.HugePoolBytes `json:"system_huge_pools,omitempty"`
 	CPUAccountingUpgradeMode    string                     `json:"cpu_accounting_upgrade_mode,omitempty"`
@@ -41,6 +43,11 @@ func (c Config) Validate(schedulerName string) error {
 		return fmt.Errorf("host domains must contain 1..128 explicit original Nodes")
 	}
 	for i, n := range c.Nodes {
+		if n.PlacementFloorUpgradeMode != "" && (n.PlacementFloorUpgradeMode != OrdinaryPlacementFloorSnapshot ||
+			n.CPUAccountingUpgradeMode != "" || n.MemoryAccountingUpgradeMode != "" || n.Profile.CPUAccountingVersion != 0 ||
+			n.Profile.HostMemoryAccountingVersion != 0 || n.KubernetesBudget == nil || n.KubernetesBudget.ProtocolVersion != 1) {
+			return fmt.Errorf("ordinary placement floor upgrade requires an existing memory-only Kubernetes budget")
+		}
 		if err := validateHostMemoryConfig(n); err != nil {
 			return err
 		}
