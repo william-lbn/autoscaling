@@ -10,6 +10,17 @@ import (
 	"github.com/neondatabase/autoscaling/pkg/dsga/pgexec"
 )
 
+// SuspensionSourceError 保留原生暂停的确定阶段和原结果的不确定性。
+type SuspensionSourceError struct {
+	Stage string
+	cause error
+}
+
+func (err *SuspensionSourceError) Error() string {
+	return "DSGA suspension fact unavailable: " + err.Stage
+}
+func (err *SuspensionSourceError) Unwrap() error { return err.cause }
+
 // suspendCompute runs inside the current Owner control loop. The operation
 // selects an irreversible close of this boot. A replay observes the recorded
 // close. It never derives a different revision from a missing response.
@@ -59,18 +70,18 @@ func (w *PGWorker) suspendCompute(ctx context.Context, snapshot *journal.Snapsho
 		// observation floor to the current Owner before accepting its drain.
 		fact, err := w.client.SharedCost(ctx)
 		if err != nil {
-			return pgexec.AwaitingFact, err
+			return pgexec.AwaitingFact, &SuspensionSourceError{Stage: "shared_cost", cause: err}
 		}
 		_, _, closed, _ := c.Selection()
 		pg := fact.Observed
 		if pg.Instance != instance || pg.AdmissionOpen || pg.CapacityGeneration != closed.ExpectedCapacityGeneration ||
 			pg.AdmissionRevision != closed.Revision || pg.IssuerFloorEpoch > epoch {
-			return pgexec.AwaitingFact, ErrServiceSafety
+			return pgexec.AwaitingFact, &SuspensionSourceError{Stage: "closed_boundary", cause: ErrServiceSafety}
 		}
 		if pg.IssuerFloorEpoch < epoch {
 			fence, err := w.client.Fence(ctx, control.FenceRequest{ProtocolVersion: 1, Instance: instance, IssuerEpoch: epoch})
 			if err != nil || fence.Disposition != control.Fenced {
-				return pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)
+				return pgexec.AwaitingFact, &SuspensionSourceError{Stage: "issuer_fence", cause: errors.Join(ErrServiceSafety, err)}
 			}
 		}
 		prepared, err := w.observeSuspensionDrain(ctx, snapshot, operation)
@@ -149,7 +160,7 @@ func (w *PGWorker) observeSuspensionDrain(ctx context.Context, snapshot *journal
 	_, _, closed, _ := m.ServiceClosure.Selection()
 	fact, err := w.client.SuspensionDrain(ctx, closed)
 	if err != nil {
-		return nil, errors.Join(ErrServiceSafety, err)
+		return nil, &SuspensionSourceError{Stage: "native_drain", cause: errors.Join(ErrServiceSafety, err)}
 	}
 	latest, err := w.session.store.Load(ctx)
 	if err != nil {
@@ -169,7 +180,7 @@ func (w *PGWorker) observeSuspensionDrain(ctx context.Context, snapshot *journal
 	if err := check; err != nil {
 		// A valid native response can still report existing sessions. Keep
 		// the same Owner and wait for them to drain without reopening admission.
-		return nil, errors.Join(ErrServiceSafety, err)
+		return nil, &SuspensionSourceError{Stage: "drain_validation", cause: errors.Join(ErrServiceSafety, err)}
 	}
 	return &fact, nil
 }

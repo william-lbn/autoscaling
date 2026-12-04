@@ -416,6 +416,8 @@ func dsgaOwnerFailureCode(err error) string {
 type dsgaTickDiagnostic struct {
 	code, progress, idleStage, idleType string
 	automaticSequence                   uint64
+	suspendSource                       string
+	suspendHTTP                         int
 }
 
 func (d *dsgaTickDiagnostic) observe(logger *zap.Logger, tick owner.Tick) {
@@ -441,7 +443,7 @@ func (d *dsgaTickDiagnostic) observe(logger *zap.Logger, tick owner.Tick) {
 		if d.code != "" {
 			logger.Info("DSGA reconciliation observation recovered", zap.String("previous_code", d.code))
 		}
-		d.code, d.progress = "", ""
+		d.code, d.progress, d.suspendSource, d.suspendHTTP = "", "", "", 0
 		return
 	}
 	code := dsgaOwnerFailureCode(tick.Err)
@@ -451,9 +453,36 @@ func (d *dsgaTickDiagnostic) observe(logger *zap.Logger, tick owner.Tick) {
 	default:
 		progress = "unclassified"
 	}
-	if d.code == code && d.progress == progress {
+	source, status := suspensionDiagnostic(tick.Err)
+	if d.code == code && d.progress == progress && d.suspendSource == source && d.suspendHTTP == status {
 		return
 	}
-	logger.Warn("DSGA reconciliation awaiting confirmed facts", zap.String("stage", "pg_reconcile"), zap.String("progress", progress), zap.String("code", code))
-	d.code, d.progress = code, progress
+	fields := []zap.Field{zap.String("stage", "pg_reconcile"), zap.String("progress", progress), zap.String("code", code)}
+	if source != "" {
+		fields = append(fields, zap.String("suspension_source", source))
+		if status != 0 {
+			fields = append(fields, zap.Int("suspension_http_status", status))
+		}
+	}
+	logger.Warn("DSGA reconciliation awaiting confirmed facts", fields...)
+	d.code, d.progress, d.suspendSource, d.suspendHTTP = code, progress, source, status
+}
+
+func suspensionDiagnostic(err error) (string, int) {
+	// Match the top-level typed stage. Never traverse arbitrary cyclic errors
+	// from other Owner ticks just to enrich a diagnostic.
+	source, _ := err.(*owner.SuspensionSourceError)
+	if source == nil {
+		return "", 0
+	}
+	switch source.Stage {
+	case "shared_cost", "closed_boundary", "issuer_fence", "native_drain", "drain_validation":
+	default:
+		return "", 0
+	}
+	var call *compute.CallError
+	if errors.As(source.Unwrap(), &call) && call != nil && call.HTTPStatus >= 100 && call.HTTPStatus <= 599 {
+		return source.Stage, call.HTTPStatus
+	}
+	return source.Stage, 0
 }

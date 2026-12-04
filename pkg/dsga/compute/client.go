@@ -49,6 +49,7 @@ type Config struct {
 type CallError struct {
 	MayHaveExecuted bool
 	Code            string
+	HTTPStatus      int
 }
 
 func (err *CallError) Error() string {
@@ -255,7 +256,7 @@ func exchange(httpClient *http.Client, request *http.Request, into any) error {
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return &CallError{MayHaveExecuted: true, Code: "http_unconfirmed"}
+		return &CallError{MayHaveExecuted: true, Code: "http_unconfirmed", HTTPStatus: response.StatusCode}
 	}
 	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	noStore := false
