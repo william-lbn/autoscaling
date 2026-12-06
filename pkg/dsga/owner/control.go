@@ -31,10 +31,12 @@ type CoordinationResult struct {
 	// 资源状态/来源摘要只用于选择原Root持有；实际修复仍由Root在
 	// 文件锁内重新认证floor/出生/原日志和逐维单调条件。Evidence不证明
 	// GuestReady、完整预算、VM或Host完成，不改变外层业务步骤。
-	ResourceState    *resourceguard.View       `json:"resource_state,omitempty"`
-	HeldSourceSHA256 string                    `json:"held_source_sha256,omitempty"`
-	ResourceEvidence *resourceguard.Evidence   `json:"resource_evidence,omitempty"`
-	SuspensionDrain  *control.PreparedResponse `json:"suspension_drain,omitempty"`
+	ResourceState    *resourceguard.View     `json:"resource_state,omitempty"`
+	HeldSourceSHA256 string                  `json:"held_source_sha256,omitempty"`
+	ResourceEvidence *resourceguard.Evidence `json:"resource_evidence,omitempty"`
+	// 只证明原 C3 Root metadata；外层 Cleanup/CapacityHeld 和准入仍独立。
+	CacheMetadataEvidence *resourceguard.NormalQuotaEvidence `json:"cache_metadata_evidence,omitempty"`
+	SuspensionDrain       *control.PreparedResponse          `json:"suspension_drain,omitempty"`
 }
 
 type controlCall struct {

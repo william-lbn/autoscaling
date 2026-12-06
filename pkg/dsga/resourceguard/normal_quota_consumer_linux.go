@@ -169,9 +169,23 @@ func (g *Guard) normalQuotaAuthorizeLocked(ctx context.Context, s *lockedState, 
 	if e := g.rejectArrayPendingLocked(s, r); e != nil {
 		return fail(2146, e)
 	}
+	var cancelPeak *normalSplitQuotaOriginal
+	if v.Phase == CacheCancelBeforePGRetainParentPhase {
+		peak, err := normalCacheCancelPeakLocked(s, v, before)
+		if err != nil {
+			return fail(2147, err)
+		}
+		if err := g.normalCacheCancelArrayHistoryLocked(s, r); err != nil {
+			return fail(2148, err)
+		}
+		cancelPeak = &peak
+	}
 	arrays, generation, e := g.normalQuotaArraysLocked(ctx, s, r, v, before)
 	if e != nil {
 		return fail(2150, e)
+	}
+	if cancelPeak != nil && cancelPeak.MappingGeneration != generation {
+		return fail(2151, fmt.Errorf("before-PG cancellation changed the original array mapping generation"))
 	}
 	targetPrivate, cacheOriginal, e := normalCacheQuotaPrivateTarget(v, top.Original.Policy, before)
 	if e != nil {
@@ -180,6 +194,10 @@ func (g *Guard) normalQuotaAuthorizeLocked(ctx context.Context, s *lockedState, 
 	budget, e := g.normalQuotaBudgetPrivateLocked(ctx, s, r, before, targetPrivate, arrays)
 	if e != nil {
 		return fail(2154, e)
+	}
+	if cancelPeak != nil && (cancelPeak.SourceSHA256 != budget.sourceSHA256 || cancelPeak.SplitIntentSHA256 != top.IntentSHA256 ||
+		cancelPeak.SplitCompletionSHA256 != top.CompletionSHA256 || cancelPeak.CacheAllocation.PrivateBaseFloorBytes != top.Original.Policy.PrivateBaseFloorBytes) {
+		return fail(2155, fmt.Errorf("before-PG cancellation changed the original physical Source/floor"))
 	}
 	// 真实来源的全部物理/外域上界必须落入原目标；不能用一次current或conditional
 	// planning填空，也不能缩小保留的Outside预算。
@@ -208,6 +226,15 @@ func (g *Guard) normalQuotaAuthorizeLocked(ctx context.Context, s *lockedState, 
 		}
 		if e := g.rejectArrayPendingLocked(state, record); e != nil {
 			return normalQuotaFailure(2581, e)
+		}
+		if cancelPeak != nil {
+			again, err := normalCacheCancelPeakLocked(state, v, before)
+			if err != nil || !reflect.DeepEqual(again, *cancelPeak) {
+				return normalQuotaFailure(2582, errors.Join(ErrUnknown, err))
+			}
+			if err := g.normalCacheCancelArrayHistoryLocked(state, record); err != nil {
+				return normalQuotaFailure(2583, err)
+			}
 		}
 		a, gen, e := g.normalQuotaArraysLocked(checkCtx, state, record, v, before)
 		if e != nil || a != arrays || gen != generation {

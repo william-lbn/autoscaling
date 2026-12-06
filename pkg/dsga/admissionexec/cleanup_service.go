@@ -33,6 +33,27 @@ func (e *Executor) CheckCleanupServiceRecovery(ctx context.Context, s *journal.S
 }
 
 func (e *Executor) RecoverServiceCleanup(ctx context.Context, s *journal.Snapshot, selector string) error {
+	// 新 before-PG family 的 After 只是原 Cleanup 的意图；独立服务恢复
+	// 必须另持真实完成的 Root/native 回执，不能借普通 Root 数值完成。
+	m := s.State()
+	if m.Active != nil && m.Active.Cleanup != nil {
+		var c budget.ReconciledAbortCommand
+		if json.Unmarshal(m.Active.Cleanup.Command, &c) == nil && c.ProtocolVersion == 3 {
+			if _, _, _, err := e.checkCleanupService(ctx, s, true); err != nil {
+				return err
+			}
+			p, err := cacheAbortPrepared(m)
+			if err != nil {
+				return err
+			}
+			r, err := e.readCacheAbortBeforePG(ctx, s, p, c, *m.Active.Cleanup, true)
+			if err != nil {
+				return err
+			}
+			_, err = e.store.RecordCacheAbortBeforePGServiceCleanupRecovery(ctx, s, e.actor, selector, r)
+			return err
+		}
+	}
 	fence, shared, root, err := e.checkCleanupService(ctx, s, true)
 	if err != nil {
 		return err
@@ -55,6 +76,19 @@ func (e *Executor) checkCleanupService(ctx context.Context, s *journal.Snapshot,
 	step := m.Active.Cleanup
 	var actual budget.ReconciledAbortCommand
 	if json.Unmarshal(step.Command, &actual) == nil {
+		if actual.ProtocolVersion == 3 {
+			p, err := cacheAbortPrepared(m)
+			if err != nil {
+				return fence, shared, root, err
+			}
+			var selected *control.AdmissionRequest
+			if recovery && m.ServiceClosure.CleanupRecovery != nil && m.ServiceClosure.CleanupRecovery.CacheBeforePG != nil && m.ServiceClosure.Reopen != nil {
+				q := m.ServiceClosure.Reopen.Request
+				selected = &q
+			}
+			r, err := e.readCacheAbortBeforePGAt(ctx, s, p, actual, *step, true, selected)
+			return r.Fence, r.Shared, r.PGAggregate, err
+		}
 		var p budget.Prepared
 		for _, prior := range m.Active.Steps {
 			if prior.Action == journal.PrepareBudget && prior.Observation != nil {
@@ -85,4 +119,17 @@ func (e *Executor) checkCleanupService(ctx context.Context, s *journal.Snapshot,
 		return fence, shared, root, fmt.Errorf("cleanup service lost original native VM cancellation")
 	}
 	return e.checkUnchangedBudget(ctx, s, f, native, cancelled)
+}
+
+func cacheAbortPrepared(m journal.Model) (budget.Prepared, error) {
+	var p budget.Prepared
+	if m.Active != nil && m.ResourceIdentity != nil {
+		for _, s := range m.Active.Steps {
+			if s.Action == journal.PrepareBudget && s.Phase == journal.Settled && s.Observation != nil &&
+				s.Observation.Result == journal.Completed && json.Unmarshal(s.Observation.Data, &p) == nil && p.ValidateFor(m.Active.Request, *m.ResourceIdentity) == nil {
+				return p, nil
+			}
+		}
+	}
+	return p, fmt.Errorf("before-PG cancellation lost original complete Prepared")
 }

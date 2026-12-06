@@ -24,6 +24,9 @@ type ResourceWorker struct {
 	// 启动恢复和正式PG循环共用原Root SDK，只允许一个循环持有执行槽。
 	// 槽不跨网络持锁；原子位仅拒绝重复启动，实际取消/join仍由各循环完成。
 	running atomic.Bool
+	// 仅 recovery 构造可进入：完整原 C3 WAL 已绑定，Root 状态仍 409。
+	// 保留 SDK pending 等待受信管理者显式确认；这一阶段没有 PG/资源执行权。
+	cacheMetadataPending atomic.Bool
 }
 
 func (session *Session) NewResourceWorker(ctx context.Context, config resourceguard.ClientConfig) (*ResourceWorker, error) {
@@ -131,6 +134,16 @@ func (session *Session) newResourceWorker(ctx context.Context, config resourcegu
 			return nil, errors.Join(err, recoverErr)
 		}
 		view, err = client.InspectState(callCtx)
+	}
+	if recovery && !initial && model.Active != nil && errors.As(err, &readback) && readback.HTTPStatus == http.StatusConflict {
+		if _, selectErr := originalCacheCancelMetadata(model, config.Identity, session.actor, model.Active.Request.Key); selectErr == nil {
+			// 尚未确认任何实际约束。这里只建立原 Session 的受限管理等待者，
+			// 不发 Fence/Recover/PG 写；完整显式选择以后才消费原 C3 信封。
+			worker := &ResourceWorker{session: session, client: client}
+			worker.cacheMetadataPending.Store(true)
+			success = true
+			return worker, nil
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -271,6 +284,11 @@ func (w *ResourceWorker) PrepareRetainedPGRecovery(ctx context.Context) (bool, e
 	if w.running.Load() {
 		return false, fmt.Errorf("resource recovery or PG loop is already running")
 	}
+	if w.cacheMetadataPending.Load() {
+		// 原 metadata 等待阶段必须先经显式管理 actor；不能把未知交给 PG
+		// 发现/普通 Recover，也不在本只读启动选择中自动确认 Root。
+		return false, w.session.Check(ctx)
+	}
 	pending := w.client.Pending()
 	if pending == nil {
 		return false, nil
@@ -325,6 +343,11 @@ func (w *ResourceWorker) Inspect(ctx context.Context) (resourceguard.View, error
 func (w *ResourceWorker) RepairHeld(ctx context.Context, selector string) (resourceguard.Evidence, error) {
 	if err := w.session.Check(ctx); err != nil {
 		return resourceguard.Evidence{}, err
+	}
+	// 新 metadata-only 持有者尚未通过原显式确认；即便某次健康读
+	// 已可返回 Held，也不能从公开 SDK 方法绕过串行 endpoint 的拒门。
+	if w.cacheMetadataPending.Load() {
+		return resourceguard.Evidence{}, resourceguard.ErrUnknown
 	}
 	callCtx, cancel := w.session.coupledContext(ctx)
 	defer cancel()

@@ -270,8 +270,15 @@ func (g *Guard) normalQuotaHandoffLocked(ctx context.Context, s *lockedState, r 
 			return unknown(fmt.Errorf("recovery lacks exact retained quota reference"))
 		}
 		_, count, _, err := normalSplitQuotaRead(s, normalSplitQuotaKey(auth.original))
-		if err != nil || count != normalSplitQuotaCompleteCount(auth.original) {
-			return unknown(fmt.Errorf("recovery cannot replay a partial cap: %v", err))
+		if err != nil {
+			return unknown(err)
+		}
+		if count != normalSplitQuotaCompleteCount(auth.original) {
+			// 只允许在更高原 fence 后承接已经实际生效的 C3 目标；私有
+			// helper 没有 cap writer，其它 partial/无记录仍不能恢复旧写。
+			if err = g.recoverCacheCancelTargetsLocked(ctx, s, r, auth, disk.quota); err != nil {
+				return unknown(fmt.Errorf("recovery cannot replay a partial cap: %v", err))
+			}
 		}
 		k, ok := g.kernel.(normalSplitQuotaKernel)
 		if !ok {

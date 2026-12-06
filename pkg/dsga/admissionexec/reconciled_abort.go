@@ -230,6 +230,9 @@ func (e *Executor) advanceReconciledAbort(ctx context.Context, s *journal.Snapsh
 			preparedSHA = vmguard.SourceDigest(step.Observation.Data)
 		}
 	}
+	if op.AllocationPlan != nil && op.AllocationPlan.ProtocolVersion == 2 {
+		return e.advanceCacheAbortBeforePG(ctx, s, prepared, preparedSHA, replay, selected)
+	}
 	step := op.Cleanup
 	var command budget.ReconciledAbortCommand
 	dispatchEpoch := e.actor.Epoch

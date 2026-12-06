@@ -66,21 +66,22 @@ type View struct {
 	ProtocolVersion uint32 `json:"protocol_version"`
 	// 原只读创建profile所需内部协议，不是授权/normal许可；旧v1精确省略。
 	// 在线降限只用于仍持有原硬预算的 PG；零值表示没有协商该版本。
-	OnlineShrinkProtocolVersion   uint32           `json:"online_shrink_protocol_version,omitempty"`
-	NormalQuotaProtocolVersion    uint32           `json:"normal_quota_protocol_version,omitempty"`
-	ArrayAuthorityProtocolVersion uint32           `json:"array_authority_protocol_version,omitempty"`
-	VMShrinkPermit                bool             `json:"vm_shrink_permit"`
-	Identity                      Identity         `json:"identity"`
-	IssuerFloorEpoch              control.Uint64   `json:"issuer_floor_epoch"`
-	Bootstrap                     BootstrapCommand `json:"bootstrap"`
-	BootstrapApplied              bool             `json:"bootstrap_applied"`
-	SystemPlacementObserved       bool             `json:"system_placement_observed,omitempty"`
-	Original                      *Command         `json:"original"`
-	Held                          *Command         `json:"held"`
-	Applied                       bool             `json:"applied"`
-	Cancelled                     *Command         `json:"cancelled,omitempty"`
-	Birth                         *ProcessIdentity `json:"birth"`
-	Actual                        Evidence         `json:"actual"`
+	OnlineShrinkProtocolVersion      uint32           `json:"online_shrink_protocol_version,omitempty"`
+	NormalQuotaProtocolVersion       uint32           `json:"normal_quota_protocol_version,omitempty"`
+	ArrayAuthorityProtocolVersion    uint32           `json:"array_authority_protocol_version,omitempty"`
+	CacheCancellationProtocolVersion uint32           `json:"cache_cancellation_protocol_version,omitempty"`
+	VMShrinkPermit                   bool             `json:"vm_shrink_permit"`
+	Identity                         Identity         `json:"identity"`
+	IssuerFloorEpoch                 control.Uint64   `json:"issuer_floor_epoch"`
+	Bootstrap                        BootstrapCommand `json:"bootstrap"`
+	BootstrapApplied                 bool             `json:"bootstrap_applied"`
+	SystemPlacementObserved          bool             `json:"system_placement_observed,omitempty"`
+	Original                         *Command         `json:"original"`
+	Held                             *Command         `json:"held"`
+	Applied                          bool             `json:"applied"`
+	Cancelled                        *Command         `json:"cancelled,omitempty"`
+	Birth                            *ProcessIdentity `json:"birth"`
+	Actual                           Evidence         `json:"actual"`
 	// 可选只读能力v1；旧Guest保持省略，新发布者缺项或unavailable必须failclosed。
 	GuestQualification            *GuestQualificationArtifact    `json:"guest_qualification,omitempty"`
 	GuestQualificationUnavailable *GuestQualificationUnavailable `json:"guest_qualification_unavailable,omitempty"`
@@ -96,6 +97,10 @@ func (v View) Validate() error {
 	if v.GuestQualification != nil && ((v.GuestQualification.GuestHugeRoot != nil) != (v.Actual.HugeArrayPools != nil) ||
 		v.GuestQualification.GuestHugeRoot != nil && v.GuestQualification.GuestHugeRoot.matchView(v) != nil) {
 		return fmt.Errorf("original Guest qualification conflicts with HugeTLB Root observation")
+	}
+	if v.CacheCancellationProtocolVersion > CacheCancellationProtocolVersion ||
+		v.CacheCancellationProtocolVersion != 0 && (v.NormalQuotaProtocolVersion != 3 || v.ArrayAuthorityProtocolVersion != 1) {
+		return fmt.Errorf("cache cancellation requires its explicit implemented Root protocol")
 	}
 	if v.GuestQualification != nil && v.GuestQualificationUnavailable != nil {
 		return fmt.Errorf("Guest qualification response has conflicting availability")
