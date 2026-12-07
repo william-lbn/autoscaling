@@ -23,6 +23,7 @@ import (
 )
 
 const compactHostPhysicalReceiptName = "initial-compact-guest-physical.receipt.json"
+const compactPhysicalCommitPhase = 0x20
 
 type compactInitialHostObservation struct {
 	Memory     bootprotocol.FixedMemoryQMPInputs `json:"memory"`
@@ -216,6 +217,12 @@ func (l *linuxInitialLifecycle) freezeCompactHostObservation(ctx context.Context
 	if err := initialBootInstall(s, compactHostPhysicalReceiptName, initialBootCanonical(receipt)); err != nil {
 		return err
 	}
+	if err := l.recheckInitialAuthority(ctx, source); err != nil {
+		return err
+	}
+	if err := stream.commitCompactPhysical(ctx, receipt); err != nil {
+		return err
+	}
 	return fmt.Errorf("compact physical receipt awaits the original Root role setup and workload admission")
 }
 
@@ -247,8 +254,33 @@ func (c *initialBootChannel) prepareCompactPhysical(ctx context.Context, want bo
 	if err := c.process.checkPeer(&qmpConnection{conn: c.conn}, c.source); err != nil {
 		return zero, c.failLocked(err)
 	}
-	c.closeLocked()
+	c.compactPhysical = &got
+	c.phase = compactPhysicalCommitPhase
 	return got, nil
+}
+
+func (c *initialBootChannel) commitCompactPhysical(ctx context.Context, receipt bootprotocol.CompactGuestPhysicalReceipt) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.source.CompactBoot == nil || c.compactPhysical == nil || *c.compactPhysical != receipt ||
+		!c.challengeMatchesSource(receipt.Challenge) {
+		return c.failLocked(fmt.Errorf("original compact physical confirmation differs"))
+	}
+	stop, err := c.beginLocked(ctx, compactPhysicalCommitPhase)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	sha, err := receipt.SHA256()
+	if err != nil {
+		return c.failLocked(err)
+	}
+	commit := bootprotocol.CompactHostPhysicalCommit{ProtocolVersion: 1, Scope: bootprotocol.CompactHostPhysicalCommitScope, ReceiptSHA256: sha}
+	if err := bootprotocol.WriteCompactHostPhysicalCommit(c.conn, commit); err != nil {
+		return c.failLocked(err)
+	}
+	c.closeLocked()
+	return nil
 }
 
 func (p *initialBootProcess) compactCgroup() (string, error) {

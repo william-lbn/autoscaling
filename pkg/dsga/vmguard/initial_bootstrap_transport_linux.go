@@ -24,17 +24,18 @@ const initialBootChannelLifetime = 3 * time.Minute
 // 单次原QEMU会话。端点不接受HTTP/env/path输入，不unlink旧socket，不重发语义帧。
 // process由唯一RunQEMU在Start后/Wait前固定，channel关闭不消费Wait、不杀进程或退预算。
 type initialBootChannel struct {
-	mu       sync.Mutex
-	conn     *net.UnixConn
-	process  *initialBootProcess
-	source   initialBootSource
-	deadline time.Time
-	cancel   context.CancelFunc
-	stop     func() bool
-	phase    uint8
-	prepared bootprotocol.InitialPrebootReceipt
-	observed bootprotocol.InitialMovableReceipt
-	closed   bool
+	mu              sync.Mutex
+	conn            *net.UnixConn
+	process         *initialBootProcess
+	source          initialBootSource
+	deadline        time.Time
+	cancel          context.CancelFunc
+	stop            func() bool
+	phase           uint8
+	prepared        bootprotocol.InitialPrebootReceipt
+	compactPhysical *bootprotocol.CompactGuestPhysicalReceipt
+	observed        bootprotocol.InitialMovableReceipt
+	closed          bool
 }
 
 func openInitialBootChannel(ctx context.Context, dir string, p *initialBootProcess, source initialBootSource) (*initialBootChannel, error) {

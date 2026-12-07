@@ -1,6 +1,9 @@
 package bootprotocol
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 
@@ -8,7 +11,9 @@ import (
 )
 
 const compactGuestPhysicalFrameKind = 0x20
+const compactHostPhysicalCommitFrameKind = 0x21
 const CompactGuestPhysicalScope = "neon-dsga-compact-original-guest-physical-v1"
+const CompactHostPhysicalCommitScope = "neon-dsga-compact-original-host-physical-commit-v1"
 
 // CompactGuestPhysicalReceipt is the original fixed Guest observation
 // before Root workload placement. It confers no workload or budget readiness.
@@ -64,5 +69,67 @@ func WriteCompactGuestPhysicalReceipt(w io.Writer, r CompactGuestPhysicalReceipt
 func ReadCompactGuestPhysicalReceipt(r io.Reader) (CompactGuestPhysicalReceipt, error) {
 	var out CompactGuestPhysicalReceipt
 	err := readFrame(r, compactGuestPhysicalFrameKind, &out)
+	return out, err
+}
+
+func (r CompactGuestPhysicalReceipt) SHA256() (string, error) {
+	if err := r.Validate(); err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// CompactHostPhysicalCommit confirms durable Host receipt of the original
+// Guest physical facts. Root role admission is a separate transaction.
+type CompactHostPhysicalCommit struct {
+	ProtocolVersion uint32 `json:"protocol_version"`
+	Scope           string `json:"scope"`
+	ReceiptSHA256   string `json:"receipt_sha256"`
+}
+
+func (c CompactHostPhysicalCommit) Validate() error {
+	if c.ProtocolVersion != 1 || c.Scope != CompactHostPhysicalCommitScope || !digest(c.ReceiptSHA256) {
+		return fmt.Errorf("invalid original Compact Host physical commit")
+	}
+	return nil
+}
+
+func (c CompactHostPhysicalCommit) MatchReceipt(r CompactGuestPhysicalReceipt) error {
+	sum, err := r.SHA256()
+	if err != nil || c.Validate() != nil || c.ReceiptSHA256 != sum {
+		return fmt.Errorf("Compact Host physical commit belongs to another original Guest receipt")
+	}
+	return nil
+}
+
+func (c *CompactHostPhysicalCommit) UnmarshalJSON(raw []byte) error {
+	type plain CompactHostPhysicalCommit
+	var p plain
+	if err := control.UnmarshalObjectBounded(raw, &p, MaxFrameBytes, 16); err != nil {
+		return err
+	}
+	next := CompactHostPhysicalCommit(p)
+	if err := next.Validate(); err != nil {
+		return err
+	}
+	*c = next
+	return nil
+}
+
+func WriteCompactHostPhysicalCommit(w io.Writer, c CompactHostPhysicalCommit) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	return writeFrame(w, compactHostPhysicalCommitFrameKind, c)
+}
+
+func ReadCompactHostPhysicalCommit(r io.Reader) (CompactHostPhysicalCommit, error) {
+	var out CompactHostPhysicalCommit
+	err := readFrame(r, compactHostPhysicalCommitFrameKind, &out)
 	return out, err
 }

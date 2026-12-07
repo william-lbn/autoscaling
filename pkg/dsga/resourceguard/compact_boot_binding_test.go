@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 )
 
@@ -99,13 +100,9 @@ func TestCompactStartupRequiresSameOriginalRunnerAndRoot(t *testing.T) {
 		Backends: []byte(`[{"host-nodes":[],"id":"pc.ram","policy":"default","size":1073741824}]`),
 	}
 	cpus := json.RawMessage(`[{"vcpus-count":1,"qom-path":"/machine/unattached/device[0]"}]`)
-	receipt := bootprotocol.InitialPrebootReceipt{
-		Challenge: challenge, GuestBootID: "12345678-1234-1234-1234-123456789abc", RootInstanceNonce: h,
-		KernelPreparationSHA256: h, PhysicalOriginSHA256: h, PreSystemSHA256: h, CurrentPhysicalSHA256: h,
-	}
 	guest := CompactGuestStartup{
 		Identity: Identity{VMUID: source.Config.VMUID, ComputeInstanceID: source.Config.ComputeInstanceID,
-			GuestBootID: receipt.GuestBootID, CgroupDevice: 2, CgroupInode: 100, SystemCgroupDevice: 2, SystemCgroupInode: 101},
+			GuestBootID: "12345678-1234-1234-1234-123456789abc", CgroupDevice: 2, CgroupInode: 100, SystemCgroupDevice: 2, SystemCgroupInode: 101},
 		Kernel: compactFixedKernelBuild(), ObservedNotesSHA256: compactFixedKernelBuild().KernelNotesSHA256,
 		KernelCommandLine: "console=ttyS0 kernelcore=196608K neonvm.pid_max_limit=301", PageBytes: 4096, ManagedNonmovable: 47000, ManagedMovable: 204563,
 		UsableMemoryBytes: 1030402048, PossibleCPUs: 1, PrivateMemoryBytes: 32 << 20, ArraysMemoryBytes: 32 << 20,
@@ -113,8 +110,22 @@ func TestCompactStartupRequiresSameOriginalRunnerAndRoot(t *testing.T) {
 		Physical: CompactPhysicalBounds{NonmovablePresentPages: 50000, MovablePresentPages: 207000,
 			PIDHardLimit: 301, PageListHighFraction: 64, MinFreeKiB: 1024, WatermarkScale: 10},
 	}
+	physical, err := compactGuestPhysicalProjection(guest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := bootprotocol.CompactGuestPhysicalReceipt{
+		ProtocolVersion: 1, Scope: bootprotocol.CompactGuestPhysicalScope, Challenge: challenge,
+		GuestBootID: guest.Identity.GuestBootID, KernelNotesSHA256: guest.ObservedNotesSHA256,
+		PhysicalSHA256: physicalDigest(physical), GuestUsableBytes: control.Uint64(guest.UsableMemoryBytes),
+	}
 	if err := CheckCompactStartupBinding(raw, challenge, memory, cpus, "50000 100000", receipt, guest); err != nil {
 		t.Fatal(err)
+	}
+	foreignReceipt := receipt
+	foreignReceipt.PhysicalSHA256 = strings.Repeat("ac", 32)
+	if CheckCompactStartupBinding(raw, challenge, memory, cpus, "50000 100000", foreignReceipt, guest) == nil {
+		t.Fatal("replacement original physical witness accepted")
 	}
 	for name, change := range map[string]func(*CompactGuestStartup){
 		"replacement Guest":      func(s *CompactGuestStartup) { s.Identity.GuestBootID = "12345678-1234-1234-1234-123456789abd" },

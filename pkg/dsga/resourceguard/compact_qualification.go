@@ -83,7 +83,7 @@ func (a CompactGuestQualification) matchView(v View) error {
 // must obtain each input over the existing authenticated Owner and Host
 // channels and retain the separate compact first-boot role receipt.
 func (a CompactGuestQualification) MatchOriginal(v View, runtimeJSON []byte, challenge bootprotocol.InitialPrebootChallenge,
-	memory bootprotocol.FixedMemoryQMPInputs, cpuTopology json.RawMessage, cpuMax string, receipt bootprotocol.InitialPrebootReceipt) error {
+	memory bootprotocol.FixedMemoryQMPInputs, cpuTopology json.RawMessage, cpuMax string, receipt bootprotocol.CompactGuestPhysicalReceipt) error {
 	if err := a.matchView(v); err != nil {
 		return err
 	}

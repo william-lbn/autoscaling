@@ -71,7 +71,7 @@ type CompactGuestStartup struct {
 // remaining workload-role enforcement before publishing a shape.
 func CheckCompactStartupBinding(runtimeJSON []byte, challenge bootprotocol.InitialPrebootChallenge,
 	memory bootprotocol.FixedMemoryQMPInputs, cpuTopology json.RawMessage, cpuMax string,
-	receipt bootprotocol.InitialPrebootReceipt, guest CompactGuestStartup) error {
+	receipt bootprotocol.CompactGuestPhysicalReceipt, guest CompactGuestStartup) error {
 	var runtime RuntimeDocument
 	if len(runtimeJSON) == 0 || len(runtimeJSON) > 64<<10 || json.Unmarshal(runtimeJSON, &runtime) != nil {
 		return fmt.Errorf("compact boot requires the original runtime document")
@@ -88,12 +88,17 @@ func CheckCompactStartupBinding(runtimeJSON []byte, challenge bootprotocol.Initi
 	}
 	ref := compactFixedKernelBuild()
 	if receipt.MatchChallenge(challenge) != nil || guest.Identity.GuestBootID != receipt.GuestBootID ||
+		receipt.KernelNotesSHA256 != guest.ObservedNotesSHA256 || uint64(receipt.GuestUsableBytes) != guest.UsableMemoryBytes ||
 		guest.Identity.Validate() != nil || guest.Identity.SystemCgroupInode == 0 ||
 		guest.Identity.VMUID != source.Config.VMUID || guest.Identity.ComputeInstanceID != source.Config.ComputeInstanceID ||
 		guest.Kernel != ref || guest.ObservedNotesSHA256 != ref.KernelNotesSHA256 || guest.PossibleCPUs != 1 ||
 		guest.Physical.PIDHardLimit != source.CompactBoot.PIDHardLimit ||
 		!reflect.DeepEqual(guest.ConfirmedLimits, source.Limits) {
 		return fmt.Errorf("compact original Guest Root, exact kernel or CPU identity differs")
+	}
+	originalPhysical, err := compactGuestPhysicalProjection(guest)
+	if err != nil || receipt.PhysicalSHA256 != physicalDigest(originalPhysical) {
+		return fmt.Errorf("compact Guest physical source differs from the original preboot")
 	}
 	if err := source.CompactBoot.MatchGuestZones(ref.KernelRelease, ref.KernelArtifactSHA256,
 		guest.KernelCommandLine, guest.PageBytes, guest.ManagedNonmovable, guest.ManagedMovable, guest.UsableMemoryBytes); err != nil {
@@ -110,4 +115,12 @@ func CheckCompactStartupBinding(runtimeJSON []byte, challenge bootprotocol.Initi
 	}
 	_, _, err = compactGuardBudget(source.Limits, guest)
 	return err
+}
+
+func compactGuestPhysicalProjection(guest CompactGuestStartup) ([]byte, error) {
+	// These are measured by the role-aware Root after preboot. The private
+	// physical witness contains only the already-existing kernel facts.
+	guest.PrivateMemoryBytes, guest.ArraysMemoryBytes = 0, 0
+	guest.ConfirmedLimits = Limits{}
+	return json.Marshal(guest)
 }

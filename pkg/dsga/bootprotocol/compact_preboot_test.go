@@ -33,3 +33,27 @@ func TestCompactPhysicalReceiptUsesOriginalFixedWire(t *testing.T) {
 		t.Fatal("compact receipt accepted hotplug range")
 	}
 }
+
+func TestCompactPhysicalCommitBindsOriginalReceipt(t *testing.T) {
+	challenge, _ := fixedGeometryFixture()
+	receipt := CompactGuestPhysicalReceipt{ProtocolVersion: 1, Scope: CompactGuestPhysicalScope, Challenge: challenge,
+		GuestBootID: "12345678-1234-1234-1234-123456789abc", KernelNotesSHA256: strings.Repeat("ab", 32),
+		PhysicalSHA256: strings.Repeat("cd", 32), GuestUsableBytes: 1030402048}
+	digest, err := receipt.SHA256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := CompactHostPhysicalCommit{ProtocolVersion: 1, Scope: CompactHostPhysicalCommitScope, ReceiptSHA256: digest}
+	var stream bytes.Buffer
+	if err := WriteCompactHostPhysicalCommit(&stream, commit); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadCompactHostPhysicalCommit(&stream)
+	if err != nil || got != commit || got.MatchReceipt(receipt) != nil {
+		t.Fatalf("read original Compact physical commit: %+v %v", got, err)
+	}
+	receipt.PhysicalSHA256 = strings.Repeat("ef", 32)
+	if got.MatchReceipt(receipt) == nil {
+		t.Fatal("accepted another Compact physical receipt")
+	}
+}

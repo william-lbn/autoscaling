@@ -15,6 +15,7 @@ import (
 )
 
 const compactGuestPhysicalStateName = "initial-compact-guest-physical.json"
+const compactGuestPhysicalCommitName = "initial-compact-guest-physical.host-commit.json"
 
 func compactGuestPhysicalChallenge(source SourceConfig, raw []byte, challenge bootprotocol.InitialPrebootChallenge) error {
 	var runtime RuntimeDocument
@@ -85,7 +86,7 @@ func runCompactGuestPhysical(ctx context.Context, stream io.ReadWriter, source S
 	if err != nil || !compactSamePhysical(first, again) {
 		return fmt.Errorf("compact physical Guest changed during original readback")
 	}
-	facts, err := json.Marshal(first)
+	facts, err := compactGuestPhysicalProjection(first)
 	if err != nil {
 		return err
 	}
@@ -102,7 +103,28 @@ func runCompactGuestPhysical(ctx context.Context, stream io.ReadWriter, source S
 	if err != nil {
 		return err
 	}
-	previous, hasPrevious, err := state.readPhysicalFile(compactGuestPhysicalStateName)
+	if err := persistCompactPhysicalStage(state, compactGuestPhysicalStateName, witness, recoverOriginal); err != nil {
+		return err
+	}
+	if err := bootprotocol.WriteCompactGuestPhysicalReceipt(stream, receipt); err != nil {
+		return fmt.Errorf("%w: original Compact Guest physical receipt delivery", ErrUnknown)
+	}
+	commit, err := bootprotocol.ReadCompactHostPhysicalCommit(stream)
+	if err != nil || commit.MatchReceipt(receipt) != nil {
+		return fmt.Errorf("%w: original Compact Host physical commit", ErrUnknown)
+	}
+	commitRaw, err := json.Marshal(commit)
+	if err != nil {
+		return err
+	}
+	if err := persistCompactPhysicalStage(state, compactGuestPhysicalCommitName, commitRaw, recoverOriginal); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: compact original Root role setup and workload admission are pending", ErrUnknown)
+}
+
+func persistCompactPhysicalStage(state *lockedState, name string, witness []byte, recoverOriginal bool) error {
+	previous, hasPrevious, err := state.readPhysicalFile(name)
 	if err != nil {
 		return err
 	}
@@ -110,21 +132,12 @@ func runCompactGuestPhysical(ctx context.Context, stream io.ReadWriter, source S
 		if !hasPrevious || !bytes.Equal(previous, witness) {
 			return fmt.Errorf("%w: missing original Compact Guest physical witness", ErrUnknown)
 		}
-		if err := state.syncPhysicalFile(compactGuestPhysicalStateName); err != nil {
-			return err
-		}
-	} else {
-		if hasPrevious {
-			return fmt.Errorf("%w: compact physical witness already exists", ErrUnknown)
-		}
-		if err := state.createPhysicalFile(compactGuestPhysicalStateName, witness); err != nil {
-			return err
-		}
+		return state.syncPhysicalFile(name)
 	}
-	if err := bootprotocol.WriteCompactGuestPhysicalReceipt(stream, receipt); err != nil {
-		return fmt.Errorf("%w: original Compact Guest physical receipt delivery", ErrUnknown)
+	if hasPrevious {
+		return fmt.Errorf("%w: compact physical witness already exists", ErrUnknown)
 	}
-	return fmt.Errorf("%w: compact original Root role setup and workload admission are pending", ErrUnknown)
+	return state.createPhysicalFile(name, witness)
 }
 
 func compactSamePhysical(a, b CompactGuestStartup) bool {
