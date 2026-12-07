@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"time"
 
@@ -29,6 +30,21 @@ import (
 
 //go:embed probe.py
 var observer string
+
+var nodeReadCode = regexp.MustCompile(`^(kubelet_identity|cri_peer|cli_identity|runtime_inventory|kernel_inventory|capture):(cri_version_not_bound|source_disappeared|source_access_denied|source_timeout|source_contract_failed)$`)
+
+const retryableNodeReadCode = "kernel_inventory:source_disappeared"
+
+func nativeReadFailure(err error) string {
+	var failure *exec.ExitError
+	if errors.As(err, &failure) && len(failure.Stderr) <= 80 {
+		code := string(bytes.TrimSpace(failure.Stderr))
+		if nodeReadCode.MatchString(code) {
+			return code
+		}
+	}
+	return "capture:source_unavailable"
+}
 
 type tool struct {
 	Path   string `json:"path"`
@@ -148,12 +164,20 @@ func readNode(ctx context.Context, c contract, first observed) (hostguard.Ordina
 	if err != nil {
 		return probe, err
 	}
-	cmd := exec.CommandContext(ctx, "/usr/bin/python3", "-I", "-B", "-c", observer)
-	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C", "LANG=C"}
-	cmd.Stdin = bytes.NewReader(data)
-	raw, err := cmd.Output()
-	if err != nil {
-		return probe, fmt.Errorf("native node capture incomplete: %w", err)
+	const maxAttempts = 3
+	var raw []byte
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		cmd := exec.CommandContext(ctx, "/usr/bin/python3", "-I", "-B", "-c", observer)
+		cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C", "LANG=C"}
+		cmd.Stdin = bytes.NewReader(data)
+		raw, err = cmd.Output()
+		if err == nil {
+			break
+		}
+		code := nativeReadFailure(err)
+		if code != retryableNodeReadCode || attempt == maxAttempts || ctx.Err() != nil {
+			return probe, fmt.Errorf("native node capture incomplete (attempt %d, %s): %w", attempt, code, err)
+		}
 	}
 	if len(raw) > 8<<20 {
 		return probe, errors.New("native capture exceeds its bound")

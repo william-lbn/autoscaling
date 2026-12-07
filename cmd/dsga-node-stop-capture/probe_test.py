@@ -42,11 +42,12 @@ class Capture(unittest.TestCase):
 
     def test_cri_uses_one_approved_socket_for_all_native_reads(self):
         cid='1'*64;sid='2'*64
-        config={'cri_endpoint':'unix:///run/test.sock','resolved_socket':'/run/test.sock','runtime_version':'2.3.7'}
+        config={'cri_endpoint':'unix:///run/test.sock','resolved_socket':'/run/test.sock','runtime_version':'2.3.7-k3s1'}
+        version=b'RuntimeName: containerd\nRuntimeVersion: 2.3.7-k3s1\nRuntimeApiVersion: v1\n'
         def output(fd,argv):
             if fd==1:
                 self.assertEqual(argv[1],'--runtime-endpoint=unix:///run/test.sock')
-                if 'version' in argv:return b'RuntimeName: containerd\nRuntimeVersion: 2.3.7\nRuntimeApiVersion: v1\n'
+                if 'version' in argv:return version
                 if 'ps' in argv:return json.dumps({'containers':[{'id':cid,'podSandboxId':sid,'state':'CONTAINER_RUNNING','labels':{'io.kubernetes.pod.uid':'pod'}}]}).encode()
                 return json.dumps({'items':[{'id':sid,'metadata':{'uid':'pod'},'state':'SANDBOX_READY'}]}).encode()
             self.assertEqual(argv[1:5],['--address','/run/test.sock','--namespace','k8s.io'])
@@ -54,13 +55,28 @@ class Capture(unittest.TestCase):
         with patch.object(p,'execute',output):
             rt,tasks=p.runtime_inventory(1,2,config)
             self.assertEqual(tasks,[cid]);self.assertEqual(rt['containers'][0]['state'],1);self.assertEqual(rt['sandboxes'][0]['state'],0)
-        with patch.object(p,'execute',return_value=b'RuntimeName: other\nRuntimeVersion: 2.3.7\nRuntimeApiVersion: v1\n'):
-            with self.assertRaises(ValueError):p.runtime_inventory(1,2,config)
+            version=version.replace(b'RuntimeVersion: 2.',b'RuntimeVersion: v2.')
+            rt,tasks=p.runtime_inventory(1,2,config)
+            self.assertEqual(tasks,[cid]);self.assertEqual(rt['sandboxes'][0]['state'],0)
+            accepted=version
+            for old,new in ((b'containerd',b'other'),(b'v2.3.7-k3s1',b'v2.3.8-k3s1'),
+                            (b'v2.3.7-k3s1',b'v2.3.7-k3s2'),(b'v2.3.7-k3s1',b'vv2.3.7-k3s1'),
+                            (b'v1\n',b'v1alpha2\n')):
+                version=accepted.replace(old,new)
+                with self.subTest(version=version),self.assertRaisesRegex(p.CaptureFailure,'runtime_inventory:cri_version_not_bound'):
+                    p.staged('runtime_inventory',p.runtime_inventory,1,2,config)
 
     def test_kernel_walk_error_is_preserved(self):
         def broken(root,onerror):onerror(PermissionError('incomplete'))
         with patch.object(p.os,'walk',broken):
             with self.assertRaises(PermissionError):p.kernel_scan()
+            with self.assertRaisesRegex(p.CaptureFailure,'kernel_inventory:source_access_denied'):
+                p.staged('kernel_inventory',p.kernel_scan)
+
+    def test_kernel_source_disappeared_is_distinct(self):
+        with patch.object(p,'kernel_scan',side_effect=FileNotFoundError('/proc/private')):
+            with self.assertRaisesRegex(p.CaptureFailure,'^kernel_inventory:source_disappeared$'):
+                p.staged('kernel_inventory',p.kernel_scan)
 
     def test_bad_runtime_id_cannot_be_adopted(self):
         for bad in ('','abc','a'*65,'X'*64,None):

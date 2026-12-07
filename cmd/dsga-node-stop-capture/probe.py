@@ -12,6 +12,28 @@ import sys
 
 P=Path
 
+class CaptureFailure(Exception):
+    pass
+
+class CRIVersionMismatch(ValueError):
+    pass
+
+
+def staged(stage, read, *args):
+    try:
+        return read(*args)
+    except CRIVersionMismatch:
+        reason = 'cri_version_not_bound'
+    except FileNotFoundError:
+        reason = 'source_disappeared'
+    except PermissionError:
+        reason = 'source_access_denied'
+    except subprocess.TimeoutExpired:
+        reason = 'source_timeout'
+    except (KeyError, ValueError, subprocess.SubprocessError, OSError):
+        reason = 'source_contract_failed'
+    raise CaptureFailure(f'{stage}:{reason}')
+
 def require(condition,message):
     if not condition:raise ValueError(message)
 
@@ -89,7 +111,14 @@ def runtime_inventory(crictl,ctr,s):
     def tasks(*args):return [canonical_id(x) for x in execute(ctr,['ctr','--address',s['resolved_socket'],'--namespace','k8s.io',*args]).decode().splitlines()]
     vals=dict(line.split(':',1) for line in cri('version').decode().splitlines() if ':' in line)
     version={k.strip().lower():v.strip() for k,v in vals.items()}
-    require(version['runtimename']=='containerd' and version['runtimeversion']==s['runtime_version'] and version['runtimeapiversion']=='v1','wrong CRI service version')
+    expected=s['runtime_version']
+    reported=version.get('runtimeversion','')
+    # RKE2 containerd reports a leading v over CRI while its Node status omits it.
+    # Compare the whole approved release, including its downstream suffix.
+    matches=reported==expected or (re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?',expected)
+                                    and reported=='v'+expected)
+    if not (version.get('runtimename')=='containerd' and matches and version.get('runtimeapiversion')=='v1'):
+        raise CRIVersionMismatch('wrong CRI service version')
     raw=json.loads(cri('ps','--all','--output','json'))['containers']
     boxes=json.loads(cri('pods','--output','json'))['items']
     cmap={'CONTAINER_CREATED':0,'CONTAINER_RUNNING':1,'CONTAINER_EXITED':2,'CONTAINER_UNKNOWN':3};smap={'SANDBOX_READY':0,'SANDBOX_NOTREADY':1}
@@ -122,15 +151,16 @@ def collect(req):
     require(boot_before==req['bootID'] and req['effectiveEndpoint']==s['cri_endpoint'],'capture is not on the original Node/boot/endpoint')
     socket_path=P(s['cri_endpoint'].removeprefix('unix://'))
     require(str(socket_path.resolve(strict=True))==s['resolved_socket'],'wrong resolved CRI socket')
-    before_k=kubelet_ident(kpid,s);before_peer=peer(s['resolved_socket'])
+    before_k=staged('kubelet_identity',kubelet_ident,kpid,s)
+    before_peer=staged('cri_peer',peer,s['resolved_socket'])
     require(before_peer['executable']==s['runtime_executable'] and before_peer['sha256']==s['runtime_sha256'],'unapproved OCI runtime server')
-    crictl=checked_binary(req['crictl']['path'],req['crictl']['sha256'])
+    crictl=staged('cli_identity',checked_binary,req['crictl']['path'],req['crictl']['sha256'])
     try:
-        ctr=checked_binary(req['ctr']['path'],req['ctr']['sha256'])
+        ctr=staged('cli_identity',checked_binary,req['ctr']['path'],req['ctr']['sha256'])
         try:
-            rt,tasks=runtime_inventory(crictl,ctr,s)
-            kernel=kernel_scan()
-            rt2,tasks2=runtime_inventory(crictl,ctr,s)
+            rt,tasks=staged('runtime_inventory',runtime_inventory,crictl,ctr,s)
+            kernel=staged('kernel_inventory',kernel_scan)
+            rt2,tasks2=staged('runtime_inventory',runtime_inventory,crictl,ctr,s)
         finally:os.close(ctr)
     finally:os.close(crictl)
     # Require the target and the live control to be stable over the whole scan.
@@ -142,7 +172,9 @@ def collect(req):
     candidates=[c for c in rt['containers'] if c['pod_uid']==live and c['state']==1 and c['id'] in tasks]
     require(candidates,'original live control has no running container')
     control=sorted(candidates,key=lambda c:c['id'])[0]
-    after_peer=peer(s['resolved_socket']);after_k=kubelet_ident(kpid,s);boot_after=boot()
+    after_peer=staged('cri_peer',peer,s['resolved_socket'])
+    after_k=staged('kubelet_identity',kubelet_ident,kpid,s)
+    boot_after=boot()
     require(before_peer==after_peer and before_k==after_k and boot_before==boot_after and str(socket_path.resolve(strict=True))==s['resolved_socket'],'runtime identity changed during scan')
     identity=dict(observed_identity=s,peer_before=before_peer,peer_after=after_peer,cri_name='containerd',cri_api='v1',cri_version=s['runtime_version'],task_list_exit=0,task_ids=tasks)
     proc=os.getpid()
@@ -152,6 +184,9 @@ def collect(req):
 
 if __name__=='__main__':
     try:print(json.dumps(collect(json.load(sys.stdin)),separators=(',',':')))
-    except (KeyError,ValueError,subprocess.SubprocessError,OSError) as err:
-        print('Original node capture incomplete ('+type(err).__name__+').',file=sys.stderr)
+    except CaptureFailure as err:
+        print(str(err),file=sys.stderr)
+        sys.exit(1)
+    except (KeyError,ValueError,subprocess.SubprocessError,OSError):
+        print('capture:source_contract_failed',file=sys.stderr)
         sys.exit(1)
