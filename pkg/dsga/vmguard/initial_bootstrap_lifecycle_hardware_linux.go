@@ -127,9 +127,6 @@ func validateInitialBootLaunch(cmd *exec.Cmd, r *Runner, bootArgs []string) erro
 }
 func readInitialBootHardware(ctx context.Context, q *nativeQMP, p *initialBootProcess, source initialBootSource) (initialBootHardware, error) {
 	var out initialBootHardware
-	if source.SMPMaximum == 0 || source.SMPMaximum > 64 || source.SMPArgument == "" {
-		return out, fmt.Errorf("original SMP source missing")
-	}
 	c, e := q.connect(ctx)
 	if e != nil {
 		return out, e
@@ -141,6 +138,14 @@ func readInitialBootHardware(ctx context.Context, q *nativeQMP, p *initialBootPr
 	cpu, e := initialQMPCommand(ctx, q, c, "query-hotpluggable-cpus", nil)
 	if e != nil {
 		return out, e
+	}
+	return readInitialBootHardwareCurrent(ctx, q, c, p, source, cpu)
+}
+
+func readInitialBootHardwareCurrent(ctx context.Context, q *nativeQMP, c *qmpConnection, p *initialBootProcess, source initialBootSource, cpu json.RawMessage) (initialBootHardware, error) {
+	var out initialBootHardware
+	if source.SMPMaximum == 0 || source.SMPMaximum > 64 || source.SMPArgument == "" {
+		return out, fmt.Errorf("original SMP source missing")
 	}
 	if control.ValidateJSON(cpu, qmpFrameLimit, 4096) != nil {
 		return out, fmt.Errorf("invalid hardware CPU inventory")

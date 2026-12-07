@@ -17,6 +17,7 @@ import (
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 	"github.com/neondatabase/autoscaling/pkg/dsga/budget"
+	"github.com/neondatabase/autoscaling/pkg/dsga/hostguard"
 	"github.com/neondatabase/autoscaling/pkg/dsga/migrationprofile"
 	"golang.org/x/sys/unix"
 )
@@ -188,6 +189,9 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 		probe := &initialBaseQMP{source: source, q: l.q, process: process}
 		if e = waitInitialQMPSocket(ctx, l.q.path); e != nil {
 			return e
+		}
+		if source.CompactBoot != nil {
+			return l.freezeCompactHostObservation(ctx, s, source, ref, process)
 		}
 		base, e := probe.inspect(ctx)
 		if e != nil {
@@ -442,6 +446,11 @@ func (l *linuxInitialLifecycle) recheckInitialAuthority(ctx context.Context, sou
 	if current.Owner != source.Owner || current.LeaseUID != source.LeaseUID || current.Host.Binding != source.HostBinding || current.Host.Origin != source.HostOrigin || current.Host.Profile == nil || current.Host.Profile.ID != source.HostProfile || current.Placement.MemoryBytes < source.Identity.MinimumBytes || current.Placement.HostOverheadBytes != source.HostOverheadBytes || initialBootSHA(initialBootCanonical(current.Placement)) != source.PlacementSHA256 {
 		return fmt.Errorf("original initial Host/owner reservation changed")
 	}
+	if source.CompactBoot != nil && (current.Host.Profile.CPUAccountingVersion != hostguard.CPUAccountingVersion ||
+		current.Placement.CPUAccountingVersion != hostguard.CPUAccountingVersion ||
+		current.Placement.CommittedCPUMillicores < control.Uint64(source.CompactBoot.CPUMillicores)) {
+		return fmt.Errorf("original compact Host CPU commitment is unavailable")
+	}
 	return nil
 }
 func (l *linuxInitialLifecycle) gate(s *lockedState) error {
@@ -602,7 +611,7 @@ func validateInitialLifecyclePublication(birth Birth, ref budget.ObjectRef, proo
 
 func initialSourceMatchesMode(source initialBootSource, birth Birth, ref budget.ObjectRef) bool {
 	mode := birth.InitialMode
-	return mode != nil && source.Identity == birth.Identity && source.BirthClaim == ref && source.StateClaim == birth.StateClaim && source.OriginalBase == mode.OriginalBaseBytes && source.RuntimeSHA256 == mode.RuntimeSHA256 && source.ResourceSHA256 == mode.ResourceSHA256 && source.ConfigSecretUID == mode.ConfigSecretUID && source.KernelBuildSHA256 == mode.KernelBuildSHA256
+	return mode != nil && mode.FixedMemory == (source.CompactBoot != nil) && source.Identity == birth.Identity && source.BirthClaim == ref && source.StateClaim == birth.StateClaim && source.OriginalBase == mode.OriginalBaseBytes && source.RuntimeSHA256 == mode.RuntimeSHA256 && source.ResourceSHA256 == mode.ResourceSHA256 && source.ConfigSecretUID == mode.ConfigSecretUID && source.KernelBuildSHA256 == mode.KernelBuildSHA256
 }
 
 func initialBootCanonicalEvidence(v any) []byte {

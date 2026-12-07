@@ -1,0 +1,277 @@
+//go:build linux
+
+package vmguard
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
+	"golang.org/x/sys/unix"
+)
+
+type compactInitialHostObservation struct {
+	Memory     bootprotocol.FixedMemoryQMPInputs `json:"memory"`
+	CPUs       json.RawMessage                   `json:"cpu_topology"`
+	CPUQuota   string                            `json:"cpu_max"`
+	CgroupPath string                            `json:"cgroup_path"`
+	Hardware   initialBootHardware               `json:"hardware"`
+}
+
+// observeCompactInitialHost runs under the original launch process lock.
+// It verifies both Lease identities and binds all observations to the one
+// original pidfd and UUID. This stage sends only read-only QMP commands.
+func (l *linuxInitialLifecycle) observeCompactInitialHost(ctx context.Context, source initialBootSource,
+	process *initialBootProcess, challenge bootprotocol.InitialPrebootChallenge) (compactInitialHostObservation, error) {
+	var out compactInitialHostObservation
+	if source.validate() != nil || source.CompactBoot == nil || challenge.Validate() != nil ||
+		challenge.SourceSHA256 != initialBootSHA(initialBootCanonical(source)) ||
+		challenge.Identity != bootprotocol.RunnerIdentity(source.Identity) || challenge.RuntimeSHA256 != source.RuntimeSHA256 ||
+		challenge.ResourceSHA256 != source.ResourceSHA256 || challenge.ConfigSecretUID != source.ConfigSecretUID {
+		return out, fmt.Errorf("original compact Host challenge differs")
+	}
+	if err := l.recheckInitialAuthority(ctx, source); err != nil {
+		return out, err
+	}
+	connection, err := l.q.connect(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer connection.close()
+	if err := process.checkPeer(connection, source); err != nil {
+		return out, err
+	}
+	before, err := process.compactCgroup()
+	if err != nil {
+		return out, err
+	}
+	calls := []struct {
+		name string
+		args any
+		dest *json.RawMessage
+	}{
+		{"query-version", nil, &out.Memory.Version},
+		{"qom-get", struct {
+			Path     string `json:"path"`
+			Property string `json:"property"`
+		}{"/machine", "memory"}, &out.Memory.Machine},
+		{"query-memory-devices", nil, &out.Memory.Devices},
+		{"query-memory-size-summary", nil, &out.Memory.Summary},
+		{"query-memdev", nil, &out.Memory.Backends},
+		{"query-hotpluggable-cpus", nil, &out.CPUs},
+	}
+	for _, call := range calls {
+		raw, err := initialQMPCommand(ctx, l.q, connection, call.name, call.args)
+		if err != nil {
+			return compactInitialHostObservation{}, err
+		}
+		*call.dest = raw
+	}
+	out.CgroupPath = before
+	out.CPUQuota, err = readCompactCPUHierarchy(before, source.CompactBoot.CPUMillicores)
+	if err != nil {
+		return compactInitialHostObservation{}, err
+	}
+	if err := source.CompactBoot.MatchHost(challenge, out.Memory, out.CPUs, out.CPUQuota); err != nil {
+		return compactInitialHostObservation{}, err
+	}
+	out.Hardware, err = readInitialBootHardwareCurrent(ctx, l.q, connection, process, source, out.CPUs)
+	if err != nil {
+		return compactInitialHostObservation{}, err
+	}
+	actual, err := process.compactCgroup()
+	if err != nil || actual != before {
+		return compactInitialHostObservation{}, fmt.Errorf("original compact QEMU cgroup changed")
+	}
+	again, err := readCompactCPUHierarchy(before, source.CompactBoot.CPUMillicores)
+	if err != nil || again != out.CPUQuota {
+		return compactInitialHostObservation{}, fmt.Errorf("original compact QEMU CPU quota changed")
+	}
+	if err := process.checkPeer(connection, source); err != nil {
+		return compactInitialHostObservation{}, err
+	}
+	if err := l.recheckInitialAuthority(ctx, source); err != nil {
+		return compactInitialHostObservation{}, err
+	}
+	return out, nil
+}
+
+func compactInitialBootArgv(cmd *exec.Cmd, id Identity, policy bootprotocol.CompactBoot) (string, error) {
+	if cmd == nil || len(cmd.Args) < 2 || cmd.Process != nil || id.Validate() != nil || policy.Validate() != nil ||
+		id.MinimumBytes != policy.MemoryBytes || id.MaximumBytes != policy.MemoryBytes {
+		return "", fmt.Errorf("unstarted original compact QEMU and frozen fixed memory required")
+	}
+	args, executable := cmd.Args[1:], cmd.Path
+	if filepath.Base(executable) == "cgexec" {
+		if len(args) < 4 {
+			return "", fmt.Errorf("bad original compact wrapper")
+		}
+		executable, args = args[2], args[3:]
+	}
+	if !filepath.IsAbs(executable) || filepath.Clean(executable) != executable {
+		return "", fmt.Errorf("absolute original compact QEMU required")
+	}
+	wanted, err := bootprotocol.InitialMemoryArguments(bootprotocol.InitialMemoryFixed,
+		uint64(policy.MemoryBytes), uint64(policy.MemoryBytes), uint64(policy.MemoryBytes))
+	if err != nil {
+		return "", err
+	}
+	seenMemory, seenKernel := false, false
+	for i := 0; i < len(args); i++ {
+		key, v, assigned := strings.Cut(args[i], "=")
+		if assigned && slices.Contains([]string{"-m", "-append", "-object", "-numa", "-device", "-smp"}, key) {
+			return "", fmt.Errorf("compact launch requires separate arguments")
+		}
+		if !slices.Contains([]string{"-m", "-append", "-object", "-numa", "-device"}, key) {
+			continue
+		}
+		if i+1 == len(args) {
+			return "", fmt.Errorf("incomplete original compact QEMU argument")
+		}
+		i++
+		v = args[i]
+		switch key {
+		case "-m":
+			if seenMemory || v != wanted[1] {
+				return "", fmt.Errorf("original compact QEMU memory argument differs")
+			}
+			seenMemory = true
+		case "-append":
+			if seenKernel || policy.ValidateKernelCommandLine(v) != nil {
+				return "", fmt.Errorf("original compact kernel command line differs")
+			}
+			seenKernel = true
+		case "-object":
+			if strings.HasPrefix(v, "memory-backend-") {
+				return "", fmt.Errorf("original compact QEMU must use implicit pc.ram only")
+			}
+		case "-numa":
+			return "", fmt.Errorf("original compact QEMU requires implicit single NUMA node")
+		case "-device":
+			if strings.Contains(v, "virtio-mem") || strings.Contains(v, "balloon") {
+				return "", fmt.Errorf("original compact QEMU cannot add memory devices")
+			}
+		}
+	}
+	cpus, _, err := initialBootSMPFromCommand(cmd, true)
+	if !seenMemory || !seenKernel || err != nil || cpus != 1 {
+		return "", fmt.Errorf("original compact QEMU requires explicit memory, kernel partition and one vCPU")
+	}
+	return executable, nil
+}
+
+// freezeCompactHostObservation records the same original wire fields as a
+// preboot challenge. The pre-read digest stays internal. A challenge sent to
+// Guest must instead bind the resulting persisted base_observed entry.
+func (l *linuxInitialLifecycle) freezeCompactHostObservation(ctx context.Context, s *lockedState,
+	source initialBootSource, ref initialBootRef, process *initialBootProcess) error {
+	challenge := initialPrebootChallenge{ProtocolVersion: 1, Scope: bootprotocol.InitialPrebootScope,
+		SourceSHA256: ref.OriginalSHA256, Nonce: ref.Nonce, HostStageSHA256: ref.TailSHA256,
+		Identity: bootprotocol.RunnerIdentity(source.Identity), RuntimeSHA256: source.RuntimeSHA256,
+		ResourceSHA256: source.ResourceSHA256, ConfigSecretUID: source.ConfigSecretUID,
+		KernelBuildSHA256: source.KernelBuildSHA256, OriginalBase: source.OriginalBase,
+		BusinessMinimum: source.Identity.MinimumBytes, Maximum: source.Identity.MaximumBytes}
+	observed, err := l.observeCompactInitialHost(ctx, source, process, challenge)
+	if err != nil {
+		return err
+	}
+	if _, err := initialBootAppend(s, ref, initialBootCanonicalEvidence(observed)); err != nil {
+		return err
+	}
+	return fmt.Errorf("compact Host observation awaits the original compact Guest preboot producer")
+}
+
+func (p *initialBootProcess) compactCgroup() (string, error) {
+	if err := p.alive(); err != nil {
+		return "", err
+	}
+	fd, err := unix.Openat(int(p.proc.Fd()), "cgroup", unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return "", err
+	}
+	f := os.NewFile(uintptr(fd), "original-qemu-cgroup")
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil || len(raw) > 4096 {
+		return "", fmt.Errorf("original QEMU cgroup membership unreadable")
+	}
+	return compactCgroupPath(string(raw))
+}
+
+func compactCgroupPath(raw string) (string, error) {
+	line := strings.TrimSuffix(raw, "\n")
+	value, ok := strings.CutPrefix(line, "0::")
+	if !ok || strings.ContainsAny(value, "\r\n\x00") || !strings.HasPrefix(value, "/") || path.Clean(value) != value {
+		return "", fmt.Errorf("compact CPU requires one original cgroup v2 membership")
+	}
+	return value, nil
+}
+
+func readCompactCPUHierarchy(leaf string, milli uint32) (string, error) {
+	root, err := unix.Open("/sys/fs/cgroup", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return "", err
+	}
+	defer unix.Close(root)
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(root, &fs); err != nil || fs.Type != unix.CGROUP2_SUPER_MAGIC {
+		return "", fmt.Errorf("compact CPU original cgroup v2 mount unavailable")
+	}
+	if candidate, err := compactCgroupPath("0::" + leaf); err != nil || candidate != leaf {
+		return "", fmt.Errorf("compact CPU original cgroup path differs")
+	}
+	var actual string
+	for group := leaf; ; group = path.Dir(group) {
+		name := strings.TrimPrefix(path.Join(group, "cpu.max"), "/")
+		fd, err := unix.Openat2(root, name, &unix.OpenHow{
+			Flags: unix.O_RDONLY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV,
+		})
+		if errors.Is(err, unix.ENOENT) && group == "/" && group != leaf {
+			break // The real hierarchy root may not expose its own quota.
+		}
+		if err != nil {
+			return "", err
+		}
+		f := os.NewFile(uintptr(fd), "original-qemu-cpu.max")
+		raw, readErr := io.ReadAll(io.LimitReader(f, 129))
+		closeErr := f.Close()
+		value := strings.TrimSpace(string(raw))
+		if readErr != nil || closeErr != nil || len(raw) > 128 || !compactAncestorHasCPU(value, milli) {
+			return "", fmt.Errorf("original compact CPU hierarchy does not provide the frozen allocation")
+		}
+		if group == leaf {
+			actual = value
+		}
+		if group == "/" {
+			break
+		}
+	}
+	return actual, nil
+}
+
+func compactAncestorHasCPU(value string, milli uint32) bool {
+	fields := strings.Fields(value)
+	if len(fields) != 2 || milli == 0 || milli > 1000 {
+		return false
+	}
+	period, err := strconv.ParseUint(fields[1], 10, 64)
+	if err != nil || period == 0 || period > math.MaxUint64/uint64(milli) {
+		return false
+	}
+	if fields[0] == "max" {
+		return true
+	}
+	quota, err := strconv.ParseUint(fields[0], 10, 64)
+	return err == nil && quota > 0 && quota <= math.MaxUint64/1000 && quota*1000 >= period*uint64(milli)
+}

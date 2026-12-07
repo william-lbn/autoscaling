@@ -28,12 +28,13 @@ type InitialBootstrapMode struct {
 	ResourceSHA256    string         `json:"resource_source_sha256"`
 	ConfigSecretUID   string         `json:"config_secret_uid"`
 	KernelBuildSHA256 string         `json:"kernel_build_sha256"`
+	FixedMemory       bool           `json:"fixed_memory,omitempty"`
 }
 
 const initialModeScope = "neon-initial-base-mode-v2"
 
 func (m InitialBootstrapMode) validate(id Identity) error {
-	if m.ProtocolVersion != 2 || m.Scope != initialModeScope || id.Validate() != nil || id.BlockBytes != VirtioBlockBytes || m.OriginalBaseBytes == 0 || m.OriginalBaseBytes > id.MinimumBytes || m.OriginalBaseBytes%id.BlockBytes != 0 || (id.MinimumBytes-m.OriginalBaseBytes)%id.BlockBytes != 0 || id.MaximumBytes == m.OriginalBaseBytes || control.ValidateID(m.ConfigSecretUID, "initial config Secret") != nil {
+	if m.ProtocolVersion != 2 || m.Scope != initialModeScope || id.Validate() != nil || id.BlockBytes != VirtioBlockBytes || m.OriginalBaseBytes == 0 || m.OriginalBaseBytes > id.MinimumBytes || m.OriginalBaseBytes%id.BlockBytes != 0 || (id.MinimumBytes-m.OriginalBaseBytes)%id.BlockBytes != 0 || m.FixedMemory != (id.MinimumBytes == m.OriginalBaseBytes && id.MaximumBytes == m.OriginalBaseBytes) || control.ValidateID(m.ConfigSecretUID, "initial config Secret") != nil {
 		return fmt.Errorf("original initial mode differs")
 	}
 	for _, h := range []string{m.RuntimeSHA256, m.ResourceSHA256, m.KernelBuildSHA256} {
@@ -75,6 +76,22 @@ func initialModeForConfig(c Config) (*InitialBootstrapMode, error) {
 		return nil, e
 	}
 	assets[resourceguard.RuntimeResourceAssetName] = raw
+	var runtime resourceguard.RuntimeDocument
+	if err := json.Unmarshal(raw, &runtime); err != nil {
+		return nil, err
+	}
+	source, err := runtime.Source()
+	if err != nil {
+		return nil, err
+	}
+	if compact := source.CompactBoot; compact != nil {
+		if runtime.ProtocolVersion != 3 || c.InitialBootstrap.OriginalBaseBytes != uint64(compact.MemoryBytes) {
+			return nil, fmt.Errorf("compact original startup requires a fixed v3 runtime source")
+		}
+		return &InitialBootstrapMode{ProtocolVersion: 2, Scope: initialModeScope, FixedMemory: true,
+			OriginalBaseBytes: compact.MemoryBytes, RuntimeSHA256: SourceDigest(raw), ResourceSHA256: runtime.SourceSHA256,
+			ConfigSecretUID: runtime.ConfigSecretUID, KernelBuildSHA256: compact.KernelSHA256}, nil
+	}
 	req, e := resourceguard.DeriveRuntimeBootRequirements(raw, assets)
 	if e != nil {
 		return nil, e

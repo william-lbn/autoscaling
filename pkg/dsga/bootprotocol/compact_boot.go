@@ -83,13 +83,20 @@ func (p CompactBoot) MatchHost(c InitialPrebootChallenge, memory FixedMemoryQMPI
 // requires its separate terms, journal identity, and admission transaction.
 func (p CompactBoot) MatchGuestZones(kernelRelease, kernelSHA, cmdline string, pageBytes, managedNonmovable, managedMovable, usableMemoryBytes uint64) error {
 	if p.Validate() != nil || kernelRelease != "6.12.26-neon-dsga-compact-fixed-v1" ||
-		kernelSHA != p.KernelSHA256 || pageBytes != 4096 || strings.ContainsAny(cmdline, "\x00\"'") ||
+		kernelSHA != p.KernelSHA256 || pageBytes != 4096 ||
 		usableMemoryBytes == 0 || usableMemoryBytes > uint64(p.MemoryBytes) ||
 		managedNonmovable == 0 || managedMovable == 0 ||
 		managedNonmovable >= usableMemoryBytes/pageBytes ||
 		managedMovable != usableMemoryBytes/pageBytes-managedNonmovable ||
 		usableMemoryBytes%pageBytes != 0 {
 		return fmt.Errorf("original compact Guest kernel or managed memory zones differ")
+	}
+	return p.ValidateKernelCommandLine(cmdline)
+}
+
+func (p CompactBoot) ValidateKernelCommandLine(cmdline string) error {
+	if p.Validate() != nil || strings.ContainsAny(cmdline, "\x00\"'") {
+		return fmt.Errorf("invalid original compact policy or kernel command line")
 	}
 	wanted := fmt.Sprintf("kernelcore=%dK", p.KernelCoreKiB)
 	seen := false
