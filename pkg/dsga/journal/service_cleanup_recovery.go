@@ -30,6 +30,9 @@ type ServiceCleanupRecovery struct {
 	Finalization     *Step                      `json:"finalization,omitempty"`
 	// 随永久预算保留独立拒绝隔离，不借生命周期淘汰丢掉原拒绝的对账证据。
 	PGRejection *ServicePGRejection `json:"pg_rejection,omitempty"`
+	// c3 的预期 After 不能由普通 current/Root 值升级成实际预算；独立
+	// 恢复必须保存同原 Cleanup SHA 的真实五阶段 Root/native 回执。
+	CacheBeforePG *budget.CacheAbortBeforePGReceipt `json:"cache_before_pg,omitempty"`
 }
 
 // 实际容量恢复的永久头保留原完整操作及原Cleanup（包括Unknown），独立证明
@@ -101,6 +104,9 @@ func (p ServiceCleanupRecovery) basis(op Operation) Model {
 func (p ServiceCleanupRecovery) boundary(op Operation, c budget.ReconciledAbortCommand) (CleanupServiceBoundary, error) {
 	m := p.basis(op)
 	if p.Kind != "actual" {
+		if p.CacheBeforePG != nil {
+			return CleanupServiceBoundary{}, fmt.Errorf("legacy cleanup cannot carry before-PG execution evidence")
+		}
 		return m.cleanupServiceBoundary()
 	}
 	s := op.Cleanup
@@ -112,9 +118,17 @@ func (p ServiceCleanupRecovery) boundary(op Operation, c budget.ReconciledAbortC
 	if i := c.Capacity.InitialOutside; i != nil && (i.Incarnation != p.Incarnation || i.PGAggregate.Identity != p.PGAggregate.Identity) {
 		return CleanupServiceBoundary{}, fmt.Errorf("cleanup recovery changed original initial outside")
 	}
+	if c.ProtocolVersion == 3 {
+		r := p.CacheBeforePG
+		if r == nil || !r.Query || r.ValidateFor(c, s.CommandSHA256, s.DispatchedBy.Epoch, p.Origin.Epoch) != nil ||
+			r.ResourceEpoch != p.Origin.Epoch || !reflect.DeepEqual(r.Fence, p.Fence) || !reflect.DeepEqual(r.Shared, p.Current) || !reflect.DeepEqual(r.PGAggregate, p.PGAggregate) {
+			return CleanupServiceBoundary{}, fmt.Errorf("before-PG service recovery lacks original actual execution evidence")
+		}
+	} else if p.CacheBeforePG != nil {
+		return CleanupServiceBoundary{}, fmt.Errorf("legacy cleanup cannot carry before-PG execution evidence")
+	}
 	if s.Phase == Settled {
-		var r budget.ReconciledAbortReceipt
-		if s.Observation == nil || s.Observation.Result != Completed || json.Unmarshal(s.Observation.Data, &r) != nil || r.PGAggregate.Identity != p.PGAggregate.Identity || r.ValidateFor(c, s.DispatchedBy.Epoch, p.Origin.Epoch) != nil {
+		if s.Observation == nil || s.Observation.Result != Completed || m.validateCapacityCleanupReceipt(*s, c) != nil {
 			return CleanupServiceBoundary{}, fmt.Errorf("cleanup recovery changed original settled actual receipt")
 		}
 	} else if s.Phase != Unconfirmed {
@@ -181,6 +195,16 @@ func cloneServiceCleanupRecovery(p *ServiceCleanupRecovery) *ServiceCleanupRecov
 		return nil
 	}
 	n := *p
+	if p.CacheBeforePG != nil {
+		// 已验证值深拷贝；所有 Snapshot/Source 内嵌指针仍归当前持久头。
+		raw, _ := json.Marshal(p.CacheBeforePG)
+		var r budget.CacheAbortBeforePGReceipt
+		if json.Unmarshal(raw, &r) == nil {
+			n.CacheBeforePG = &r
+		} else {
+			n.CacheBeforePG = nil
+		}
+	}
 	n.PGRejection = cloneServicePGRejection(p.PGRejection)
 	var shared control.AdmissionResponse
 	shared.Observed = p.Fence.Observed
@@ -224,6 +248,10 @@ func (m Model) validateServiceCleanupRecovery() error {
 // 同一UID/RV CAS固定完整原操作摘要、原资源来源、当前关闭和原预算。失败
 // 保留输入；丢回复后重读原Proof，不重新结算数值或改原Cleanup的phase。
 func (m Model) RecordServiceCleanupRecovery(actor Owner, selector string, fence control.FenceResponse, current control.SharedCostResponse, root budget.RootAggregate) (Model, error) {
+	return m.recordServiceCleanupRecovery(actor, selector, fence, current, root, nil)
+}
+
+func (m Model) recordServiceCleanupRecovery(actor Owner, selector string, fence control.FenceResponse, current control.SharedCostResponse, root budget.RootAggregate, cache *budget.CacheAbortBeforePGReceipt) (Model, error) {
 	if err := m.Validate(); err != nil {
 		return m, err
 	}
@@ -243,14 +271,38 @@ func (m Model) RecordServiceCleanupRecovery(actor Owner, selector string, fence 
 	if c.Continuation != nil {
 		at = c.Continuation.RecordedSequence
 	}
-	kind, _ := decodeCleanupCommand(*m.Active.Cleanup)
+	kind, actual := decodeCleanupCommand(*m.Active.Cleanup)
+	if (kind == "actual" && actual.ProtocolVersion == 3) != (cache != nil) {
+		return m, fmt.Errorf("before-PG service recovery requires original actual execution receipt")
+	}
 	p := &ServiceCleanupRecovery{Origin: actor, RecordedSequence: next.Sequence, Incarnation: m.Incarnation, OperationSHA256: c.OperationSHA256, Kind: kind, Closed: closed, ClosedSequence: at, Fence: fence, Current: current, PGAggregate: root, Finalization: nil, PGRejection: cloneServicePGRejection(c.PGRejection)}
+	p.CacheBeforePG = cache
 	if p.Kind != "actual" && m.BudgetHeld != nil {
 		s := cloneStep(m.BudgetHeld.Finalization)
 		p.Finalization = &s
 	}
 	next.ServiceClosure.CleanupRecovery = cloneServiceCleanupRecovery(p)
 	return next, next.Validate()
+}
+
+// 独立关闭后的恢复仍保存原 Cleanup Unknown，不伪造取消完成。这里只接受
+// 生产读者重新认证的原完整实际回执；后续服务开放沿原独立生命周期 WAL。
+func (m Model) RecordCacheAbortBeforePGServiceCleanupRecovery(actor Owner, selector string, r budget.CacheAbortBeforePGReceipt) (Model, error) {
+	return m.recordServiceCleanupRecovery(actor, selector, r.Fence, r.Shared, r.PGAggregate, &r)
+}
+
+func (s *Store) RecordCacheAbortBeforePGServiceCleanupRecovery(ctx context.Context, snapshot *Snapshot, actor Owner, selector string, r budget.CacheAbortBeforePGReceipt) (*Snapshot, error) {
+	if err := s.checked(snapshot); err != nil {
+		return nil, err
+	}
+	if !snapshot.Dispatchable() {
+		return nil, fmt.Errorf("before-PG cleanup recovery requires original running VM")
+	}
+	next, err := snapshot.model.RecordCacheAbortBeforePGServiceCleanupRecovery(actor, selector, r)
+	if err != nil {
+		return nil, err
+	}
+	return s.apply(ctx, snapshot, next)
 }
 
 func (s *Store) RecordServiceCleanupRecovery(ctx context.Context, snapshot *Snapshot, actor Owner, selector string, fence control.FenceResponse, current control.SharedCostResponse, root budget.RootAggregate) (*Snapshot, error) {
@@ -272,6 +324,13 @@ func (p *ServiceCleanupRecovery) UnmarshalJSON(raw []byte) error {
 	var next plain
 	if err := control.UnmarshalObjectBounded(raw, &next, MaxRawBytes/4, 16384); err != nil {
 		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	if _, has := fields["cache_before_pg"]; has && next.CacheBeforePG == nil {
+		return fmt.Errorf("before-PG recovery evidence must be explicit and nonnull")
 	}
 	*p = ServiceCleanupRecovery(next)
 	return nil

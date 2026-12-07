@@ -34,6 +34,11 @@ func normalCacheQuotaPrivateTarget(v NormalQuotaEnvelope, p NormalSplitTopologyP
 		if target < uint64(before.Private.MemoryMaxBytes) {
 			target = uint64(before.Private.MemoryMaxBytes)
 		}
+	} else if v.Phase == CacheCancelBeforePGRetainParentPhase {
+		phase = "cancel-before-pg-retain-parent"
+		if before.Parent.MemoryMaxBytes != v.Command.MemoryMaxBytes || target > uint64(before.Private.MemoryMaxBytes) {
+			return 0, nil, fmt.Errorf("PAN before-PG cancellation lost original retained parent/private peak")
+		}
 	}
 	normalArrays := uint64(0)
 	for i, f := range x.Provider.Cost.Arrays {
@@ -101,6 +106,12 @@ func normalCacheQuotaArrayTarget(v NormalQuotaEnvelope, r arrayRegistryWireReque
 		return 0, ErrUnknown
 	}
 	total = (total + (64 << 10) - 1) &^ uint64((64<<10)-1)
+	if v.Phase == CacheCancelBeforePGRetainParentPhase {
+		if total > uint64(original) {
+			return 0, fmt.Errorf("PAN before-PG cancellation cannot borrow uncovered array capacity")
+		}
+		return original, nil
+	}
 	if v.Phase == "cache-reserve-peak" && total < uint64(original) {
 		total = uint64(original)
 	}

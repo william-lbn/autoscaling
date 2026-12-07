@@ -39,7 +39,7 @@ func (b *CoordinationBinding) UnmarshalJSON(data []byte) error {
 // ResourceOnly在PG发现之前也可处理，但只准选择原Root事实。零PG boot只表示
 // 尚未建立PG执行端点，不能当作任何PG原生命令的通配身份或新出生。
 func (a CoordinationAction) ResourceOnly() bool {
-	return a == CoordinationResourceState || a == CoordinationRepairHeld || a == CoordinationObserveHeld
+	return a == CoordinationResourceState || a == CoordinationRepairHeld || a == CoordinationObserveHeld || a == CoordinationConfirmCacheCancelDurability
 }
 
 const (
@@ -65,6 +65,11 @@ const (
 
 // 独立Root耐久确认；不沿用完整Recover的PG/GuestReady后验。
 const CoordinationConfirmNormalQuotaDurability CoordinationAction = "confirm_normal_quota_durability"
+
+// 启动阶段仅确认原 C3 Cleanup 的 Root 元数据耐久性。接收端 boot=0，
+// Key 仍保留完整非零原 PG boot；它不授权发现 PG、重放 cap 或落外层终态。
+// 与旧 confirm_normal_quota_durability 的非零 PG 端点合同分别解码。
+const CoordinationConfirmCacheCancelDurability CoordinationAction = "confirm_cache_cancel_durability"
 
 // 只选择已经持久保存的异常关闭摘要，不接受新的门禁/预算参数。
 const CoordinationReplayServiceClosure CoordinationAction = "replay_service_closure"
@@ -138,6 +143,12 @@ func (c CoordinationCommand) Validate() error {
 		return fmt.Errorf("allocation choice on another action")
 	}
 	switch c.Action {
+	case CoordinationConfirmCacheCancelDurability:
+		if c.Instance.PGBootID != 0 || c.Key == nil || c.Key.Validate() != nil ||
+			c.Key.Instance.VMUID != c.Instance.VMUID || c.Key.Instance.ComputeInstanceID != c.Instance.ComputeInstanceID ||
+			c.Key.IssuerEpoch > c.ExpectedOwnerEpoch || c.Request != nil || c.Selector != "" {
+			return fmt.Errorf("cache metadata confirmation requires the complete original key on the startup resource binding")
+		}
 	case CoordinationBeginMigration, CoordinationObserveMigrationSource:
 		if c.Migration == nil || c.Migration.Validate() != nil || c.Request != nil || c.Key != nil || c.Selector != "" || c.Allocation != nil {
 			return fmt.Errorf("migration action requires only the actual original CRD name and UID")

@@ -1,6 +1,7 @@
 package resourceguard
 
 import (
+	"encoding/json"
 	"fmt"
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"math"
@@ -9,9 +10,14 @@ import (
 
 const MaxNormalQuotaEnvelopeBytes = 64 << 10
 
+// 首条 before-PG 取消只收回实际 P 上限，父 N/A/Outside/WholePool 全部保留。
+// 这是原同 Source 的执行阶段，不是精确降 N、VM 或 Host 的释放许可。
+const CacheCancelBeforePGRetainParentPhase = "cache-cancel-before-pg-retain-parent"
+
 // 原Owner已持久完整向量/峰值后重建的事实。P/A/N数值不在这个新上下文中提交，
 // Root只从可信policy5 P0、原映射/helper、Provider同代快照和原LFC意图派生。
 type NormalCacheQuotaContext struct {
+	CancelPeak               *Command                      `json:"cancel_peak,omitempty"`
 	ProtocolVersion          uint32                        `json:"protocol_version"`
 	LFCRequest               control.LFCAllocationRequest  `json:"lfc_request"`
 	LFCObserved              control.LFCAllocationResponse `json:"lfc_observed"`
@@ -24,6 +30,13 @@ func (c *NormalCacheQuotaContext) UnmarshalJSON(raw []byte) error {
 	var p plain
 	if e := control.UnmarshalObjectBounded(raw, &p, MaxNormalQuotaEnvelopeBytes, 16384); e != nil {
 		return e
+	}
+	var fields map[string]json.RawMessage
+	if e := json.Unmarshal(raw, &fields); e != nil {
+		return e
+	}
+	if _, present := fields["cancel_peak"]; present && p.CancelPeak == nil {
+		return fmt.Errorf("PAN cancellation peak must be explicit and nonnull")
 	}
 	*c = NormalCacheQuotaContext(p)
 	return nil
@@ -58,6 +71,9 @@ func normalCacheQuotaValidate(v NormalQuotaEnvelope) error {
 			return fmt.Errorf("PAN original array allocation unknown")
 		}
 	}
+	if v.Phase != CacheCancelBeforePGRetainParentPhase && x.CancelPeak != nil {
+		return fmt.Errorf("ordinary PAN phase cannot carry a cancellation peak")
+	}
 	switch v.Phase {
 	case "cache-reserve-peak":
 		if v.PGResponse != nil || !reflect.DeepEqual(snapshot, f.Observed) || snapshot.CapacityGeneration != q.ExpectedCapacityGeneration ||
@@ -77,6 +93,18 @@ func normalCacheQuotaValidate(v NormalQuotaEnvelope) error {
 		}
 		if x.LFCRequest.ExpectedCapacityGeneration != next && x.LFCRequest.ExpectedCapacityGeneration != snapshot.CapacityGeneration {
 			return fmt.Errorf("PAN LFC step is outside original PG sequence")
+		}
+	case CacheCancelBeforePGRetainParentPhase:
+		if q.Kind != control.Grow || v.PGResponse != nil || x.CancelPeak == nil || x.CancelPeak.Validate() != nil ||
+			x.CancelPeak.Revision == control.Uint64(math.MaxUint64) || !reflect.DeepEqual(snapshot, before) ||
+			snapshot.CapacityGeneration != q.ExpectedCapacityGeneration || x.LFCRequest.ExpectedCapacityGeneration != snapshot.CapacityGeneration ||
+			x.LFCRequest.ToLimitBytes != 0 || !x.LFCObserved.SynchronousExitFor(x.LFCRequest) || x.GuestPagePoolStageSHA256 != "" {
+			return fmt.Errorf("PAN before-PG cancellation requires original unchanged PG and exited LFC0")
+		}
+		next := *x.CancelPeak
+		next.Revision++
+		if !reflect.DeepEqual(next, c) {
+			return fmt.Errorf("PAN before-PG cancellation must retain the entire original parent command")
 		}
 	case "cache-settle-exact":
 		l := x.LFCObserved
@@ -108,7 +136,7 @@ func normalCacheQuotaValidate(v NormalQuotaEnvelope) error {
 			}
 		}
 	default:
-		return fmt.Errorf("PAN must select original reserve or exact-settle phase")
+		return fmt.Errorf("PAN must select an explicit original cache phase")
 	}
 	return nil
 }
@@ -160,7 +188,7 @@ func (e NormalCacheQuotaEvidence) ValidateFor(v NormalQuotaEnvelope) error {
 		return fmt.Errorf("PAN private sum overflow")
 	}
 	target := (sum + lfc + (64 << 10) - 1) &^ uint64((64<<10)-1)
-	if target > uint64(e.PrivateMemoryMaxBytes) || v.Phase == "cache-settle-exact" && target != uint64(e.PrivateMemoryMaxBytes) {
+	if target > uint64(e.PrivateMemoryMaxBytes) || (v.Phase == "cache-settle-exact" || v.Phase == CacheCancelBeforePGRetainParentPhase) && target != uint64(e.PrivateMemoryMaxBytes) {
 		return fmt.Errorf("PAN private cap omitted original P0/LFC or differs from exact target")
 	}
 	sum = 0

@@ -133,8 +133,7 @@ func (model Model) reconciledResourcePattern(op Operation, command budget.Reconc
 
 func (model Model) heldCapacity(op Operation, cleanup Step) (*HeldCapacity, error) {
 	var command budget.ReconciledAbortCommand
-	var receipt budget.ReconciledAbortReceipt
-	if cleanup.DispatchedBy == nil || cleanup.Phase != Settled || cleanup.Observation == nil || cleanup.Observation.Result != Completed || cleanup.TargetID != op.Request.Key.Instance.ComputeInstanceID || json.Unmarshal(cleanup.Command, &command) != nil || command.ValidateFor(cleanup.DispatchedBy.Epoch) != nil || model.reconciledPattern(op, command) != nil || json.Unmarshal(cleanup.Observation.Data, &receipt) != nil || receipt.PGAggregate.Identity != *model.ResourceIdentity || receipt.ValidateFor(command, cleanup.DispatchedBy.Epoch, model.Owner.Epoch) != nil {
+	if cleanup.DispatchedBy == nil || cleanup.Phase != Settled || cleanup.Observation == nil || cleanup.Observation.Result != Completed || cleanup.TargetID != op.Request.Key.Instance.ComputeInstanceID || json.Unmarshal(cleanup.Command, &command) != nil || command.ValidateFor(cleanup.DispatchedBy.Epoch) != nil || model.reconciledPattern(op, command) != nil || model.validateCapacityCleanupReceipt(cleanup, command) != nil {
 		return nil, fmt.Errorf("reconciled capacity has no exact complete original Cleanup audit")
 	}
 	return &HeldCapacity{ProtocolVersion: 1, Identity: *model.ResourceIdentity, Origin: op.Origin, RecordedSequence: model.Sequence, Cleanup: cloneStep(cleanup)}, nil
@@ -155,8 +154,7 @@ func (model Model) validateHeldCapacity() error {
 		return fmt.Errorf("invalid permanent reconciled capacity header")
 	}
 	var c budget.ReconciledAbortCommand
-	var receipt budget.ReconciledAbortReceipt
-	if json.Unmarshal(h.Cleanup.Command, &c) != nil || json.Unmarshal(h.Cleanup.Observation.Data, &receipt) != nil || c.ValidateFor(h.Cleanup.DispatchedBy.Epoch) != nil || receipt.PGAggregate.Identity != h.Identity || receipt.ValidateFor(c, h.Cleanup.DispatchedBy.Epoch, model.Owner.Epoch) != nil || c.Capacity.Request.Key.Instance != *model.PGInstance || c.Capacity.Request.Key.Instance.VMUID != h.Identity.VMUID || c.Capacity.Request.Key.Instance.ComputeInstanceID != h.Identity.ComputeInstanceID || compareKeys(c.Capacity.Request.Key, *model.HighWater) > 0 || h.Origin.Epoch != c.Capacity.Request.Key.IssuerEpoch {
+	if json.Unmarshal(h.Cleanup.Command, &c) != nil || c.ValidateFor(h.Cleanup.DispatchedBy.Epoch) != nil || model.validateCapacityCleanupReceipt(h.Cleanup, c) != nil || c.Capacity.Request.Key.Instance != *model.PGInstance || c.Capacity.Request.Key.Instance.VMUID != h.Identity.VMUID || c.Capacity.Request.Key.Instance.ComputeInstanceID != h.Identity.ComputeInstanceID || compareKeys(c.Capacity.Request.Key, *model.HighWater) > 0 || h.Origin.Epoch != c.Capacity.Request.Key.IssuerEpoch {
 		return fmt.Errorf("permanent reconciled capacity changed original budget context")
 	}
 	r := c.Capacity.Request

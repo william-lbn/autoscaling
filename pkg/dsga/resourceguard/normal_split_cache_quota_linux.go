@@ -79,6 +79,11 @@ func normalSplitCacheQuotaValidate(v normalSplitQuotaOriginal) error {
 		if c.TargetPrivateBytes > p.MemoryMaxBytes || v.TargetArraysBytes > a.MemoryMaxBytes || v.Command.MemoryMaxBytes > n.MemoryMaxBytes {
 			return fmt.Errorf("P/A/N settle needs previously committed complete peak")
 		}
+	case "cancel-before-pg-retain-parent":
+		if c.TargetPrivateBytes != c.PrivateBaseFloorBytes || c.TargetPrivateBytes > p.MemoryMaxBytes ||
+			v.TargetArraysBytes != a.MemoryMaxBytes || v.Command.MemoryMaxBytes != n.MemoryMaxBytes {
+			return fmt.Errorf("P/A/N before-PG cancellation must retain the original complete A/N peak")
+		}
 	default:
 		return fmt.Errorf("unknown P/A/N original phase")
 	}

@@ -277,6 +277,9 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			state.NormalQuotaProtocolVersion = 1
 			if capability, ok := h.guard.(normalCacheQuotaCapability); ok && capability.normalCacheQuotaProtocol(r.Context()) == 3 {
 				state.NormalQuotaProtocolVersion = 3
+				if cancel, ok := h.guard.(cacheCancellationCapability); ok && cancel.cacheCancellationProtocol() == CacheCancellationProtocolVersion {
+					state.CacheCancellationProtocolVersion = CacheCancellationProtocolVersion
+				}
 			}
 			state.OnlineShrinkProtocolVersion = 1
 		}

@@ -116,6 +116,9 @@ func (session *Session) NewPGWorker(ctx context.Context, config compute.Config, 
 		if resource.running.Load() {
 			return nil, fmt.Errorf("resource recovery or PG loop is already running")
 		}
+		if resource.cacheMetadataPending.Load() {
+			return nil, fmt.Errorf("original cache cancellation metadata must be confirmed before PG discovery")
+		}
 	}
 	// 首次发现也有独立持久身份；不能等第一个Resize才依赖HWM。旧日志缺
 	// 新字段时仍只取原HWM，不收养当前boot。显式传入boot同样不能绕过绑定，

@@ -11,22 +11,24 @@ import (
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 )
 
-// ReconciledAbortCommand在原Cleanup写前固定实际预算；Admission为nil只确认
-// 当前服务已开放。非nil开放仍需独立可信服务选择，不能按取消或超时推测授权。
+// ReconciledAbortCommand 在原 Cleanup 写前固定原预算。v1/v2 的 Admission
+// 为 nil 只确认当前已开放；v3 的 Capacity 明确是待真实 Root 回执匹配的
+// 预期 After，允许保持或关闭原门禁，不请求开放。非 nil 开放仍需独立选择。
 // 写前后复核同一预算，不能为使命令成功而重算限额、换代次或修改原请求目标。
 type ReconciledAbortCommand struct {
-	AllocationPlan  *AllocationPlan           `json:"allocation_plan,omitempty"`
-	ProtocolVersion uint32                    `json:"protocol_version"`
-	Capacity        ReconciledCapacity        `json:"capacity"`
-	PreparedSHA256  string                    `json:"prepared_sha256"`
-	Admission       *control.AdmissionRequest `json:"admission"`
+	CacheBeforePG   *CacheAbortBeforePGContext `json:"cache_before_pg,omitempty"`
+	AllocationPlan  *AllocationPlan            `json:"allocation_plan,omitempty"`
+	ProtocolVersion uint32                     `json:"protocol_version"`
+	Capacity        ReconciledCapacity         `json:"capacity"`
+	PreparedSHA256  string                     `json:"prepared_sha256"`
+	Admission       *control.AdmissionRequest  `json:"admission"`
 }
 
 func (c ReconciledAbortCommand) ValidateFor(dispatchEpoch control.Uint64) error {
 	if e := c.validateCacheAbort(); e != nil {
 		return e
 	}
-	if (c.ProtocolVersion != 1 && c.ProtocolVersion != 2) || c.Capacity.ProtocolVersion == 4 || c.Capacity.Validate() != nil || c.Capacity.IssuerEpoch != dispatchEpoch || !unchangedDigest(c.PreparedSHA256) {
+	if (c.ProtocolVersion != 1 && c.ProtocolVersion != 2 && c.ProtocolVersion != 3) || c.Capacity.ProtocolVersion == 4 || c.Capacity.Validate() != nil || c.Capacity.IssuerEpoch != dispatchEpoch || !unchangedDigest(c.PreparedSHA256) {
 		return fmt.Errorf("reconciled abort lacks complete original capacity budget")
 	}
 	if a := c.Admission; a != nil && (a.Validate() != nil || !a.Open || a.Instance != c.Capacity.Request.Key.Instance || a.IssuerEpoch != dispatchEpoch || a.ExpectedCapacityGeneration != c.Capacity.CapacityGeneration || a.BudgetCommitmentID != c.Capacity.Request.BudgetCommitmentID) {
@@ -50,6 +52,9 @@ type ReconciledAbortReceipt struct {
 }
 
 func (r ReconciledAbortReceipt) ValidateFor(c ReconciledAbortCommand, dispatchEpoch, maximumEpoch control.Uint64) error {
+	if c.ProtocolVersion == 3 {
+		return fmt.Errorf("before-PG cancellation requires its original Root execution receipt")
+	}
 	if c.AllocationPlan != nil && (r.PGAggregate.Identity != c.AllocationPlan.Resource || !reflect.DeepEqual(AllocationRootLimits(r.PGAggregate), c.AllocationPlan.Transition.PeakLimits)) {
 		return fmt.Errorf("cache cancellation lost full original parent Root domains")
 	}
@@ -91,15 +96,32 @@ func capacityDigest(raw []byte) string {
 func (c *ReconciledAbortCommand) UnmarshalJSON(raw []byte) error {
 	type plain ReconciledAbortCommand
 	var decoded plain
-	if err := control.UnmarshalObject(raw, &decoded); err != nil {
+	var header struct {
+		ProtocolVersion uint32 `json:"protocol_version"`
+	}
+	if err := control.ValidateJSON(raw, MaxCacheAbortBeforePGCommandBytes, 16384); err != nil {
 		return err
+	}
+	if err := json.Unmarshal(raw, &header); err != nil {
+		return err
+	}
+	if header.ProtocolVersion == 3 {
+		if err := control.UnmarshalObjectBounded(raw, &decoded, MaxCacheAbortBeforePGCommandBytes, 16384); err != nil {
+			return err
+		}
+	} else {
+		if err := control.UnmarshalObject(raw, &decoded); err != nil {
+			return err
+		}
 	}
 	var fields map[string]json.RawMessage
 	if e := json.Unmarshal(raw, &fields); e != nil {
 		return e
 	}
 	_, has := fields["allocation_plan"]
-	if decoded.ProtocolVersion == 1 && has || decoded.ProtocolVersion == 2 && (!has || decoded.AllocationPlan == nil) {
+	_, hasBeforePG := fields["cache_before_pg"]
+	if decoded.ProtocolVersion == 1 && has || (decoded.ProtocolVersion == 2 || decoded.ProtocolVersion == 3) && (!has || decoded.AllocationPlan == nil) ||
+		decoded.ProtocolVersion != 3 && hasBeforePG || decoded.ProtocolVersion == 3 && (!hasBeforePG || decoded.CacheBeforePG == nil) {
 		return fmt.Errorf("cache cancellation needs explicit complete original command2")
 	}
 	*c = ReconciledAbortCommand(decoded)

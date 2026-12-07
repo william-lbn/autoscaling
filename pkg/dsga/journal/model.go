@@ -142,17 +142,19 @@ type Record struct {
 }
 
 type Model struct {
-	Migration       *MigrationOperation `json:"migration,omitempty"`
-	RuntimeBinding  *RuntimeBinding     `json:"runtime_binding,omitempty"`
-	ProtocolVersion uint32              `json:"protocol_version"`
-	VMUID           string              `json:"vm_uid"`
-	Incarnation     string              `json:"incarnation"`
-	Sequence        control.Uint64      `json:"sequence"`
-	Owner           Owner               `json:"owner"`
-	HighWater       *control.Key        `json:"high_water"`
-	Active          *Operation          `json:"active"`
-	History         []Record            `json:"history"`
-	ExpiredResults  control.Uint64      `json:"expired_results"`
+	// 正交持久兼容标记，旧严格 reader 拒绝；不改变生命周期主版本或授权预算。
+	CacheCancellationFormat uint32              `json:"cache_cancellation_format,omitempty"`
+	Migration               *MigrationOperation `json:"migration,omitempty"`
+	RuntimeBinding          *RuntimeBinding     `json:"runtime_binding,omitempty"`
+	ProtocolVersion         uint32              `json:"protocol_version"`
+	VMUID                   string              `json:"vm_uid"`
+	Incarnation             string              `json:"incarnation"`
+	Sequence                control.Uint64      `json:"sequence"`
+	Owner                   Owner               `json:"owner"`
+	HighWater               *control.Key        `json:"high_water"`
+	Active                  *Operation          `json:"active"`
+	History                 []Record            `json:"history"`
+	ExpiredResults          control.Uint64      `json:"expired_results"`
 	// Guest资源生命周期独立于PG boot。首次只读发现后永久绑定本incarnation；
 	// 历史淘汰/PG重启/接管不能清空。缺字段兼容旧未启用账本，不允许带旧操作
 	// 的账本自动收养当前Guest；跨Guest恢复须显式证明旧资源/VM效果已经关闭。
@@ -424,6 +426,9 @@ func (model Model) Validate() error {
 // validateCore只供顶层和已去除生命周期嵌套的冻结上下文调用。上下文不赋
 // 当前许可；其字节摘要、归属和有界性必须先由validateServiceLifecycle核验。
 func (model Model) validateCore() error {
+	if err := model.validateCacheCancellationFormat(); err != nil {
+		return err
+	}
 	if err := model.validateMigration(); err != nil {
 		return err
 	}
@@ -1041,6 +1046,10 @@ func (model Model) RequestAbort(actor Owner, key control.Key) (Model, error) {
 // 已发出的动作都核验后，才可进入预算/准入清理。新的owner允许清理旧操作，但
 // 不允许将旧操作剩余的VM/PG动作继续派发；清理的领域安全条件仍由协调器核验。
 func (model Model) StartCleanup(actor Owner, key control.Key, targetID string, command []byte) (Model, error) {
+	return model.startCleanup(actor, key, targetID, command, false)
+}
+
+func (model Model) startCleanup(actor Owner, key control.Key, targetID string, command []byte, beforePG bool) (Model, error) {
 	if err := control.ValidateID(targetID, "cleanup target"); err != nil {
 		return model, err
 	}
@@ -1063,6 +1072,12 @@ func (model Model) StartCleanup(actor Owner, key control.Key, targetID string, c
 		if json.Unmarshal(command, &original) != nil || original.ValidateFor(actor.Epoch) != nil || targetID != key.Instance.ComputeInstanceID || next.reconciledPattern(*next.Active, original) != nil {
 			return model, fmt.Errorf("reconciled Cleanup changed original actual capacity or plan")
 		}
+		if original.ProtocolVersion == 3 {
+			if !beforePG {
+				return model, fmt.Errorf("before-PG Cleanup requires original observation before CAS")
+			}
+			next.CacheCancellationFormat = 1
+		}
 	}
 	owner := actor
 	next.Active.Cleanup = &Step{Ordinal: control.Uint64(len(next.Active.Steps) + 1), Action: AbortReconcile, TargetID: targetID, Command: append([]byte(nil), command...), CommandSHA256: "", Phase: Unconfirmed, DispatchedBy: &owner, Observation: nil}
@@ -1079,8 +1094,12 @@ func (model Model) StartCleanup(actor Owner, key control.Key, targetID string, c
 // 原始字节不可改，来源实例和派发owner也绑定摘要。这里不认证业务DTO的领域语义。
 func commandDigest(requestHash string, step Step) (string, error) {
 	limit := MaxCommandBytes
-	if completeCacheAbortCommand(requestHash, step) {
-		limit = MaxCacheAbortCommandBytes
+	values := 2048
+	if cacheLimit := cacheAbortCommandLimit(requestHash, step); cacheLimit != 0 {
+		limit = cacheLimit
+		if cacheLimit == budget.MaxCacheAbortBeforePGCommandBytes {
+			values = 16384
+		}
 	}
 	if completeCacheNormalCommand(requestHash, step) {
 		limit = MaxCacheNormalCommandBytes
@@ -1091,7 +1110,7 @@ func commandDigest(requestHash string, step Step) (string, error) {
 	if completeNormalPrepareCommand(requestHash, step) {
 		limit = MaxPrepareBudgetCommandBytes
 	}
-	if len(step.Command) > MaxCommandBytes && len(step.Command) <= MaxInitialCapacityCommandBytes && step.Action == AbortReconcile && step.DispatchedBy != nil {
+	if limit != budget.MaxCacheAbortBeforePGCommandBytes && len(step.Command) > MaxCommandBytes && len(step.Command) <= MaxInitialCapacityCommandBytes && step.Action == AbortReconcile && step.DispatchedBy != nil {
 		// 先限字节/深度/节点/重复键，之后才能做typed解码；不因请求
 		// 自报protocol_version就给任意大命令扩界。畸形或普通合同
 		// 仍走8KiB拒绝路径，只有完整初始来源合同可使用16KiB。
@@ -1103,7 +1122,7 @@ func commandDigest(requestHash string, step Step) (string, error) {
 			limit = MaxInitialCapacityCommandBytes
 		}
 	}
-	if err := control.ValidateJSON(step.Command, limit, 2048); err != nil {
+	if err := control.ValidateJSON(step.Command, limit, values); err != nil {
 		return "", err
 	}
 	if data := bytes.TrimSpace(step.Command); len(data) == 0 || data[0] != '{' {

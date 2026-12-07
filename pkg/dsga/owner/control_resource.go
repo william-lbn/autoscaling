@@ -45,7 +45,12 @@ func (e *ControlEndpoint) RunResourceRecovery(ctx context.Context, interval time
 		if err := callCtx.Err(); err != nil {
 			return err
 		}
-		err := e.resource.observeRetainedOriginal(callCtx)
+		// C3 的 409 等待阶段只接显式管理选择；普通轮询不能触发恢复，
+		// 也不能因另一读者把状态读健康就自动结束本阶段。
+		err := resourceguard.ErrUnknown
+		if !e.resource.cacheMetadataPending.Load() {
+			err = e.resource.observeRetainedOriginal(callCtx)
+		}
 		if err == nil {
 			var view resourceguard.View
 			view, err = e.resource.Inspect(callCtx)
@@ -91,7 +96,16 @@ func (w *ResourceWorker) executeResourceControl(ctx context.Context, command con
 	if err := w.session.Check(ctx); err != nil {
 		return result, err
 	}
-	if command.Action == control.CoordinationResourceState {
+	if w.cacheMetadataPending.Load() && command.Action != control.CoordinationResourceState && command.Action != control.CoordinationConfirmCacheCancelDurability {
+		return result, ErrControlUnavailable
+	}
+	if command.Action == control.CoordinationConfirmCacheCancelDurability {
+		fact, err := w.confirmCacheCancelMetadata(ctx, *command.Key)
+		if err != nil {
+			return result, err
+		}
+		result.CacheMetadataEvidence = &fact
+	} else if command.Action == control.CoordinationResourceState {
 		view, err := w.Inspect(ctx)
 		if err != nil {
 			return result, err

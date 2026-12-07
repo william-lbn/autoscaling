@@ -4,9 +4,16 @@ import "fmt"
 
 // Command2 preserves the original retained-parent cache plan in the same Cleanup
 // WAL and permanent head. Exact-PAN partial cancellation needs its own actual
-// vector settlement; it remains explicitly unsupported instead of returning a
-// conservative peak as an exact candidate or silently omitting that plan.
+// vector settlement; v3 supports only source-backed before-PG, exited-LFC0 with
+// full A/N/Outside/Host retained. Other partial boundaries stay unsupported
+// instead of projecting a conservative peak into exact release.
 func (c ReconciledAbortCommand) validateCacheAbort() error {
+	if c.ProtocolVersion == 3 {
+		return c.validateCacheBeforePG()
+	}
+	if c.CacheBeforePG != nil {
+		return fmt.Errorf("ordinary cancellation cannot contain before-PG execution context")
+	}
 	if c.ProtocolVersion == 1 {
 		if c.AllocationPlan != nil {
 			return fmt.Errorf("legacy cancellation cannot carry cache plan")
