@@ -57,3 +57,32 @@ func TestCompactPhysicalCommitBindsOriginalReceipt(t *testing.T) {
 		t.Fatal("accepted another Compact physical receipt")
 	}
 }
+
+func TestCompactRootBootstrapBindsPhysicalReceipt(t *testing.T) {
+	challenge, _ := fixedGeometryFixture()
+	receipt := CompactGuestPhysicalReceipt{ProtocolVersion: 1, Scope: CompactGuestPhysicalScope, Challenge: challenge,
+		GuestBootID: "12345678-1234-1234-1234-123456789abc", KernelNotesSHA256: strings.Repeat("ab", 32),
+		PhysicalSHA256: strings.Repeat("cd", 32), GuestUsableBytes: 1030402048}
+	digest, err := receipt.SHA256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrap := CompactGuestRootBootstrap{ProtocolVersion: 1, Scope: CompactGuestRootBootstrapScope, PhysicalReceiptSHA256: digest,
+		ResourceBootstrapSHA: strings.Repeat("ef", 32), RoleCompletionSHA: strings.Repeat("ad", 32)}
+	var stream bytes.Buffer
+	if err := WriteCompactGuestRootBootstrap(&stream, bootstrap); err != nil {
+		t.Fatal(err)
+	}
+	wire := bytes.Clone(stream.Bytes())
+	got, err := ReadCompactGuestRootBootstrap(&stream)
+	if err != nil || got != bootstrap || got.MatchPhysical(receipt) != nil {
+		t.Fatalf("read original Compact Root bootstrap: %+v %v", got, err)
+	}
+	if _, err := ReadInitialCompletion(bytes.NewReader(wire)); err == nil {
+		t.Fatal("Compact bootstrap was misread as original dynamic completion")
+	}
+	receipt.GuestBootID = "12345678-1234-1234-1234-123456789abd"
+	if got.MatchPhysical(receipt) == nil {
+		t.Fatal("Compact Root bootstrap admitted another original Guest")
+	}
+}

@@ -12,8 +12,10 @@ import (
 
 const compactGuestPhysicalFrameKind = 0x20
 const compactHostPhysicalCommitFrameKind = 0x21
+const compactGuestRootBootstrapFrameKind = 0x22
 const CompactGuestPhysicalScope = "neon-dsga-compact-original-guest-physical-v1"
 const CompactHostPhysicalCommitScope = "neon-dsga-compact-original-host-physical-commit-v1"
+const CompactGuestRootBootstrapScope = "neon-dsga-compact-original-root-bootstrap-v1"
 
 // CompactGuestPhysicalReceipt is the original fixed Guest observation
 // before Root workload placement. It confers no workload or budget readiness.
@@ -131,5 +133,58 @@ func WriteCompactHostPhysicalCommit(w io.Writer, c CompactHostPhysicalCommit) er
 func ReadCompactHostPhysicalCommit(r io.Reader) (CompactHostPhysicalCommit, error) {
 	var out CompactHostPhysicalCommit
 	err := readFrame(r, compactHostPhysicalCommitFrameKind, &out)
+	return out, err
+}
+
+// CompactGuestRootBootstrap reports durable Root role and resource
+// initialization while the original PG workload is still closed.
+type CompactGuestRootBootstrap struct {
+	ProtocolVersion       uint32 `json:"protocol_version"`
+	Scope                 string `json:"scope"`
+	PhysicalReceiptSHA256 string `json:"physical_receipt_sha256"`
+	ResourceBootstrapSHA  string `json:"resource_bootstrap_sha256"`
+	RoleCompletionSHA     string `json:"role_completion_sha256"`
+}
+
+func (r CompactGuestRootBootstrap) Validate() error {
+	if r.ProtocolVersion != 1 || r.Scope != CompactGuestRootBootstrapScope ||
+		!digest(r.PhysicalReceiptSHA256) || !digest(r.ResourceBootstrapSHA) || !digest(r.RoleCompletionSHA) {
+		return fmt.Errorf("invalid original compact Root bootstrap")
+	}
+	return nil
+}
+
+func (r CompactGuestRootBootstrap) MatchPhysical(receipt CompactGuestPhysicalReceipt) error {
+	sha, err := receipt.SHA256()
+	if err != nil || r.Validate() != nil || r.PhysicalReceiptSHA256 != sha {
+		return fmt.Errorf("compact Root bootstrap belongs to another original physical receipt")
+	}
+	return nil
+}
+
+func (r *CompactGuestRootBootstrap) UnmarshalJSON(raw []byte) error {
+	type plain CompactGuestRootBootstrap
+	var v plain
+	if err := control.UnmarshalObjectBounded(raw, &v, MaxFrameBytes, 32); err != nil {
+		return err
+	}
+	next := CompactGuestRootBootstrap(v)
+	if err := next.Validate(); err != nil {
+		return err
+	}
+	*r = next
+	return nil
+}
+
+func WriteCompactGuestRootBootstrap(w io.Writer, r CompactGuestRootBootstrap) error {
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	return writeFrame(w, compactGuestRootBootstrapFrameKind, r)
+}
+
+func ReadCompactGuestRootBootstrap(r io.Reader) (CompactGuestRootBootstrap, error) {
+	var out CompactGuestRootBootstrap
+	err := readFrame(r, compactGuestRootBootstrapFrameKind, &out)
 	return out, err
 }

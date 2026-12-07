@@ -23,7 +23,9 @@ import (
 )
 
 const compactHostPhysicalReceiptName = "initial-compact-guest-physical.receipt.json"
+const compactHostRootBootstrapName = "initial-compact-root-bootstrap.receipt.json"
 const compactPhysicalCommitPhase = 0x20
+const compactRootBootstrapPhase = 0x21
 
 type compactInitialHostObservation struct {
 	Memory     bootprotocol.FixedMemoryQMPInputs `json:"memory"`
@@ -223,7 +225,17 @@ func (l *linuxInitialLifecycle) freezeCompactHostObservation(ctx context.Context
 	if err := stream.commitCompactPhysical(ctx, receipt); err != nil {
 		return err
 	}
-	return fmt.Errorf("compact physical receipt awaits the original Root role setup and workload admission")
+	root, err := stream.readCompactRootBootstrap(ctx, receipt)
+	if err != nil {
+		return err
+	}
+	if err := l.recheckInitialAuthority(ctx, source); err != nil {
+		return err
+	}
+	if err := initialBootInstall(s, compactHostRootBootstrapName, initialBootCanonical(root)); err != nil {
+		return err
+	}
+	return fmt.Errorf("compact original Root bootstrap awaits workload admission")
 }
 
 func (c *initialBootChannel) prepareCompactPhysical(ctx context.Context, want bootprotocol.InitialPrebootChallenge) (bootprotocol.CompactGuestPhysicalReceipt, error) {
@@ -279,8 +291,34 @@ func (c *initialBootChannel) commitCompactPhysical(ctx context.Context, receipt 
 	if err := bootprotocol.WriteCompactHostPhysicalCommit(c.conn, commit); err != nil {
 		return c.failLocked(err)
 	}
-	c.closeLocked()
+	c.phase = compactRootBootstrapPhase
 	return nil
+}
+
+func (c *initialBootChannel) readCompactRootBootstrap(ctx context.Context, receipt bootprotocol.CompactGuestPhysicalReceipt) (bootprotocol.CompactGuestRootBootstrap, error) {
+	var zero bootprotocol.CompactGuestRootBootstrap
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.compactPhysical == nil || *c.compactPhysical != receipt {
+		return zero, c.failLocked(fmt.Errorf("compact Root bootstrap lacks its original physical acknowledgement"))
+	}
+	stop, err := c.beginLocked(ctx, compactRootBootstrapPhase)
+	if err != nil {
+		return zero, err
+	}
+	defer stop()
+	got, err := bootprotocol.ReadCompactGuestRootBootstrap(c.conn)
+	if err != nil {
+		return zero, c.failLocked(err)
+	}
+	if err := got.MatchPhysical(receipt); err != nil {
+		return zero, c.failLocked(err)
+	}
+	if err := c.process.checkPeer(&qmpConnection{conn: c.conn}, c.source); err != nil {
+		return zero, c.failLocked(err)
+	}
+	c.closeLocked()
+	return got, nil
 }
 
 func (p *initialBootProcess) compactCgroup() (string, error) {

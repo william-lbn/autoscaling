@@ -18,7 +18,7 @@ import (
 
 func (g *Guard) InspectCompactGuestQualification(ctx context.Context) (CompactGuestQualification, error) {
 	var zero CompactGuestQualification
-	guest, err := g.InspectCompactStartupPhysical(ctx)
+	guest, bootstrap, err := g.inspectCompactStartupPhysical(ctx)
 	if err != nil {
 		return zero, err
 	}
@@ -44,7 +44,7 @@ func (g *Guard) InspectCompactGuestQualification(ctx context.Context) (CompactGu
 	}
 	proof := CompactGuestQualification{ProtocolVersion: 1, Scope: compactGuestQualificationScope,
 		Incarnation: runtime.Incarnation, ConfigSecretUID: runtime.ConfigSecretUID, RuntimeSHA256: physicalDigest(raw),
-		ResourceSourceSHA256: runtime.SourceSHA256, RootStateSHA256: sha, Guest: guest,
+		ResourceSourceSHA256: runtime.SourceSHA256, RootStateSHA256: sha, Guest: guest, Bootstrap: bootstrap,
 		MinimumNormalBytes: control.Uint64(normal), Outside: outside}
 	if err := proof.matchView(view); err != nil {
 		return zero, err
@@ -52,70 +52,77 @@ func (g *Guard) InspectCompactGuestQualification(ctx context.Context) (CompactGu
 	return proof, nil
 }
 
-// InspectCompactStartupPhysical reads the original Guard under its resource
+// inspectCompactStartupPhysical reads the original Guard under its resource
 // journal lock. The authenticated caller still joins it to the original
 // Host and publishes only through a Compact-specific admission contract.
-func (g *Guard) InspectCompactStartupPhysical(ctx context.Context) (CompactGuestStartup, error) {
+func (g *Guard) inspectCompactStartupPhysical(ctx context.Context) (CompactGuestStartup, bootprotocol.CompactGuestRootBootstrap, error) {
 	var guest CompactGuestStartup
+	var bootstrap bootprotocol.CompactGuestRootBootstrap
 	if g == nil || ctx == nil || ctx.Err() != nil || g.config.ExecutionModel != TrustedControllerExecutionModel {
-		return guest, ErrUnknown
+		return guest, bootstrap, ErrUnknown
 	}
 	kernel, ok := g.kernel.(*linuxKernel)
 	if !ok {
-		return guest, ErrUnknown
+		return guest, bootstrap, ErrUnknown
 	}
 	source, raw, err := runtimeSource()
 	if err != nil || source.CompactBoot == nil || source.Config != g.config {
-		return guest, ErrUnknown
+		return guest, bootstrap, ErrUnknown
 	}
 	err = g.withRecord(ctx, func(r *record, state *lockedState) error {
 		if r.Bootstrap == nil || !r.Bootstrap.Applied || !r.Bootstrap.SystemPlacementObserved ||
 			r.Birth == nil || r.Original != nil || r.Held != nil || sameBootstrapSource(source, r.Bootstrap.Original) != nil {
 			return fmt.Errorf("compact startup requires the original Root with its unchanged bootstrap")
 		}
-		read := func() (CompactGuestStartup, error) {
+		read := func() (CompactGuestStartup, bootprotocol.CompactGuestRootBootstrap, error) {
+			var zero bootprotocol.CompactGuestRootBootstrap
 			if err := kernel.VerifyProcess(*r.Birth); err != nil {
-				return CompactGuestStartup{}, err
+				return CompactGuestStartup{}, zero, err
 			}
 			actual, err := kernel.ReadBounds(r.Identity, source.Limits)
 			if err != nil {
-				return CompactGuestStartup{}, err
+				return CompactGuestStartup{}, zero, err
 			}
 			limits, err := r.view(actual).ConfirmedLimits()
 			if err != nil || !reflect.DeepEqual(limits, source.Limits) {
-				return CompactGuestStartup{}, fmt.Errorf("compact live Guard limits differ from original startup")
+				return CompactGuestStartup{}, zero, fmt.Errorf("compact live Guard limits differ from original startup")
 			}
 			out, err := readCompactGuestPhysical(r.Identity, *source.CompactBoot, uint64(actual.GuestMemTotalBytes))
 			if err != nil {
-				return CompactGuestStartup{}, err
+				return CompactGuestStartup{}, zero, err
 			}
 			witness, err := readOriginalCompactPhysicalWitness(state, raw, out)
 			if err != nil {
-				return CompactGuestStartup{}, err
+				return CompactGuestStartup{}, zero, err
 			}
 			split, err := readOriginalCompactRoleCgroups(state, kernel, raw, r.Identity, witness.PhysicalSHA256, limits)
 			if err != nil {
-				return CompactGuestStartup{}, err
+				return CompactGuestStartup{}, zero, err
+			}
+			originalBootstrap, err := readOriginalCompactRootBootstrap(state, r.Bootstrap.Original, witness)
+			if err != nil {
+				return CompactGuestStartup{}, zero, err
 			}
 			out.PrivateMemoryBytes, out.ArraysMemoryBytes = uint64(split.Private.MemoryMaxBytes), uint64(split.Arrays.MemoryMaxBytes)
 			out.ConfirmedLimits = limits
 			if _, _, err := compactGuardBudget(limits, out); err != nil {
-				return CompactGuestStartup{}, err
+				return CompactGuestStartup{}, zero, err
 			}
-			return out, nil
+			return out, originalBootstrap, nil
 		}
-		first, err := read()
+		first, firstBootstrap, err := read()
 		if err != nil {
 			return err
 		}
-		second, err := read()
-		if err != nil || !reflect.DeepEqual(first, second) {
+		second, secondBootstrap, err := read()
+		if err != nil || !reflect.DeepEqual(first, second) || firstBootstrap != secondBootstrap {
 			return fmt.Errorf("compact original Guard changed across collection")
 		}
 		guest = first
+		bootstrap = firstBootstrap
 		return nil
 	})
-	return guest, err
+	return guest, bootstrap, err
 }
 
 // readCompactGuestPhysical uses the original root-controlled kernel paths.

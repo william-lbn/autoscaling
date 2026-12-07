@@ -16,6 +16,7 @@ import (
 
 const compactGuestPhysicalStateName = "initial-compact-guest-physical.json"
 const compactGuestPhysicalCommitName = "initial-compact-guest-physical.host-commit.json"
+const compactGuestRootBootstrapName = "initial-compact-root-bootstrap.json"
 
 func compactGuestPhysicalChallenge(source SourceConfig, raw []byte, challenge bootprotocol.InitialPrebootChallenge) error {
 	var runtime RuntimeDocument
@@ -57,9 +58,15 @@ func runCompactGuestPhysical(ctx context.Context, stream io.ReadWriter, source S
 	if err != nil {
 		return err
 	}
-	defer state.close()
+	defer func() {
+		if state != nil {
+			state.close()
+		}
+	}()
 	r, err := state.load()
-	if err != nil || r != nil {
+	if err != nil || (r != nil && (!recoverOriginal || r.Bootstrap == nil || !r.Bootstrap.Applied ||
+		!r.Bootstrap.SystemPlacementObserved || r.Birth != nil || r.Original != nil || r.Held != nil ||
+		sameBootstrapSource(source, r.Bootstrap.Original) != nil)) {
 		return fmt.Errorf("%w: compact physical witness needs the original empty Guard", ErrUnknown)
 	}
 	actualSource, readback, err := runtimeSource()
@@ -123,7 +130,76 @@ func runCompactGuestPhysical(ctx context.Context, stream io.ReadWriter, source S
 	if err := prepareCompactRoleCgroups(ctx, state, kernel, raw, source.Limits, first, receipt, recoverOriginal); err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: compact role cgroups await original workload admission", ErrUnknown)
+	// ProvisionGuest takes the same original Guard lock. The complete role
+	// journal is already durable before handing that lock to bootstrap.
+	state.close()
+	state = nil
+	if !recoverOriginal {
+		if _, err := ProvisionGuest(ctx); err != nil {
+			return err
+		}
+	}
+	bootstrap, err := compactGuestRootBootstrap(ctx, g, kernel, source, raw, receipt, recoverOriginal)
+	if err != nil {
+		return err
+	}
+	if err := bootprotocol.WriteCompactGuestRootBootstrap(stream, bootstrap); err != nil {
+		return fmt.Errorf("%w: Compact original Root bootstrap receipt delivery", ErrUnknown)
+	}
+	return fmt.Errorf("%w: compact original Root bootstrap awaits workload admission", ErrUnknown)
+}
+
+func compactGuestRootBootstrap(ctx context.Context, g *Guard, kernel *linuxKernel, source SourceConfig,
+	raw []byte, receipt bootprotocol.CompactGuestPhysicalReceipt, recoverOriginal bool) (bootprotocol.CompactGuestRootBootstrap, error) {
+	var result bootprotocol.CompactGuestRootBootstrap
+	err := g.withRecord(ctx, func(r *record, state *lockedState) error {
+		if r.Bootstrap == nil || !r.Bootstrap.Applied || !r.Bootstrap.SystemPlacementObserved ||
+			r.Floor != source.IssuerEpoch || r.Birth != nil || r.Original != nil || r.Held != nil ||
+			sameBootstrapSource(source, r.Bootstrap.Original) != nil {
+			return fmt.Errorf("%w: compact original closed Root bootstrap unavailable", ErrUnknown)
+		}
+		actual, err := kernel.ReadBounds(r.Identity, source.Limits)
+		if err != nil || bootstrapMatches(actual, r.Identity, source.Limits) != nil ||
+			actual.systemPlacementMatches(source.Limits.SystemMemoryMaxBytes) != nil {
+			return fmt.Errorf("%w: compact Root initial hard bounds or System placement changed", ErrUnknown)
+		}
+		guest, err := readCompactGuestPhysical(r.Identity, *source.CompactBoot, uint64(actual.GuestMemTotalBytes))
+		if err != nil {
+			return err
+		}
+		record, err := readOriginalCompactPhysicalWitness(state, raw, guest)
+		if err != nil || record != receipt {
+			return fmt.Errorf("%w: compact Root does not match original physical witness", ErrUnknown)
+		}
+		roles, err := readOriginalCompactRoleCgroups(state, kernel, raw, r.Identity, receipt.PhysicalSHA256, source.Limits)
+		if err != nil || splitEmpty(roles) != nil {
+			return fmt.Errorf("%w: compact Root original leaves are not empty and confirmed", ErrUnknown)
+		}
+		roleRaw, exists, err := state.readPhysicalFile(compactRoleCompleteName)
+		if err != nil || !exists {
+			return fmt.Errorf("%w: compact Root original role completion unavailable", ErrUnknown)
+		}
+		bootRaw, err := json.Marshal(r.Bootstrap.Original)
+		if err != nil {
+			return err
+		}
+		sha, err := receipt.SHA256()
+		if err != nil {
+			return err
+		}
+		candidate := bootprotocol.CompactGuestRootBootstrap{ProtocolVersion: 1, Scope: bootprotocol.CompactGuestRootBootstrapScope,
+			PhysicalReceiptSHA256: sha, ResourceBootstrapSHA: physicalDigest(bootRaw), RoleCompletionSHA: physicalDigest(roleRaw)}
+		canonical, err := json.Marshal(candidate)
+		if err != nil {
+			return err
+		}
+		if err := persistCompactPhysicalStage(state, compactGuestRootBootstrapName, canonical, recoverOriginal); err != nil {
+			return err
+		}
+		result = candidate
+		return nil
+	})
+	return result, err
 }
 
 func readOriginalCompactPhysicalWitness(state *lockedState, runtime []byte, guest CompactGuestStartup) (bootprotocol.CompactGuestPhysicalReceipt, error) {
@@ -151,6 +227,24 @@ func readOriginalCompactPhysicalWitness(state *lockedState, runtime []byte, gues
 		return zero, fmt.Errorf("%w: original compact Host confirmation unavailable", ErrUnknown)
 	}
 	return witness.Receipt, nil
+}
+
+func readOriginalCompactRootBootstrap(state *lockedState, original BootstrapCommand,
+	receipt bootprotocol.CompactGuestPhysicalReceipt) (bootprotocol.CompactGuestRootBootstrap, error) {
+	var result bootprotocol.CompactGuestRootBootstrap
+	raw, present, err := state.readPhysicalFile(compactGuestRootBootstrapName)
+	if err != nil || !present || json.Unmarshal(raw, &result) != nil || result.MatchPhysical(receipt) != nil {
+		return bootprotocol.CompactGuestRootBootstrap{}, fmt.Errorf("%w: original Compact Root bootstrap proof unavailable", ErrUnknown)
+	}
+	roleRaw, present, err := state.readPhysicalFile(compactRoleCompleteName)
+	if err != nil || !present || physicalDigest(roleRaw) != result.RoleCompletionSHA {
+		return bootprotocol.CompactGuestRootBootstrap{}, fmt.Errorf("%w: original Compact role proof differs", ErrUnknown)
+	}
+	bootRaw, err := json.Marshal(original)
+	if err != nil || physicalDigest(bootRaw) != result.ResourceBootstrapSHA {
+		return bootprotocol.CompactGuestRootBootstrap{}, fmt.Errorf("%w: original Compact Resource bootstrap differs", ErrUnknown)
+	}
+	return result, nil
 }
 
 func persistCompactPhysicalStage(state *lockedState, name string, witness []byte, recoverOriginal bool) error {

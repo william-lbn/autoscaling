@@ -3,9 +3,11 @@ package resourceguard
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
+	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 )
 
 func TestCompactQualificationSourceBindsOriginalState(t *testing.T) {
@@ -46,9 +48,15 @@ func TestCompactQualificationSourceBindsOriginalState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	bootRaw, err := json.Marshal(view.Bootstrap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := bootprotocol.CompactGuestRootBootstrap{ProtocolVersion: 1, Scope: bootprotocol.CompactGuestRootBootstrapScope,
+		PhysicalReceiptSHA256: strings.Repeat("ab", 32), ResourceBootstrapSHA: physicalDigest(bootRaw), RoleCompletionSHA: strings.Repeat("bc", 32)}
 	proof := CompactGuestQualification{ProtocolVersion: 1, Scope: compactGuestQualificationScope, Incarnation: runtime.Incarnation,
 		ConfigSecretUID: runtime.ConfigSecretUID, RuntimeSHA256: physicalDigest(wire), ResourceSourceSHA256: runtime.SourceSHA256,
-		RootStateSHA256: rootSHA, Guest: guest, MinimumNormalBytes: control.Uint64(n), Outside: outside}
+		RootStateSHA256: rootSHA, Guest: guest, Bootstrap: bound, MinimumNormalBytes: control.Uint64(n), Outside: outside}
 	view.CompactGuestQualification = &proof
 	raw, err := json.Marshal(view)
 	if err != nil {
@@ -64,6 +72,7 @@ func TestCompactQualificationSourceBindsOriginalState(t *testing.T) {
 		func(v *View) { v.Actual.GuestMemTotalBytes++ },
 		func(v *View) { v.NormalQuotaProtocolVersion = 1 },
 		func(v *View) { v.CompactGuestQualification.Outside.PCPFreeReserveBytes-- },
+		func(v *View) { v.CompactGuestQualification.Bootstrap.ResourceBootstrapSHA = strings.Repeat("cd", 32) },
 	} {
 		var changed View
 		if err := json.Unmarshal(raw, &changed); err != nil {
