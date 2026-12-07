@@ -243,7 +243,8 @@ func generateNormalSystemManifestForVersion(root string, plan normalBuildPlan, b
 }
 
 func generateNormalSystemManifestForKernel(root string, plan normalBuildPlan, baseSHA string, version uint32, kernelProfile string) ([]byte, error) {
-	if kernelProfile != "" && (kernelProfile != resourceguard.GuestHugePhysicalKernelProfileID || version != 3) {
+	if kernelProfile != "" && (version != 3 || (kernelProfile != resourceguard.GuestHugePhysicalKernelProfileID &&
+		kernelProfile != resourceguard.CompactFixedV1PhysicalKernelProfileID)) {
 		return nil, fmt.Errorf("invalid explicit physical kernel for System3")
 	}
 	if version != 2 && version != 3 {
@@ -363,8 +364,8 @@ func generateNormalSystemManifestForKernel(root string, plan normalBuildPlan, ba
 			return nil, err
 		}
 	}
-	if kernelProfile == resourceguard.GuestHugePhysicalKernelProfileID && len(stockExpected) == 0 {
-		return nil, fmt.Errorf("explicit Guest HugeTLB kernel requires the locked ordinary control inputs")
+	if kernelProfile != "" && len(stockExpected) == 0 {
+		return nil, fmt.Errorf("explicit physical kernel requires the locked ordinary control inputs")
 	}
 	if len(stockExpected) > 0 {
 		known := map[string]bool{}

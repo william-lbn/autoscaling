@@ -66,7 +66,7 @@ func BuildNormalSystemClosureManifestJSON(input []byte, canonical func(string) (
 		return nil, fmt.Errorf("System closure build requires System3")
 	}
 	profile := NormalSplitMetadataV1PhysicalKernelProfileID
-	if m.Kernel.HugeMigrationPoolOnly() {
+	if m.Kernel.HugeMigrationPoolOnly() || m.Kernel == compactFixedKernelBuild() {
 		profile = m.Kernel.ProfileID
 	}
 	ref, e := LookupPhysicalKernelBuild(profile)
