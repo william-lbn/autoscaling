@@ -21,6 +21,8 @@ var errNativeAdmissionExpired = fmt.Errorf("%w: native admission lease expired",
 // 完整持久WAL及来源审计，不能把此处普通恢复动作当作rearm许可。
 func expiredAdmissionControlAllowed(action control.CoordinationAction) bool {
 	switch action {
+	case control.CoordinationStatusPrewarm, control.CoordinationCancelPrewarm:
+		return true // Only observation or stopping of the already bound local task.
 	case control.CoordinationBeginMigration, control.CoordinationObserveMigrationSource:
 		// 这里只允许到达各自的精确原WAL读回门；新来源仍在方法内拒绝关闭状态，
 		// 不恢复PG/Root期限或清任何unknown。

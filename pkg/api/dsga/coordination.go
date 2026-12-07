@@ -83,6 +83,12 @@ const (
 	CoordinationObserveSuspendedDrain CoordinationAction = "observe_suspended_drain"
 )
 
+const (
+	CoordinationStartPrewarm  CoordinationAction = "start_prewarm"
+	CoordinationStatusPrewarm CoordinationAction = "status_prewarm"
+	CoordinationCancelPrewarm CoordinationAction = "cancel_prewarm"
+)
+
 // 原生rearm独立于业务重新开放。新选择只引用最近关闭摘要；查询/重放只
 // 引用已持久rearm摘要，调用方不能提供deadline/epoch/新原生命令。
 const (
@@ -178,9 +184,12 @@ func (c CoordinationCommand) Validate() error {
 		}
 	case CoordinationCancel, CoordinationReplayPG, CoordinationReplayQuiesce, CoordinationReplayAdmission,
 		CoordinationReplayResource, CoordinationRecoverNormalQuota, CoordinationConfirmNormalQuotaDurability, CoordinationReplayPrepare, CoordinationReplayVM, CoordinationReplayAbort,
-		CoordinationRecoverUnchanged, CoordinationRecoverCapacity:
+		CoordinationRecoverUnchanged, CoordinationRecoverCapacity, CoordinationStartPrewarm, CoordinationStatusPrewarm, CoordinationCancelPrewarm:
 		if c.Key == nil || c.Key.Validate() != nil || c.Key.Instance != Instance(c.Instance) || c.Key.IssuerEpoch > c.ExpectedOwnerEpoch || c.Request != nil || c.Selector != "" {
 			return fmt.Errorf("coordination action requires only its original operation key")
+		}
+		if c.Action == CoordinationStartPrewarm && c.Key.IssuerEpoch != c.ExpectedOwnerEpoch {
+			return fmt.Errorf("prewarm start requires the current original Owner")
 		}
 	default:
 		return fmt.Errorf("unknown coordination action")
