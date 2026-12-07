@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
-	"github.com/neondatabase/autoscaling/pkg/dsga/vmguard"
+	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 	"math"
 )
 
@@ -45,15 +45,5 @@ func initialBootMemoryArguments(cfg *Config, spec *vmv1.VirtualMachineSpec) ([]s
 		return nil, fmt.Errorf("initial memory geometry overflows")
 	}
 	minimum, maximum := uint64(slots.Min)*uint64(slot), uint64(slots.Max)*uint64(slot)
-	base := initial.OriginalBaseBytes
-	if minimum < base || maximum <= base || base%vmguard.VirtioBlockBytes != 0 || (minimum-base)%vmguard.VirtioBlockBytes != 0 || (maximum-base)%vmguard.VirtioBlockBytes != 0 {
-		return nil, fmt.Errorf("initial base or target is outside original block geometry")
-	}
-	// 原8MiB block校验已保证三项均整MiB；显式M同时满足QEMU和严格启动来源parser，
-	// 不能以未标单位的-m数值冒充bytes，也不能靠四舍五入改变原几何。
-	const mib = uint64(1 << 20)
-	if base%mib != 0 || maximum%mib != 0 || (maximum-base)%mib != 0 {
-		return nil, fmt.Errorf("initial memory is not an exact MiB geometry")
-	}
-	return []string{"-m", fmt.Sprintf("size=%dM,slots=1,maxmem=%dM", base/mib, maximum/mib), "-object", fmt.Sprintf("memory-backend-ram,id=vmem0,size=%dM", (maximum-base)/mib), "-device", "virtio-mem-pci,id=vm0,memdev=vmem0,node=0,block-size=8M,requested-size=0"}, nil
+	return bootprotocol.InitialMemoryArguments(bootprotocol.InitialMemoryVirtio, initial.OriginalBaseBytes, minimum, maximum)
 }
