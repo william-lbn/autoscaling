@@ -29,6 +29,25 @@ func (client *Client) PrewarmStatus(ctx context.Context, intent control.PrewarmI
 	return client.prewarmCall(ctx, intent, prewarmPath+"/status", false, http.StatusOK)
 }
 
+func (client *Client) PrewarmProviderPlan(ctx context.Context, intent control.PrewarmIntent) (control.PrewarmProviderPlan, error) {
+	var plan control.PrewarmProviderPlan
+	if intent.Validate() != nil || intent.Key.Instance != client.instance || intent.Key.IssuerEpoch != client.epoch {
+		return plan, &CallError{Code: "invalid_prewarm_binding", MayHaveExecuted: false}
+	}
+	payload, _ := json.Marshal(intent)
+	request, err := client.prepare(ctx, prewarmPath+"/provider-plan", http.MethodPost, payload)
+	if err != nil {
+		return plan, err
+	}
+	if err = exchange(client.observer, request, &plan); err != nil {
+		return control.PrewarmProviderPlan{}, err
+	}
+	if plan.Validate(intent) != nil {
+		return control.PrewarmProviderPlan{}, &CallError{Code: "prewarm_provider_plan_unconfirmed", MayHaveExecuted: false}
+	}
+	return plan, nil
+}
+
 func (client *Client) CancelPrewarm(ctx context.Context, intent control.PrewarmIntent) (control.PrewarmReceipt, error) {
 	return client.prewarmCall(ctx, intent, prewarmPath+"/cancel", false, http.StatusOK)
 }

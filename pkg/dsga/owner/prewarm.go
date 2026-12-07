@@ -8,6 +8,37 @@ import (
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
 )
 
+// The planning read only accepts the existing durable dispatch checkpoint.
+// A restart or a concurrently advanced checkpoint invalidates the result.
+func (worker *PGWorker) controlPrewarmProviderPlan(ctx context.Context, snapshot *journal.Snapshot, key control.Key) (*control.PrewarmProviderPlan, error) {
+	original, err := snapshot.Prewarm()
+	if err != nil {
+		return nil, err
+	}
+	if original == nil || original.Phase != "dispatch_pending" || original.Intent.Key != key || key.IssuerEpoch != worker.session.Actor().Epoch {
+		return nil, fmt.Errorf("prewarm plan requires the original pending owner checkpoint")
+	}
+	if err = worker.session.Check(ctx); err != nil {
+		return nil, err
+	}
+	plan, err := worker.client.PrewarmProviderPlan(ctx, original.Intent)
+	if err != nil {
+		return nil, err
+	}
+	if err = worker.session.Check(ctx); err != nil {
+		return nil, err
+	}
+	latest, err := worker.session.store.Load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := latest.Prewarm()
+	if err != nil || stored == nil || *stored != *original {
+		return nil, fmt.Errorf("prewarm provider plan changed original owner checkpoint")
+	}
+	return &plan, nil
+}
+
 // The existing serial Owner handles the manual lifecycle step. A lost first
 // reply is followed by status using the same immutable key and Compute process.
 func (worker *PGWorker) controlPrewarm(ctx context.Context, snapshot *journal.Snapshot, action control.CoordinationAction, key control.Key) (*control.PrewarmCheckpoint, error) {

@@ -84,9 +84,10 @@ const (
 )
 
 const (
-	CoordinationStartPrewarm  CoordinationAction = "start_prewarm"
-	CoordinationStatusPrewarm CoordinationAction = "status_prewarm"
-	CoordinationCancelPrewarm CoordinationAction = "cancel_prewarm"
+	CoordinationStartPrewarm        CoordinationAction = "start_prewarm"
+	CoordinationStatusPrewarm       CoordinationAction = "status_prewarm"
+	CoordinationCancelPrewarm       CoordinationAction = "cancel_prewarm"
+	CoordinationPrewarmProviderPlan CoordinationAction = "prewarm_provider_plan"
 )
 
 // 原生rearm独立于业务重新开放。新选择只引用最近关闭摘要；查询/重放只
@@ -184,11 +185,11 @@ func (c CoordinationCommand) Validate() error {
 		}
 	case CoordinationCancel, CoordinationReplayPG, CoordinationReplayQuiesce, CoordinationReplayAdmission,
 		CoordinationReplayResource, CoordinationRecoverNormalQuota, CoordinationConfirmNormalQuotaDurability, CoordinationReplayPrepare, CoordinationReplayVM, CoordinationReplayAbort,
-		CoordinationRecoverUnchanged, CoordinationRecoverCapacity, CoordinationStartPrewarm, CoordinationStatusPrewarm, CoordinationCancelPrewarm:
+		CoordinationRecoverUnchanged, CoordinationRecoverCapacity, CoordinationStartPrewarm, CoordinationStatusPrewarm, CoordinationCancelPrewarm, CoordinationPrewarmProviderPlan:
 		if c.Key == nil || c.Key.Validate() != nil || c.Key.Instance != Instance(c.Instance) || c.Key.IssuerEpoch > c.ExpectedOwnerEpoch || c.Request != nil || c.Selector != "" {
 			return fmt.Errorf("coordination action requires only its original operation key")
 		}
-		if c.Action == CoordinationStartPrewarm && c.Key.IssuerEpoch != c.ExpectedOwnerEpoch {
+		if (c.Action == CoordinationStartPrewarm || c.Action == CoordinationPrewarmProviderPlan) && c.Key.IssuerEpoch != c.ExpectedOwnerEpoch {
 			return fmt.Errorf("prewarm start requires the current original Owner")
 		}
 	default:
