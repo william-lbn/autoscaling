@@ -52,8 +52,8 @@ func (p PrewarmPlacementRef) validate() error {
 }
 
 // VerifyPrewarmOverlap reuses the complete scheduler ledger for both live Pods.
-// This is the overlap for a distinct prepared Compute. It neither creates a
-// parallel capacity domain nor publishes a release or a Writer grant.
+// Prewarm executes on the target and retains the source's current placement
+// throughout the read. Source service identity remains with its lifecycle Owner.
 func (s *Service) VerifyPrewarmOverlap(
 	ctx context.Context,
 	intent control.PrewarmIntent,
@@ -69,15 +69,15 @@ func (s *Service) VerifyPrewarmOverlap(
 	}
 	ctx, cancel := context.WithTimeout(ctx, HostOperationTimeout)
 	defer cancel()
-	first, err := s.readPrewarmPlacement(ctx, source, &intent)
+	first, err := s.readPrewarmPlacement(ctx, source, nil)
 	if err != nil {
 		return PrewarmOverlap{}, err
 	}
-	next, err := s.readPrewarmPlacement(ctx, target, nil)
+	next, err := s.readPrewarmPlacement(ctx, target, &intent)
 	if err != nil {
 		return PrewarmOverlap{}, err
 	}
-	last, err := s.readPrewarmPlacement(ctx, source, &intent)
+	last, err := s.readPrewarmPlacement(ctx, source, nil)
 	if err != nil {
 		return PrewarmOverlap{}, err
 	}
@@ -88,7 +88,7 @@ func (s *Service) VerifyPrewarmOverlap(
 }
 
 func validatePrewarmOverlapRefs(originalVM string, source, target PrewarmPlacementRef) error {
-	if source.validate() != nil || target.validate() != nil || source.VMUID != originalVM ||
+	if source.validate() != nil || target.validate() != nil || target.VMUID != originalVM ||
 		source.VMUID == target.VMUID || source.PodUID == target.PodUID {
 		return fmt.Errorf("overlap requires distinct original source and target physical placements")
 	}

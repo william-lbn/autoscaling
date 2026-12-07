@@ -59,7 +59,8 @@ func TestSchedulerPrewarmOverlapUsesTwoCompleteHeldPlacements(t *testing.T) {
 		}
 	}
 	sourceRef, targetRef := toRef(source, "vm-uid"), toRef(target, string(targetVMUID))
-	require.NoError(t, validatePrewarmOverlapRefs(sourceRef.VMUID, sourceRef, targetRef))
+	require.NoError(t, validatePrewarmOverlapRefs(targetRef.VMUID, sourceRef, targetRef))
+	require.Error(t, validatePrewarmOverlapRefs(sourceRef.VMUID, sourceRef, targetRef))
 	require.Error(t, validatePrewarmOverlapRefs(sourceRef.VMUID, sourceRef, sourceRef))
 	first, err := s.readPrewarmPlacement(ctx, sourceRef, nil)
 	require.NoError(t, err)
