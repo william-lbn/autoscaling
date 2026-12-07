@@ -113,13 +113,25 @@ func (e *ControlEndpoint) Submit(ctx context.Context, command control.Coordinati
 		return empty, ErrLeadershipLost
 	case calls <- call:
 	}
+	return e.awaitControlReply(ctx, call.result)
+}
+
+func (e *ControlEndpoint) awaitControlReply(ctx context.Context, result <-chan controlReply) (CoordinationResult, error) {
+	var empty CoordinationResult
 	select {
-	case reply := <-call.result:
+	case reply := <-result:
 		return reply.value, reply.err
 	case <-ctx.Done():
 		return empty, ctx.Err()
 	case <-e.done:
-		return empty, ErrControlUnavailable
+		// Recovery can queue the last reply and retire its endpoint before the
+		// submitter is scheduled. Preserve the completed reply across that handoff.
+		select {
+		case reply := <-result:
+			return reply.value, reply.err
+		default:
+			return empty, ErrControlUnavailable
+		}
 	case <-e.session.Context().Done():
 		return empty, ErrLeadershipLost
 	}

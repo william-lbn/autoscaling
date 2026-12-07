@@ -174,6 +174,22 @@ func cacheMetadataCommand(e *ControlEndpoint, key control.Key) control.Coordinat
 	return control.CoordinationCommand{ProtocolVersion: 1, Instance: control.CoordinationBinding(instance), ExpectedOwnerEpoch: epoch, Action: control.CoordinationConfirmCacheCancelDurability, Key: &key}
 }
 
+func TestCacheMetadataRecoveryRetirementKeepsQueuedReply(t *testing.T) {
+	ctx := context.Background()
+	e := &ControlEndpoint{session: &Session{ctx: ctx}, done: make(chan struct{})}
+	close(e.done)
+	result := make(chan controlReply, 1)
+	want := CoordinationResult{Progress: pgexec.AwaitingFact, OwnerEpoch: 8}
+	for range 64 {
+		result <- controlReply{value: want}
+		got, err := e.awaitControlReply(ctx, result)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	_, err := e.awaitControlReply(ctx, result)
+	require.ErrorIs(t, err, ErrControlUnavailable)
+}
+
 func TestCacheMetadataOwnerExplicitConfirmationPreservesOuterUnknown(t *testing.T) {
 	withCacheMetadataOwner(t, "success", func(ctx context.Context, session *Session, resources *ResourceWorker, peer *cacheMetadataPeer, _ resourceguard.ClientConfig, key control.Key) {
 		before, err := session.store.Load(ctx)
