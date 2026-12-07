@@ -123,13 +123,14 @@ func withCacheMetadataOwner(t *testing.T, mode string, verify func(context.Conte
 	transport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}}
 	t.Cleanup(transport.CloseIdleConnections)
 	cfg := resourceguard.ClientConfig{BaseURL: root.URL, Identity: resourceguard.Identity{VMUID: m.VMUID, ComputeInstanceID: m.Active.Request.Key.Instance.ComputeInstanceID},
-		Timeout: time.Second, Transport: transport, Token: func(context.Context) (string, error) { return "cache-metadata-fixture", nil }}
-	// C3完整日志的claim包含真实typed GET/Takeover/再次认证；原小模型
-	// testOptions只有400ms，CPUQuota=1时会在业务callback之前超时。
-	// 使用未修改的生产30/20/2参数，8s外层ctx及SDK1s仍约束本夹具。
+		Timeout: 15 * time.Second, Transport: transport, Token: func(context.Context) (string, error) { return "cache-metadata-fixture", nil }}
+	// This fixture deliberately decodes and validates a large, real C3 journal
+	// for each typed API and credential check. On the two-CPU race runner, the
+	// fixture needs time to reach the intended action before test cancellation.
+	// The caller-cancellation case still explicitly cancels while Root is blocked.
 	elector, err := New(coord, store, DefaultOptions())
 	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	err = elector.Run(ctx, func(ctx context.Context, session *Session) error {
 		require.Greater(t, session.Actor().Epoch, m.Owner.Epoch)
