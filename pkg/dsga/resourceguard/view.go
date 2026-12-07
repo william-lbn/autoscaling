@@ -84,6 +84,7 @@ type View struct {
 	// 可选只读能力v1；旧Guest保持省略，新发布者缺项或unavailable必须failclosed。
 	GuestQualification            *GuestQualificationArtifact    `json:"guest_qualification,omitempty"`
 	GuestQualificationUnavailable *GuestQualificationUnavailable `json:"guest_qualification_unavailable,omitempty"`
+	CompactGuestQualification     *CompactGuestQualification     `json:"compact_guest_qualification,omitempty"`
 	GuestHugeReadback             *MigrationIdleReadback         `json:"guest_huge_readback,omitempty"`
 }
 
@@ -96,6 +97,10 @@ func (v View) Validate() error {
 	if v.GuestQualification != nil && ((v.GuestQualification.GuestHugeRoot != nil) != (v.Actual.HugeArrayPools != nil) ||
 		v.GuestQualification.GuestHugeRoot != nil && v.GuestQualification.GuestHugeRoot.matchView(v) != nil) {
 		return fmt.Errorf("original Guest qualification conflicts with HugeTLB Root observation")
+	}
+	if v.CompactGuestQualification != nil && (v.GuestQualification != nil || v.GuestQualificationUnavailable != nil ||
+		v.OnlineShrinkProtocolVersion != 0 || v.NormalQuotaProtocolVersion != 0 || v.CompactGuestQualification.matchView(v) != nil) {
+		return fmt.Errorf("compact Guest observation differs from its original fixed state")
 	}
 	if v.GuestQualification != nil && v.GuestQualificationUnavailable != nil {
 		return fmt.Errorf("Guest qualification response has conflicting availability")

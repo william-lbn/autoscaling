@@ -273,7 +273,7 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"source_step", kernelBoundsSource(err))
 		}
 		state.ArrayAuthorityProtocolVersion = h.arrayProtocolVersion
-		if _, ok := h.guard.(normalQuotaBackend); ok && h.source.Config.ExecutionModel == TrustedControllerExecutionModel && h.arrayProtocolVersion == 1 {
+		if _, ok := h.guard.(normalQuotaBackend); ok && h.source.CompactBoot == nil && h.source.Config.ExecutionModel == TrustedControllerExecutionModel && h.arrayProtocolVersion == 1 {
 			state.NormalQuotaProtocolVersion = 1
 			if capability, ok := h.guard.(normalCacheQuotaCapability); ok && capability.normalCacheQuotaProtocol(r.Context()) == 3 {
 				state.NormalQuotaProtocolVersion = 3
@@ -295,7 +295,9 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if err == nil && h.source.Config.ExecutionModel == TrustedControllerExecutionModel {
+		if err == nil && h.source.CompactBoot != nil {
+			h.attachCompactGuestQualification(r.Context(), &state)
+		} else if err == nil && h.source.Config.ExecutionModel == TrustedControllerExecutionModel {
 			observe, ok := h.guard.(interface {
 				InspectGuestQualificationArtifact(context.Context) (GuestQualificationArtifact, error)
 			})

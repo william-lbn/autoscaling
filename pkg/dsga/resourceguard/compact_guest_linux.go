@@ -4,14 +4,52 @@ package resourceguard
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
 	"reflect"
 	"strings"
 
+	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 )
+
+func (g *Guard) InspectCompactGuestQualification(ctx context.Context) (CompactGuestQualification, error) {
+	var zero CompactGuestQualification
+	guest, err := g.InspectCompactStartupPhysical(ctx)
+	if err != nil {
+		return zero, err
+	}
+	_, raw, err := runtimeSource()
+	if err != nil {
+		return zero, err
+	}
+	var runtime RuntimeDocument
+	if err := json.Unmarshal(raw, &runtime); err != nil {
+		return zero, err
+	}
+	view, err := g.InspectState(ctx)
+	if err != nil {
+		return zero, err
+	}
+	sha, err := qualificationStateSHA(view)
+	if err != nil {
+		return zero, err
+	}
+	normal, outside, err := compactGuardBudget(guest.ConfirmedLimits, guest)
+	if err != nil {
+		return zero, err
+	}
+	proof := CompactGuestQualification{ProtocolVersion: 1, Scope: compactGuestQualificationScope,
+		Incarnation: runtime.Incarnation, ConfigSecretUID: runtime.ConfigSecretUID, RuntimeSHA256: physicalDigest(raw),
+		ResourceSourceSHA256: runtime.SourceSHA256, RootStateSHA256: sha, Guest: guest,
+		MinimumNormalBytes: control.Uint64(normal), Outside: outside}
+	if err := proof.matchView(view); err != nil {
+		return zero, err
+	}
+	return proof, nil
+}
 
 // InspectCompactStartupPhysical reads the original Guard under its resource
 // journal lock. The authenticated caller still joins it to the original
@@ -35,6 +73,9 @@ func (g *Guard) InspectCompactStartupPhysical(ctx context.Context) (CompactGuest
 			return fmt.Errorf("compact startup requires the original Root with its unchanged bootstrap")
 		}
 		read := func() (CompactGuestStartup, error) {
+			if err := kernel.VerifyProcess(*r.Birth); err != nil {
+				return CompactGuestStartup{}, err
+			}
 			actual, err := kernel.ReadBounds(r.Identity, source.Limits)
 			if err != nil {
 				return CompactGuestStartup{}, err

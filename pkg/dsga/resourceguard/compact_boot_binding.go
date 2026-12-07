@@ -49,19 +49,19 @@ func (s SourceConfig) validateCompactBootPolicy() error {
 // CompactGuestStartup must be built from an authenticated original Guard
 // snapshot, using the binary kernel notes rather than the readelf report.
 type CompactGuestStartup struct {
-	Identity            Identity
-	Kernel              PhysicalKernelBuildReference
-	ObservedNotesSHA256 string
-	KernelCommandLine   string
-	PageBytes           uint64
-	ManagedNonmovable   uint64
-	ManagedMovable      uint64
-	UsableMemoryBytes   uint64
-	PossibleCPUs        uint32
-	PrivateMemoryBytes  uint64
-	ArraysMemoryBytes   uint64
-	ConfirmedLimits     Limits
-	Physical            CompactPhysicalBounds
+	Identity            Identity                     `json:"identity"`
+	Kernel              PhysicalKernelBuildReference `json:"kernel"`
+	ObservedNotesSHA256 string                       `json:"observed_notes_sha256"`
+	KernelCommandLine   string                       `json:"kernel_command_line"`
+	PageBytes           uint64                       `json:"page_bytes"`
+	ManagedNonmovable   uint64                       `json:"managed_nonmovable"`
+	ManagedMovable      uint64                       `json:"managed_movable"`
+	UsableMemoryBytes   uint64                       `json:"usable_memory_bytes"`
+	PossibleCPUs        uint32                       `json:"possible_cpus"`
+	PrivateMemoryBytes  uint64                       `json:"private_memory_bytes"`
+	ArraysMemoryBytes   uint64                       `json:"arrays_memory_bytes"`
+	ConfirmedLimits     Limits                       `json:"confirmed_limits"`
+	Physical            CompactPhysicalBounds        `json:"physical"`
 }
 
 // CheckCompactStartupBinding verifies the original product shape across

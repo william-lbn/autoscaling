@@ -9,12 +9,12 @@ import (
 // CompactPhysicalBounds is derived from the original Guest's fixed x86
 // zone layout, hard task namespace, and allocator controls.
 type CompactPhysicalBounds struct {
-	NonmovablePresentPages uint64
-	MovablePresentPages    uint64
-	PIDHardLimit           uint32
-	PageListHighFraction   uint32
-	MinFreeKiB             uint64
-	WatermarkScale         uint32
+	NonmovablePresentPages uint64 `json:"nonmovable_present_pages"`
+	MovablePresentPages    uint64 `json:"movable_present_pages"`
+	PIDHardLimit           uint32 `json:"pid_hard_limit"`
+	PageListHighFraction   uint32 `json:"page_list_high_fraction"`
+	MinFreeKiB             uint64 `json:"min_free_kib"`
+	WatermarkScale         uint32 `json:"watermark_scale"`
 }
 
 func compactGuardBudget(limits Limits, guest CompactGuestStartup) (uint64, GuestQualificationOutside, error) {
