@@ -257,7 +257,7 @@ def oci_json(stream):
     return json.loads(raw, object_pairs_hook=unique_object)
 
 
-def guest_layer(files, paths, disk_output=None):
+def guest_layer(files, paths, disk_output=None, *, init_probe=None, init_layer=None):
     # whiteout 只隐藏较低层，层内新增文件与 whiteout 的 tar 顺序不影响最终字节。
     replacements, removed = {}, set()
     opaque = False
@@ -268,6 +268,8 @@ def guest_layer(files, paths, disk_output=None):
         if len(path.parts) > 1 and path.parts[0] in paths:
             raise ValueError(f"Guest layer treats an artifact as a directory: {member.name}")
         name = path.as_posix()
+        if init_probe is not None:
+            init_probe.observe(name, member, files, init_layer)
         if name == ".wh..wh..opq" or name.startswith(".wh.") and name[4:] in paths:
             if not member.isfile() or member.size != 0:
                 raise ValueError(f"Invalid Guest OCI whiteout: {name}")
@@ -303,7 +305,8 @@ class HashedLayer:
         return chunk
 
 
-def inspect_guest_oci(archive_path, image_digest, arch, disk_sha256, kernel_sha256, *, disk_output=None):
+def inspect_guest_oci(archive_path, image_digest, arch, disk_sha256, kernel_sha256, *, disk_output=None,
+                      verify_root_disk_init=False):
     """核对归档中平台真实可见的磁盘和内核，保留分别覆盖的层与摘要。"""
     validate_arch(arch)
     expected = {"disk.qcow2": disk_sha256, "vmlinuz": kernel_sha256}
@@ -346,6 +349,10 @@ def inspect_guest_oci(archive_path, image_digest, arch, disk_sha256, kernel_sha2
         if (not isinstance(diff_ids, list) or len(diff_ids) != len(layers)
                 or not all(isinstance(d, str) and DIGEST.fullmatch(d) for d in diff_ids)):
             raise ValueError("Guest OCI config does not identify the uncompressed layers in order")
+        init_probe = None
+        if verify_root_disk_init:
+            from guest_init import GuestInit, InitLayer
+            init_probe = GuestInit(config)
 
         for layer, diff_id in zip(layers, diff_ids, strict=True):
             compressed = layer["mediaType"] in {"application/vnd.oci.image.layer.v1.tar+gzip",
@@ -357,12 +364,15 @@ def inspect_guest_oci(archive_path, image_digest, arch, disk_sha256, kernel_sha2
                 with decompressor as uncompressed:
                     source = HashedLayer(uncompressed)
                     with tarfile.open(fileobj=source, mode="r|") as files:
-                        changes = guest_layer(files, expected, disk_output)
+                        init_layer = InitLayer() if init_probe is not None else None
+                        changes = guest_layer(files, expected, disk_output, init_probe=init_probe, init_layer=init_layer)
                     # The diff ID includes all uncompressed bytes, including tar padding.
                     while source.read(1 << 20):
                         pass
                 if "sha256:" + source.digest.hexdigest() != diff_id:
                     raise ValueError(f"Guest OCI uncompressed layer differs from config: {layer['digest']}")
+            if init_probe is not None:
+                init_probe.add_layer(init_layer)
             for name, material in changes.items():
                 history[name].append({"layer_digest": layer["digest"], "material": material})
 
@@ -370,9 +380,12 @@ def inspect_guest_oci(archive_path, image_digest, arch, disk_sha256, kernel_sha2
         final = history[name][-1]["material"] if history[name] else None
         if final is None or final["sha256"] != checksum:
             raise ValueError(f"Final Guest artifact does not match locked bytes: {name}")
-    return {"image_digest": image_digest, "platform_manifest_digest": platform["digest"],
-            "config_digest": config_digest, "architecture": "linux/" + arch,
-            "rootfs_diff_ids": diff_ids, "assets": history}
+    result = {"image_digest": image_digest, "platform_manifest_digest": platform["digest"],
+              "config_digest": config_digest, "architecture": "linux/" + arch,
+              "rootfs_diff_ids": diff_ids, "assets": history}
+    if init_probe is not None:
+        result["root_disk_init"] = init_probe.verify()
+    return result
 
 
 def readback_guest_root(disk, scratch, builder, plan, base_sha, major, postgres_sha):
@@ -421,7 +434,8 @@ def verify_normal_guest_oci(archive, image_digest, disk_sha, kernel_sha, builder
     with tempfile.TemporaryDirectory(prefix="neon-guest-readback-") as directory:
         scratch = pathlib.Path(directory)
         disk = scratch / "disk.qcow2"
-        oci = inspect_guest_oci(archive, image_digest, "amd64", disk_sha, kernel_sha, disk_output=disk)
+        oci = inspect_guest_oci(archive, image_digest, "amd64", disk_sha, kernel_sha, disk_output=disk,
+                               verify_root_disk_init=True)
         root = readback_guest_root(disk, scratch, builder, plan, base_sha, major, postgres_sha)
     required = {"kind": "normal-guest-root-readback", "protocol_version": 1, "architecture": "linux/amd64",
                 "build_plan_sha256": plan_sha, "base_image_sha256": base_sha,

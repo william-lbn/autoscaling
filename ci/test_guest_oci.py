@@ -3,12 +3,16 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
+import shlex
+import stat
 import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import distribution
+import guest_init
 
 
 DISK = b"guest-disk"
@@ -21,13 +25,36 @@ def checksum(raw):
 
 
 def append(archive, name, data):
-    header = tarfile.TarInfo(name)
+    header = name if isinstance(name, tarfile.TarInfo) else tarfile.TarInfo(name)
     header.size = len(data)
     archive.addfile(header, io.BytesIO(data))
 
 
+def init_userspace(*, include_shell=True):
+    binary = tarfile.TarInfo("bin/busybox")
+    binary.mode = 0o755
+    items = [(binary, b"fixture executable")]
+    for command in ("sh", "mv", "chown", "sysctl") if include_shell else ("mv", "chown", "sysctl"):
+        link = tarfile.TarInfo("bin/" + command)
+        link.type = tarfile.SYMTYPE
+        link.linkname = "busybox"
+        items.append((link, b""))
+    return items
+
+
 class GuestOCI(unittest.TestCase):
-    def build(self, archive, layers, architecture="amd64", image_index=False, *, compressed=True, diff_ids_override=None):
+    def test_init_contract_matches_the_controller_command(self):
+        controller = (distribution.ROOT / "pkg/neonvm/controllers/vm_controller.go").read_text()
+        match = re.search(r"Image:\s+vm\.Spec\.Guest\.RootDisk\.Image,.*?Command:\s+\[\]string\{(.*?)\n\s*\},",
+                          controller, re.DOTALL)
+        self.assertIsNotNone(match)
+        argv = [json.loads(token) for token in re.findall(r'"(?:[^"\\]|\\.)*"', match[1])]
+        self.assertEqual(argv[:2], ["sh", "-c"])
+        commands = tuple(shlex.split(part)[0] for part in "".join(argv[2:]).split("&&"))
+        self.assertEqual(guest_init.ROOT_DISK_INIT, (argv[0], *commands))
+
+    def build(self, archive, layers, architecture="amd64", image_index=False, *, compressed=True, diff_ids_override=None,
+              runtime_config=None):
         def blob(data, media_type=None):
             key = checksum(data)
             append(archive, "blobs/sha256/" + key, data)
@@ -54,7 +81,8 @@ class GuestOCI(unittest.TestCase):
                 collected.append(blob(raw, "application/vnd.oci.image.layer.v1.tar"))
         if diff_ids_override is not None:
             diff_ids = diff_ids_override(diff_ids)
-        config = json_blob({"os": "linux", "architecture": architecture, "rootfs": {"type": "layers", "diff_ids": diff_ids}})
+        config = json_blob({"os": "linux", "architecture": architecture, "rootfs": {"type": "layers", "diff_ids": diff_ids},
+                            "config": runtime_config or {}})
         manifest = json_blob({"config": config, "layers": collected})
         if image_index:
             manifest["platform"] = {"os": "linux", "architecture": architecture}
@@ -74,6 +102,26 @@ class GuestOCI(unittest.TestCase):
         self.assertEqual(value["image_digest"], image)
         self.assertEqual(value["platform_manifest_digest"], platform)
         return value
+
+    def test_normal_release_rejects_missing_or_whiteouted_shell_before_execution(self):
+        expected = checksum(b"independent")
+        artifacts = [("disk.qcow2", DISK), ("vmlinuz", KERNEL_FINAL)]
+        for label, layers in (("missing", [init_userspace(include_shell=False), artifacts]),
+                              ("removed", [init_userspace(), [("bin/.wh.sh", b"")], artifacts])):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "guest.tar"
+                builder = Path(directory) / "builder"
+                plan = Path(directory) / "plan"
+                builder.write_bytes(b"independent")
+                plan.write_bytes(b"independent")
+                with tarfile.open(path, "w:") as archive:
+                    digest, _ = self.build(archive, layers, runtime_config={"Env": ["PATH=/bin"]})
+                with patch.object(guest_init, "run_native_init") as native, patch.object(distribution, "readback_guest_root") as disk:
+                    with self.assertRaisesRegex(ValueError, "root-disk init cannot execute sh"):
+                        distribution.verify_normal_guest_oci(path, digest, checksum(DISK), checksum(KERNEL_FINAL), builder,
+                                                             expected, plan, expected, expected, 17, expected)
+                    native.assert_not_called()
+                    disk.assert_not_called()
 
     def test_final_overlay_selects_kernel_even_when_base_is_readable(self):
         result = self.inspect([("./vmlinuz", KERNEL_FINAL)], image_index=True)
@@ -128,7 +176,8 @@ class GuestOCI(unittest.TestCase):
             path = Path(directory) / "guest.tar"
             with tarfile.open(path, "w:") as archive:
                 image, _ = self.build(archive, [[("disk.qcow2", b"lower-disk"), ("vmlinuz", KERNEL_ORIGINAL)],
-                                                [("disk.qcow2", DISK), ("vmlinuz", KERNEL_FINAL)]])
+                                                init_userspace(), [("disk.qcow2", DISK), ("vmlinuz", KERNEL_FINAL)]],
+                                      runtime_config={"Env": ["PATH=/bin"]})
             builder = Path(directory) / "builder"
             plan = Path(directory) / "plan"
             for item in (builder, plan):
@@ -136,10 +185,20 @@ class GuestOCI(unittest.TestCase):
             args = [path, image, checksum(DISK), checksum(KERNEL_FINAL), builder, expected,
                     plan, expected, expected, 18, expected]
             scratch_paths = []
-            with patch.object(distribution, "readback_guest_root", side_effect=read_disk) as readback:
+            def inspect_init(root, path):
+                self.assertEqual(path, "/bin")
+                self.assertEqual(stat.S_IMODE((root / "bin").stat().st_mode), 0o755)
+                self.assertEqual((root / "bin/sh").resolve().read_bytes(), b"fixture executable")
+                self.assertFalse((root / "disk.qcow2").exists())
+                self.assertFalse((root / "vmlinuz").exists())
+
+            with patch.object(distribution, "readback_guest_root", side_effect=read_disk) as readback, \
+                    patch.object(guest_init, "run_native_init", side_effect=inspect_init) as init:
                 result = distribution.verify_normal_guest_oci(*args)
                 self.assertEqual(result["root"], receipt)
                 self.assertEqual(result["oci"]["image_digest"], image)
+                self.assertTrue(result["oci"]["root_disk_init"]["outer_userspace_executed"])
+                init.assert_called_once()
                 self.assertFalse(scratch_paths[0].exists())
                 inputs = {key: checksum(key.encode()) for key in ("compute_ctl", "neonvmd", "dsga_resource_guard")}
                 with self.assertRaisesRegex(ValueError, "runtime ELF digests differ"):
