@@ -118,7 +118,7 @@ class GuestOCI(unittest.TestCase):
                    "postgres_elf_sha256": expected, "system_manifest_sha256": expected,
                    "native_birth_manifest_sha256": expected}
 
-        def read_disk(disk, scratch, builder, plan, base_sha, major, postgres_sha):
+        def read_disk(disk, scratch, builder, plan, base_sha, major, postgres_sha, **kwargs):
             self.assertEqual(disk.read_bytes(), DISK)
             self.assertEqual((base_sha, major, postgres_sha), (expected, 18, expected))
             scratch_paths.append(scratch)
@@ -157,6 +157,17 @@ class GuestOCI(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Final Guest artifact.*vmlinuz"):
                     distribution.verify_normal_guest_oci(*args)
                 self.assertEqual(readback.call_count, 5)
+                receipt["postgres_major"] = 18
+                args[3] = checksum(KERNEL_FINAL)
+                profile = distribution.COMPACT_KERNEL_PROFILE
+                with self.assertRaisesRegex(ValueError, "requires exact profile and independent ELF"):
+                    distribution.verify_normal_guest_oci(*args, physical_kernel_profile=profile)
+                with self.assertRaisesRegex(ValueError, "System3 kernel differs"):
+                    distribution.verify_normal_guest_oci(*args, runtime_elf_sha256=inputs, physical_kernel_profile=profile)
+                receipt["physical_kernel"] = {"profile_id": profile, "kernel_artifact_sha256": args[3]}
+                result = distribution.verify_normal_guest_oci(*args, runtime_elf_sha256=inputs, physical_kernel_profile=profile)
+                self.assertEqual(result["root"]["physical_kernel"], receipt["physical_kernel"])
+                self.assertEqual(readback.call_args.kwargs, {"physical_kernel_profile": profile})
                 plan.write_bytes(b"changed")
                 with self.assertRaisesRegex(ValueError, "Builder or plan differs"):
                     distribution.verify_normal_guest_oci(*args)

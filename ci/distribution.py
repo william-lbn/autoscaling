@@ -375,7 +375,10 @@ def inspect_guest_oci(archive_path, image_digest, arch, disk_sha256, kernel_sha2
             "rootfs_diff_ids": diff_ids, "assets": history}
 
 
-def readback_guest_root(disk, scratch, builder, plan, base_sha, major, postgres_sha):
+COMPACT_KERNEL_PROFILE = "neon-linux-6.12.26-dsga-compact-fixed-v1"
+
+
+def readback_guest_root(disk, scratch, builder, plan, base_sha, major, postgres_sha, *, physical_kernel_profile=None):
     info = json.loads(subprocess.check_output(["qemu-img", "info", "--output=json", "-f", "qcow2", disk]),
                       object_pairs_hook=unique_object)
     qcow = info["format-specific"]["data"]
@@ -399,17 +402,20 @@ def readback_guest_root(disk, scratch, builder, plan, base_sha, major, postgres_
         f"--normal-base-image-sha={base_sha}", "--normal-ordinary-controls-version=2",
         "--normal-native-birth-version=1", f"--normal-native-pg-major={major}",
         f"--normal-native-postgres-sha256={postgres_sha}",
+        *([f"--normal-physical-kernel-profile={physical_kernel_profile}"] if physical_kernel_profile else []),
     ])
     return json.loads(output, object_pairs_hook=unique_object)
 
 
 def verify_normal_guest_oci(archive, image_digest, disk_sha, kernel_sha, builder, builder_sha,
-                            plan, plan_sha, base_sha, major, postgres_sha, runtime_elf_sha256=None):
+                            plan, plan_sha, base_sha, major, postgres_sha, runtime_elf_sha256=None, *, physical_kernel_profile=None):
     builder, plan = pathlib.Path(builder).resolve(strict=True), pathlib.Path(plan).resolve(strict=True)
     if major not in (17, 18) or not all(HASH.fullmatch(d) for d in (builder_sha, plan_sha, base_sha, postgres_sha)):
         raise ValueError("Normal Guest verification requires PG17 or PG18 and immutable build checksums")
     if sha256(builder) != builder_sha or sha256(plan) != plan_sha:
         raise ValueError("Builder or plan differs from the independent build input")
+    if physical_kernel_profile is not None and (physical_kernel_profile != COMPACT_KERNEL_PROFILE or runtime_elf_sha256 is None):
+        raise ValueError("Explicit Compact kernel requires exact profile and independent ELF inputs")
     if runtime_elf_sha256 is not None:
         # 旧收据可继续检查原闭包。发行模式显式提供三份独立 ELF 摘要，
         # 禁止用部分校验或盘内清单自证同源。
@@ -422,7 +428,8 @@ def verify_normal_guest_oci(archive, image_digest, disk_sha, kernel_sha, builder
         scratch = pathlib.Path(directory)
         disk = scratch / "disk.qcow2"
         oci = inspect_guest_oci(archive, image_digest, "amd64", disk_sha, kernel_sha, disk_output=disk)
-        root = readback_guest_root(disk, scratch, builder, plan, base_sha, major, postgres_sha)
+        profile_args = {"physical_kernel_profile": physical_kernel_profile} if physical_kernel_profile else {}
+        root = readback_guest_root(disk, scratch, builder, plan, base_sha, major, postgres_sha, **profile_args)
     required = {"kind": "normal-guest-root-readback", "protocol_version": 1, "architecture": "linux/amd64",
                 "build_plan_sha256": plan_sha, "base_image_sha256": base_sha,
                 "system_profile": "neon-dsga-normal-system-source-v3",
@@ -432,6 +439,11 @@ def verify_normal_guest_oci(archive, image_digest, disk_sha, kernel_sha, builder
             isinstance(root.get(key), str) and HASH.fullmatch(root[key])
             for key in ("system_manifest_sha256", "native_birth_manifest_sha256"))):
         raise ValueError("Final Guest root receipt differs from the independent build input")
+    if physical_kernel_profile:
+        kernel = root.get("physical_kernel")
+        if (not isinstance(kernel, dict) or kernel.get("profile_id") != physical_kernel_profile
+                or kernel.get("kernel_artifact_sha256") != kernel_sha):
+            raise ValueError("Final Guest System3 kernel differs from the immutable OCI kernel")
     if runtime_elf_sha256 is not None and root.get("runtime_elf_sha256") != runtime_elf_sha256:
         raise ValueError("Final Guest runtime ELF digests differ from the independent build inputs")
     if sha256(builder) != builder_sha or sha256(plan) != plan_sha:
@@ -461,6 +473,7 @@ def main():
     for name in ("builder", "builder-sha256", "plan", "plan-sha256", "base-sha256", "postgres-sha256"):
         normal.add_argument("--" + name, required=True)
     normal.add_argument("--postgres-major", required=True, type=int, choices=[17, 18])
+    normal.add_argument("--physical-kernel-profile", choices=[COMPACT_KERNEL_PROFILE])
     normal.add_argument("--runtime-elf-sha256", type=pathlib.Path,
                         help="JSON with independently built compute_ctl, neonvmd and dsga_resource_guard digests")
     for command in [verify, inspect, aggregate]:
@@ -487,7 +500,8 @@ def main():
                 raise ValueError("Normal Guest runtime ELF input digests are absent")
         value = verify_normal_guest_oci(args.archive, args.image_digest, args.disk_sha256, args.kernel_sha256,
                                         args.builder, args.builder_sha256, args.plan, args.plan_sha256,
-                                        args.base_sha256, args.postgres_major, args.postgres_sha256, runtime)
+                                        args.base_sha256, args.postgres_major, args.postgres_sha256, runtime,
+                                        physical_kernel_profile=args.physical_kernel_profile)
         write_json(args.output, value)
         return
     identity = execution_identity()
