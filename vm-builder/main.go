@@ -196,14 +196,27 @@ type inittabCommand struct {
 	ShellEscapedCommand string
 }
 
+// Compact carries the default ordinary-page helper. HugeTLB keeps its
+// separate ABI2 contract.
+func normalExplicitKernelHelper(profile string, abi uint) bool {
+	switch profile {
+	case resourceguard.CompactFixedV1PhysicalKernelProfileID:
+		return abi == 0
+	case resourceguard.GuestHugePhysicalKernelProfileID:
+		return abi == 2
+	default:
+		return false
+	}
+}
+
 func main() {
 	flag.Parse()
 	if *normalPhysicalKernelProfile != "" &&
-		(*normalPhysicalKernelProfile != resourceguard.GuestHugePhysicalKernelProfileID || *normalManifestRoot == "" ||
-			*normalNativeBirthVersion != 1 || *normalNativeArrayHelperContract != 2 || *normalPrepareConfigsOnly ||
+		(!normalExplicitKernelHelper(*normalPhysicalKernelProfile, *normalNativeArrayHelperContract) || *normalManifestRoot == "" ||
+			*normalNativeBirthVersion != 1 || *normalPrepareConfigsOnly ||
 			*normalPrepareTrustedComputeOnly || *normalOrdinaryInputRoot != "" || *normalOrdinaryPackageLockSHA != "" ||
 			!(*normalReadback || *normalOrdinaryControls == 2)) {
-		log.Fatal("explicit Guest HugeTLB kernel requires isolated System3 root, ordinary2 and helper ABI2")
+		log.Fatal("explicit physical kernel requires isolated System3 root, ordinary2 and its original helper ABI")
 	}
 	if *normalOrdinaryInputRoot != "" || *normalOrdinaryPackageLockSHA != "" {
 		if *normalManifestRoot != "" || *normalReadback || *normalPrepareConfigsOnly || *normalPrepareTrustedComputeOnly || *srcImage != "" || *dstImage != "" || *version {
