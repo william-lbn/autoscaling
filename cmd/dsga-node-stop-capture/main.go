@@ -21,6 +21,7 @@ import (
 	"slices"
 	"time"
 
+	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/hostguard"
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -157,12 +158,11 @@ func snapshot(ctx context.Context, k kubernetes.Interface, c contract) (observed
 	return s, nil
 }
 
-func readNode(ctx context.Context, c contract, first observed) (hostguard.OrdinaryStopProbe, error) {
-	var probe hostguard.OrdinaryStopProbe
+func readNode(ctx context.Context, c contract, first observed) ([]byte, error) {
 	req := map[string]any{"policy": c.Policy, "kubeletPID": c.KubeletPID, "crictl": c.Crictl, "ctr": c.Ctr, "targetPodUID": c.Target.UID, "livePodUID": c.Control.UID, "bootID": first.node.Status.NodeInfo.BootID, "effectiveEndpoint": first.endpoint}
 	data, err := json.Marshal(req)
 	if err != nil {
-		return probe, err
+		return nil, err
 	}
 	const maxAttempts = 3
 	var raw []byte
@@ -176,22 +176,82 @@ func readNode(ctx context.Context, c contract, first observed) (hostguard.Ordina
 		}
 		code := nativeReadFailure(err)
 		if code != retryableNodeReadCode || attempt == maxAttempts || ctx.Err() != nil {
-			return probe, fmt.Errorf("native node capture incomplete (attempt %d, %s): %w", attempt, code, err)
+			return nil, fmt.Errorf("native node capture incomplete (attempt %d, %s): %w", attempt, code, err)
 		}
 	}
-	if len(raw) > 8<<20 {
-		return probe, errors.New("native capture exceeds its bound")
+	if len(raw) > 1<<20 {
+		return nil, errors.New("native capture exceeds its bound")
 	}
-	if err = decode(raw, &probe); err != nil {
+	return raw, nil
+}
+
+func appendAPIFields(data map[string]json.RawMessage, api map[string]any) error {
+	if data == nil {
+		return errors.New("native capture requires an object")
+	}
+	for name, value := range api {
+		if _, found := data[name]; found {
+			return fmt.Errorf("native capture supplied API field %s", name)
+		}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		data[name] = raw
+	}
+	return nil
+}
+
+func completeNativeProbe(raw []byte, a, b *core.Node) (hostguard.OrdinaryStopProbe, error) {
+	var probe hostguard.OrdinaryStopProbe
+	if err := control.ValidateJSON(raw, 1<<20, 65536); err != nil {
+		return probe, err
+	}
+	var native, runtime map[string]json.RawMessage
+	if err := decode(raw, &native); err != nil {
+		return probe, err
+	}
+	if err := decode(native["runtime_identity"], &runtime); err != nil {
+		return probe, fmt.Errorf("missing or invalid native runtime identity: %w", err)
+	}
+	fact := func(n *core.Node) hostguard.OrdinaryStopNodeFacts {
+		return hostguard.OrdinaryStopNodeFacts{Name: n.Name, UID: string(n.UID), BootID: n.Status.NodeInfo.BootID}
+	}
+	if err := appendAPIFields(native, map[string]any{"node_name": a.Name, "node_uid": string(a.UID),
+		"api_node_before": fact(a), "api_node_after": fact(b)}); err != nil {
+		return probe, err
+	}
+	if err := appendAPIFields(runtime, map[string]any{"node_kubelet_before": a.Status.NodeInfo.KubeletVersion,
+		"node_kubelet_after": b.Status.NodeInfo.KubeletVersion, "node_runtime_before": a.Status.NodeInfo.ContainerRuntimeVersion,
+		"node_runtime_after": b.Status.NodeInfo.ContainerRuntimeVersion}); err != nil {
+		return probe, err
+	}
+	packed, err := json.Marshal(runtime)
+	if err != nil {
+		return probe, err
+	}
+	native["runtime_identity"] = packed
+	packed, err = json.Marshal(native)
+	if err != nil {
+		return probe, err
+	}
+	if err := decode(packed, &probe); err != nil {
 		return probe, err
 	}
 	return probe, nil
 }
 
-func join(c contract, a, b observed, p hostguard.OrdinaryStopProbe) (hostguard.OrdinaryStopSource, error) {
+func join(c contract, a, b observed, raw []byte) (hostguard.OrdinaryStopSource, error) {
 	var source hostguard.OrdinaryStopSource
-	if a.facts != b.facts || a.placement != b.placement || a.origin != b.origin || a.endpoint != b.endpoint || a.node.UID != b.node.UID || a.control.UID != b.control.UID || a.node.Status.NodeInfo.BootID != b.node.Status.NodeInfo.BootID || p.RuntimeIdentity == nil || p.RuntimeIdentity.Policy != c.Policy {
+	if a.facts != b.facts || a.placement != b.placement || a.origin != b.origin || a.endpoint != b.endpoint || a.node.UID != b.node.UID || a.control.UID != b.control.UID || a.node.Status.NodeInfo.BootID != b.node.Status.NodeInfo.BootID {
 		return source, errors.New("node, runtime or original Pod changed during capture")
+	}
+	p, err := completeNativeProbe(raw, a.node, b.node)
+	if err != nil {
+		return source, err
+	}
+	if p.RuntimeIdentity == nil || p.RuntimeIdentity.Policy != c.Policy {
+		return source, errors.New("native runtime identity differs from approved policy")
 	}
 	canonical := "containerd://" + p.Live.ContainerID
 	for _, live := range []*core.Pod{a.control, b.control} {
@@ -199,13 +259,6 @@ func join(c contract, a, b observed, p hostguard.OrdinaryStopProbe) (hostguard.O
 			return source, errors.New("running positive control disagrees with CRI")
 		}
 	}
-	fact := func(n *core.Node) hostguard.OrdinaryStopNodeFacts {
-		return hostguard.OrdinaryStopNodeFacts{Name: n.Name, UID: string(n.UID), BootID: n.Status.NodeInfo.BootID}
-	}
-	p.NodeName, p.NodeUID = c.Binding.NodeName, string(c.Binding.NodeUID)
-	p.APINodeBefore, p.APINodeAfter = fact(a.node), fact(b.node)
-	p.RuntimeIdentity.NodeKubeletBefore, p.RuntimeIdentity.NodeKubeletAfter = a.node.Status.NodeInfo.KubeletVersion, b.node.Status.NodeInfo.KubeletVersion
-	p.RuntimeIdentity.NodeRuntimeBefore, p.RuntimeIdentity.NodeRuntimeAfter = a.node.Status.NodeInfo.ContainerRuntimeVersion, b.node.Status.NodeInfo.ContainerRuntimeVersion
 	names := []string{}
 	for _, init := range a.pod.Spec.InitContainers {
 		names = append(names, "init/"+init.Name)
