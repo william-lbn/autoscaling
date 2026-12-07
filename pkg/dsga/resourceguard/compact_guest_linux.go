@@ -1,4 +1,4 @@
-//go:build linux && amd64
+//go:build linux
 
 package resourceguard
 
@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"reflect"
+	"runtime"
 	"strings"
 
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
@@ -118,7 +119,7 @@ func (g *Guard) InspectCompactStartupPhysical(ctx context.Context) (CompactGuest
 // and limits to that transaction. No resource or allocator control is changed.
 func readCompactGuestPhysical(id Identity, policy bootprotocol.CompactBoot, memTotal uint64) (CompactGuestStartup, error) {
 	var guest CompactGuestStartup
-	if os.Getuid() != 0 || os.Geteuid() != 0 || os.Getpagesize() != 4096 || id.Validate() != nil || policy.Validate() != nil {
+	if runtime.GOARCH != "amd64" || os.Getuid() != 0 || os.Geteuid() != 0 || os.Getpagesize() != 4096 || id.Validate() != nil || policy.Validate() != nil {
 		return guest, fmt.Errorf("compact physical source requires original amd64 Guest Root")
 	}
 	paths := []string{"/proc/sys/kernel/osrelease", "/proc/sys/kernel/random/boot_id", "/proc/cmdline",

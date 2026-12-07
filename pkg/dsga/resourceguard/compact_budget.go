@@ -25,6 +25,7 @@ func compactGuardBudget(limits Limits, guest CompactGuestStartup) (uint64, Guest
 		b.NonmovablePresentPages < guest.ManagedNonmovable || b.NonmovablePresentPages > uint64(limits.MemoryMaxBytes)/page ||
 		b.MovablePresentPages < guest.ManagedMovable ||
 		b.PIDHardLimit < 301 || uint64(b.PIDHardLimit) > normalInflightHardTasks ||
+		uint64(limits.PidsMaxTasks) > uint64(b.PIDHardLimit) ||
 		b.PageListHighFraction < 8 || b.MinFreeKiB == 0 || b.WatermarkScale == 0 || b.WatermarkScale > 3000 ||
 		guest.ManagedNonmovable == 0 || guest.ManagedMovable == 0 {
 		return 0, out, fmt.Errorf("compact original kernel capacity, PID or allocator controls differ")

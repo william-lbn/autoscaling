@@ -18,8 +18,11 @@ import (
 	"strings"
 
 	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
+	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
 	"golang.org/x/sys/unix"
 )
+
+const compactHostPhysicalReceiptName = "initial-compact-guest-physical.receipt.json"
 
 type compactInitialHostObservation struct {
 	Memory     bootprotocol.FixedMemoryQMPInputs `json:"memory"`
@@ -186,10 +189,66 @@ func (l *linuxInitialLifecycle) freezeCompactHostObservation(ctx context.Context
 	if err != nil {
 		return err
 	}
-	if _, err := initialBootAppend(s, ref, initialBootCanonicalEvidence(observed)); err != nil {
+	ref, err = initialBootAppend(s, ref, initialBootCanonicalEvidence(observed))
+	if err != nil {
 		return err
 	}
-	return fmt.Errorf("compact Host observation awaits the original compact Guest preboot producer")
+	guestChallenge, err := initialBootChallenge(source, ref)
+	if err != nil {
+		return err
+	}
+	stream, err := openInitialBootChannel(ctx, l.r.engine.dir, process, source)
+	if err != nil {
+		return err
+	}
+	defer stream.close()
+	receipt, err := stream.prepareCompactPhysical(ctx, guestChallenge)
+	if err != nil {
+		return err
+	}
+	refBuild, err := resourceguard.LookupPhysicalKernelBuild(resourceguard.CompactFixedV1PhysicalKernelProfileID)
+	if err != nil || receipt.KernelNotesSHA256 != refBuild.KernelNotesSHA256 {
+		return fmt.Errorf("compact original Guest physical kernel notes differ")
+	}
+	if err := l.recheckInitialAuthority(ctx, source); err != nil {
+		return err
+	}
+	if err := initialBootInstall(s, compactHostPhysicalReceiptName, initialBootCanonical(receipt)); err != nil {
+		return err
+	}
+	return fmt.Errorf("compact physical receipt awaits the original Root role setup and workload admission")
+}
+
+func (c *initialBootChannel) prepareCompactPhysical(ctx context.Context, want bootprotocol.InitialPrebootChallenge) (bootprotocol.CompactGuestPhysicalReceipt, error) {
+	var zero bootprotocol.CompactGuestPhysicalReceipt
+	if c == nil {
+		return zero, fmt.Errorf("original compact boot channel missing")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.source.CompactBoot == nil || !c.challengeMatchesSource(want) {
+		return zero, c.failLocked(fmt.Errorf("original compact Host challenge source differs"))
+	}
+	stop, err := c.beginLocked(ctx, 0)
+	if err != nil {
+		return zero, err
+	}
+	defer stop()
+	if err := bootprotocol.WriteInitialPrebootChallenge(c.conn, want); err != nil {
+		return zero, c.failLocked(err)
+	}
+	got, err := bootprotocol.ReadCompactGuestPhysicalReceipt(c.conn)
+	if err != nil {
+		return zero, c.failLocked(err)
+	}
+	if err := got.MatchChallenge(want); err != nil {
+		return zero, c.failLocked(err)
+	}
+	if err := c.process.checkPeer(&qmpConnection{conn: c.conn}, c.source); err != nil {
+		return zero, c.failLocked(err)
+	}
+	c.closeLocked()
+	return got, nil
 }
 
 func (p *initialBootProcess) compactCgroup() (string, error) {

@@ -17,7 +17,7 @@ func compactBindingSource(t *testing.T) SourceConfig {
 	source.Config.SystemCgroup = true
 	source.Limits = Limits{
 		MemoryMaxBytes: 352 << 20, OutsideUpperBytes: 625 << 20, SystemMemoryMaxBytes: 16 << 20,
-		PidsMaxTasks: 320, AddressSpaceMaxBytes: 768 << 20,
+		PidsMaxTasks: 256, AddressSpaceMaxBytes: 768 << 20,
 		HugePools: []HugePool{{PageSizeKB: 2048}, {PageSizeKB: 1048576}},
 	}
 	source.CompactBoot = &bootprotocol.CompactBoot{ProtocolVersion: 1, MemoryBytes: 1 << 30, CPUMillicores: 500,

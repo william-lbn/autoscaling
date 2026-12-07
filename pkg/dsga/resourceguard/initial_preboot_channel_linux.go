@@ -326,16 +326,22 @@ func initialGuestChannelInputs() (SourceConfig, []byte, map[string][]byte, error
 		}
 		actual[name] = got
 	}
-	plan, e := DeriveRuntimeBootRequirements(raw, actual)
-	if e != nil || !plan.Enabled() {
-		return zero, nil, nil, fmt.Errorf("complete original normal-split source required")
-	}
 	line, e := kernelText("/proc/cmdline")
 	if e != nil {
 		return zero, nil, nil, e
 	}
-	if e = plan.ValidateKernelCommandLine(line); e != nil {
-		return zero, nil, nil, e
+	if s.CompactBoot != nil {
+		if !managedKernelArgs(line) || s.CompactBoot.ValidateKernelCommandLine(line) != nil {
+			return zero, nil, nil, fmt.Errorf("original compact kernel command line differs")
+		}
+	} else {
+		plan, err := DeriveRuntimeBootRequirements(raw, actual)
+		if err != nil || !plan.Enabled() {
+			return zero, nil, nil, fmt.Errorf("complete original normal-split source required")
+		}
+		if err := plan.ValidateKernelCommandLine(line); err != nil {
+			return zero, nil, nil, err
+		}
 	}
 	if _, e = kernelBootstrapNamespaces(); e != nil {
 		return zero, nil, nil, e
@@ -462,9 +468,12 @@ func runInitialBootGuest(ctx context.Context, recoverOriginal bool) error {
 	if e != nil {
 		return e
 	}
-	plan, e := DeriveRuntimeBootRequirements(raw, assets)
-	if e != nil {
-		return e
+	var plan RuntimeBootRequirements
+	if source.CompactBoot == nil {
+		plan, e = DeriveRuntimeBootRequirements(raw, assets)
+		if e != nil {
+			return e
+		}
 	}
 	var port *initialGuestStream
 	for {
@@ -483,6 +492,9 @@ func runInitialBootGuest(ctx context.Context, recoverOriginal bool) error {
 	challenge, e := bootprotocol.ReadInitialPrebootChallenge(port)
 	if e != nil {
 		return e
+	}
+	if source.CompactBoot != nil {
+		return runCompactGuestPhysical(call, port, source, raw, challenge, recoverOriginal)
 	}
 	// 原challenge/ISO/完整预算先核后才建立固定配置/cgroup或任何WAL。
 	if _, e = initialPrebootBindInputs(challenge, raw, assets, source.Config); e != nil {
