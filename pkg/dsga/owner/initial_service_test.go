@@ -547,9 +547,11 @@ func productionInitialServiceWithFixtureHook(t *testing.T, mode string, fixtureH
 		// 仅给测试总期限留余量，生产单轮请求、限流和Lease均不变。
 		deadline = 4 * time.Minute
 	}
-	if actualShrinkRecovery || retainedService {
+	if actualShrinkRecovery || retainedService || mode == "owner-transfer" {
 		// 独立新根串联正常Grow真实前驱及Shrink实际恢复；仅扩大
 		// 整体测试上限，不改生产请求、Kube限流或Lease时限。
+		// 初始 Owner 接管同样经历原 Lease、原 VM 结算与后继完整预算，
+		// Linux race 夹具在四分钟后仍可能处于后继 finalize_budget。
 		deadline = 6 * time.Minute
 	}
 	if strings.Contains(mode, "completed-bound") {

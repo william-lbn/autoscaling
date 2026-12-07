@@ -3,8 +3,8 @@ package owner
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
@@ -56,7 +56,8 @@ func TestIdleRootReadStopsOnPermanentFailureOrLostAuthority(t *testing.T) {
 		require.Equal(t, 1, called)
 	}
 	for _, status := range []int{401, 502, 503, 504} {
-		synctest.Test(t, func(t *testing.T) {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			t.Parallel()
 			calls := 0
 			checks := 0
 			lost := errors.New("original owner moved")
@@ -78,19 +79,25 @@ func TestIdleRootReadStopsOnPermanentFailureOrLostAuthority(t *testing.T) {
 }
 
 func TestIdleRootReadKeepsOriginalTimeBound(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		calls := 0
-		failure := &resourceguard.ClientError{Code: "response_unconfirmed", HTTPStatus: 503}
-		_, err := reobserveIdleRoot(t.Context(), func(ctx context.Context) (idleRootFacts, error) {
-			calls++
-			if calls == 1 {
-				time.Sleep(10 * time.Second)
-			}
-			return idleRootFacts{stage: "root_state_read"}, failure
-		}, func(ctx context.Context) error { return ctx.Err() })
-		require.Error(t, err)
-		require.LessOrEqual(t, time.Since(start), 14*time.Second)
-		require.LessOrEqual(t, calls, 3)
+	t.Parallel()
+	start := time.Now()
+	var firstRead time.Time
+	calls := 0
+	failure := &resourceguard.ClientError{Code: "response_unconfirmed", HTTPStatus: 503}
+	stop := errors.New("end observation after checking the bound")
+	_, err := reobserveIdleRoot(t.Context(), func(context.Context) (idleRootFacts, error) {
+		calls++
+		firstRead = time.Now()
+		// Keep the two possible deadline anchors distinct even on a fast runner.
+		time.Sleep(time.Millisecond)
+		return idleRootFacts{stage: "root_state_read"}, failure
+	}, func(ctx context.Context) error {
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok)
+		require.False(t, deadline.Before(start.Add(14*time.Second)))
+		require.False(t, deadline.After(firstRead.Add(14*time.Second)))
+		return stop
 	})
+	require.ErrorIs(t, err, stop)
+	require.Equal(t, 1, calls)
 }

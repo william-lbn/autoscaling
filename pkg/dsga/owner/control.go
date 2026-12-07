@@ -20,14 +20,16 @@ var ErrControlUnavailable = errors.New("coordination owner or loop unavailable; 
 // State取调用后的原VM持久日志；没有PG/Guest/VM/Host回执时不补造终态。
 // 客户端丢回复必须先读此日志，尤其不能因HTTP错误重新生成Begin身份。
 type CoordinationResult struct {
-	MigrationSource  *MigrationSourcePreflight   `json:"migration_source,omitempty"`
-	RuntimeSelection *runtimeselection.Status    `json:"runtime_selection,omitempty"`
-	ProtocolVersion  uint32                      `json:"protocol_version"`
-	Instance         control.CoordinationBinding `json:"instance"`
-	OwnerEpoch       control.Uint64              `json:"owner_epoch"`
-	Progress         pgexec.Progress             `json:"progress"`
-	Disposition      journal.Disposition         `json:"disposition,omitempty"`
-	State            *journal.Model              `json:"state,omitempty"`
+	Prewarm          *control.PrewarmCheckpoint   `json:"prewarm,omitempty"`
+	PrewarmPlan      *control.PrewarmProviderPlan `json:"prewarm_provider_plan,omitempty"`
+	MigrationSource  *MigrationSourcePreflight    `json:"migration_source,omitempty"`
+	RuntimeSelection *runtimeselection.Status     `json:"runtime_selection,omitempty"`
+	ProtocolVersion  uint32                       `json:"protocol_version"`
+	Instance         control.CoordinationBinding  `json:"instance"`
+	OwnerEpoch       control.Uint64               `json:"owner_epoch"`
+	Progress         pgexec.Progress              `json:"progress"`
+	Disposition      journal.Disposition          `json:"disposition,omitempty"`
+	State            *journal.Model               `json:"state,omitempty"`
 	// 资源状态/来源摘要只用于选择原Root持有；实际修复仍由Root在
 	// 文件锁内重新认证floor/出生/原日志和逐维单调条件。Evidence不证明
 	// GuestReady、完整预算、VM或Host完成，不改变外层业务步骤。
@@ -113,13 +115,25 @@ func (e *ControlEndpoint) Submit(ctx context.Context, command control.Coordinati
 		return empty, ErrLeadershipLost
 	case calls <- call:
 	}
+	return e.awaitControlReply(ctx, call.result)
+}
+
+func (e *ControlEndpoint) awaitControlReply(ctx context.Context, result <-chan controlReply) (CoordinationResult, error) {
+	var empty CoordinationResult
 	select {
-	case reply := <-call.result:
+	case reply := <-result:
 		return reply.value, reply.err
 	case <-ctx.Done():
 		return empty, ctx.Err()
 	case <-e.done:
-		return empty, ErrControlUnavailable
+		// Recovery can queue the last reply and retire its endpoint before the
+		// submitter is scheduled. Preserve the completed reply across that handoff.
+		select {
+		case reply := <-result:
+			return reply.value, reply.err
+		default:
+			return empty, ErrControlUnavailable
+		}
 	case <-e.session.Context().Done():
 		return empty, ErrLeadershipLost
 	}
@@ -206,6 +220,16 @@ func (worker *PGWorker) executeControl(ctx context.Context, command control.Coor
 	callCtx = worker.scopeServiceRecoveryLease(callCtx, command, safetySnapshot)
 	var err error
 	switch command.Action {
+	case control.CoordinationPrewarmProviderPlan:
+		result.PrewarmPlan, err = worker.controlPrewarmProviderPlan(callCtx, safetySnapshot, *command.Key)
+		if err == nil {
+			result.Progress = pgexec.Reconciled
+		}
+	case control.CoordinationStartPrewarm, control.CoordinationStatusPrewarm, control.CoordinationCancelPrewarm:
+		result.Prewarm, err = worker.controlPrewarm(callCtx, safetySnapshot, command.Action, *command.Key)
+		if err == nil {
+			result.Progress = pgexec.Reconciled
+		}
 	case control.CoordinationBeginMigration, control.CoordinationObserveMigrationSource:
 		snapshot, disposition, preflight, migrationErr := worker.controlMigration(callCtx, safetySnapshot, *command.Migration, command.Action == control.CoordinationBeginMigration)
 		result.Disposition, result.MigrationSource, err = disposition, preflight, migrationErr
