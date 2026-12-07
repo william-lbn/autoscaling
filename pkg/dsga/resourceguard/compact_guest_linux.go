@@ -64,11 +64,11 @@ func (g *Guard) InspectCompactStartupPhysical(ctx context.Context) (CompactGuest
 	if !ok {
 		return guest, ErrUnknown
 	}
-	source, _, err := runtimeSource()
+	source, raw, err := runtimeSource()
 	if err != nil || source.CompactBoot == nil || source.Config != g.config {
 		return guest, ErrUnknown
 	}
-	err = g.withRecord(ctx, func(r *record, _ *lockedState) error {
+	err = g.withRecord(ctx, func(r *record, state *lockedState) error {
 		if r.Bootstrap == nil || !r.Bootstrap.Applied || !r.Bootstrap.SystemPlacementObserved ||
 			r.Birth == nil || r.Original != nil || r.Held != nil || sameBootstrapSource(source, r.Bootstrap.Original) != nil {
 			return fmt.Errorf("compact startup requires the original Root with its unchanged bootstrap")
@@ -85,11 +85,15 @@ func (g *Guard) InspectCompactStartupPhysical(ctx context.Context) (CompactGuest
 			if err != nil || !reflect.DeepEqual(limits, source.Limits) {
 				return CompactGuestStartup{}, fmt.Errorf("compact live Guard limits differ from original startup")
 			}
-			split, err := kernel.normalSplitRead()
-			if err != nil || split.Identity != r.Identity || split.Private == nil || split.Arrays == nil {
-				return CompactGuestStartup{}, fmt.Errorf("compact live Guard private and arrays leaves are unavailable")
-			}
 			out, err := readCompactGuestPhysical(r.Identity, *source.CompactBoot, uint64(actual.GuestMemTotalBytes))
+			if err != nil {
+				return CompactGuestStartup{}, err
+			}
+			witness, err := readOriginalCompactPhysicalWitness(state, raw, out)
+			if err != nil {
+				return CompactGuestStartup{}, err
+			}
+			split, err := readOriginalCompactRoleCgroups(state, kernel, raw, r.Identity, witness.PhysicalSHA256, limits)
 			if err != nil {
 				return CompactGuestStartup{}, err
 			}

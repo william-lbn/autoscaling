@@ -120,7 +120,37 @@ func runCompactGuestPhysical(ctx context.Context, stream io.ReadWriter, source S
 	if err := persistCompactPhysicalStage(state, compactGuestPhysicalCommitName, commitRaw, recoverOriginal); err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: compact original Root role setup and workload admission are pending", ErrUnknown)
+	if err := prepareCompactRoleCgroups(ctx, state, kernel, raw, source.Limits, first, receipt, recoverOriginal); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: compact role cgroups await original workload admission", ErrUnknown)
+}
+
+func readOriginalCompactPhysicalWitness(state *lockedState, runtime []byte, guest CompactGuestStartup) (bootprotocol.CompactGuestPhysicalReceipt, error) {
+	var zero bootprotocol.CompactGuestPhysicalReceipt
+	raw, present, err := state.readPhysicalFile(compactGuestPhysicalStateName)
+	if err != nil || !present {
+		return zero, fmt.Errorf("%w: original compact Guest physical witness unavailable", ErrUnknown)
+	}
+	var witness struct {
+		Receipt bootprotocol.CompactGuestPhysicalReceipt `json:"receipt"`
+		Facts   json.RawMessage                          `json:"facts"`
+	}
+	if control.UnmarshalObject(raw, &witness) != nil || witness.Receipt.Challenge.RuntimeSHA256 != physicalDigest(runtime) ||
+		witness.Receipt.GuestBootID != guest.Identity.GuestBootID || witness.Receipt.KernelNotesSHA256 != guest.ObservedNotesSHA256 ||
+		physicalDigest(witness.Facts) != witness.Receipt.PhysicalSHA256 {
+		return zero, fmt.Errorf("%w: original compact Guest physical witness differs", ErrUnknown)
+	}
+	projected, err := compactGuestPhysicalProjection(guest)
+	if err != nil || !bytes.Equal(witness.Facts, projected) {
+		return zero, fmt.Errorf("%w: compact original Guest physical source changed", ErrUnknown)
+	}
+	raw, present, err = state.readPhysicalFile(compactGuestPhysicalCommitName)
+	var commit bootprotocol.CompactHostPhysicalCommit
+	if err != nil || !present || json.Unmarshal(raw, &commit) != nil || commit.MatchReceipt(witness.Receipt) != nil {
+		return zero, fmt.Errorf("%w: original compact Host confirmation unavailable", ErrUnknown)
+	}
+	return witness.Receipt, nil
 }
 
 func persistCompactPhysicalStage(state *lockedState, name string, witness []byte, recoverOriginal bool) error {
