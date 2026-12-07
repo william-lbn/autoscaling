@@ -11,7 +11,13 @@ import (
 
 // IdleServiceDiagnostic仅为当前串行Tick的进程内诊断，不进入WAL或恢复选择。
 // 字段私有且访问器固定白名单，禁止把错误正文、URL、凭据或外部类型名写进日志。
-type IdleServiceDiagnostic struct{ stage, kind string }
+type IdleServiceDiagnostic struct {
+	stage, kind, responsePart string
+	httpStatus                int
+}
+
+func (d IdleServiceDiagnostic) HTTPStatus() int      { return d.httpStatus }
+func (d IdleServiceDiagnostic) ResponsePart() string { return d.responsePart }
 
 func (d IdleServiceDiagnostic) Stage() string {
 	switch d.stage {
@@ -92,7 +98,8 @@ func (w *PGWorker) recordIdleServiceDiagnostic(stage string, err error) {
 	if err == nil || w.idleServiceDiagnostic != nil {
 		return
 	}
-	d := IdleServiceDiagnostic{stage: stage, kind: idleServiceFailureType(err)}
+	status, part := idleRootResponseContext(err)
+	d := IdleServiceDiagnostic{stage: stage, kind: idleServiceFailureType(err), httpStatus: status, responsePart: part}
 	w.idleServiceDiagnostic = &d
 }
 

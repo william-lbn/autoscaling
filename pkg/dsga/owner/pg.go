@@ -59,6 +59,7 @@ type PGWorker struct {
 	suspensionDrain            *control.PreparedResponse
 	safety                     *serviceSafety
 	idleServiceDiagnostic      *IdleServiceDiagnostic
+	idleRootRecovery           *idleRootRecovery
 	automaticDecisions         []AutomaticDecision
 	automaticDecisionSequence  uint64
 	observeAutomaticEvaluation func(AutomaticEvaluation)
@@ -429,6 +430,9 @@ func (worker *PGWorker) Advance(ctx context.Context) (pgexec.Progress, error) {
 	if handled, progress, err := worker.advanceSelectedSuspension(callCtx); handled {
 		return progress, err
 	}
+	if handled, progress, err := worker.advanceIdleRootRecovery(callCtx); handled {
+		return progress, err
+	}
 	if handled, progress, err := worker.advanceServiceSafety(callCtx, ""); handled {
 		return progress, err
 	}
@@ -745,7 +749,11 @@ func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 	if !worker.running.CompareAndSwap(false, true) {
 		return fmt.Errorf("PG worker loop already running")
 	}
-	defer worker.running.Store(false)
+	worker.idleRootRecovery = nil
+	defer func() {
+		worker.idleRootRecovery = nil
+		worker.running.Store(false)
+	}()
 	worker.observeAutomaticEvaluation = options.ObserveAutomaticEvaluation
 	defer func() { worker.observeAutomaticEvaluation = nil }()
 	if worker.resourceOwner != nil {

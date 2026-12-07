@@ -414,10 +414,11 @@ func dsgaOwnerFailureCode(err error) string {
 // dsgaTickDiagnostic只观察原Run串行回调，不改变错误、进度、WAL或重放。
 // 同一固定码/进度连续出现只记一次，恢复后重新计；不格式化外部Error正文。
 type dsgaTickDiagnostic struct {
-	code, progress, idleStage, idleType string
-	automaticSequence                   uint64
-	suspendSource                       string
-	suspendHTTP                         int
+	code, progress, idleStage, idleType, idleResponsePart string
+	idleHTTPStatus                                        int
+	automaticSequence                                     uint64
+	suspendSource                                         string
+	suspendHTTP                                           int
 }
 
 func (d *dsgaTickDiagnostic) observe(logger *zap.Logger, tick owner.Tick) {
@@ -432,12 +433,17 @@ func (d *dsgaTickDiagnostic) observe(logger *zap.Logger, tick owner.Tick) {
 	// 固定叶与最终Err独立：原关闭WAL成功的Recorded/nil同样必须保留触发首因。
 	if tick.IdleService != nil {
 		stage, kind := tick.IdleService.Stage(), tick.IdleService.Type()
-		if stage != d.idleStage || kind != d.idleType {
-			logger.Warn("DSGA idle service source audit failed", zap.String("stage", "idle_service"), zap.String("source_stage", stage), zap.String("source_type", kind))
+		status, part := tick.IdleService.HTTPStatus(), tick.IdleService.ResponsePart()
+		if stage != d.idleStage || kind != d.idleType || status != d.idleHTTPStatus || part != d.idleResponsePart {
+			fields := []zap.Field{zap.String("stage", "idle_service"), zap.String("source_stage", stage), zap.String("source_type", kind)}
+			if status != 0 || part != "" {
+				fields = append(fields, zap.Int("source_http_status", status), zap.String("source_response_part", part))
+			}
+			logger.Warn("DSGA idle service source audit failed", fields...)
 		}
-		d.idleStage, d.idleType = stage, kind
+		d.idleStage, d.idleType, d.idleHTTPStatus, d.idleResponsePart = stage, kind, status, part
 	} else {
-		d.idleStage, d.idleType = "", ""
+		d.idleStage, d.idleType, d.idleHTTPStatus, d.idleResponsePart = "", "", 0, ""
 	}
 	if tick.Err == nil {
 		if d.code != "" {
