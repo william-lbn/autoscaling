@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
+	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 )
 
 // ManagedGuest只用于收紧旧入口，绝不是预算/身份授权。错误和残留原配置均保持
@@ -60,12 +61,13 @@ const (
 // 管理公钥，永远不携带签名seed、TLS私钥或数据库口令。初始资源epoch固定1，
 // 之后由独立于PG boot的资源floor接管，不能在恢复时重造这份初始意图。
 type SourceConfig struct {
-	ProtocolVersion    uint32         `json:"protocol_version"`
-	Config             Config         `json:"config"`
-	IssuerEpoch        control.Uint64 `json:"issuer_epoch"`
-	BudgetCommitmentID string         `json:"budget_commitment_id"`
-	Limits             Limits         `json:"limits"`
-	ControlPublicKey   string         `json:"control_public_key"`
+	ProtocolVersion    uint32                    `json:"protocol_version"`
+	Config             Config                    `json:"config"`
+	IssuerEpoch        control.Uint64            `json:"issuer_epoch"`
+	BudgetCommitmentID string                    `json:"budget_commitment_id"`
+	Limits             Limits                    `json:"limits"`
+	ControlPublicKey   string                    `json:"control_public_key"`
+	CompactBoot        *bootprotocol.CompactBoot `json:"compact_boot,omitempty"`
 }
 
 // RuntimeDocument由可信Controller/Runner从原UID的immutable配置生成，在只读
@@ -91,6 +93,9 @@ func (s SourceConfig) Validate() error {
 		return fmt.Errorf("trusted-controller requires fixed System cgroup")
 	}
 	if err := s.Limits.Validate(); err != nil {
+		return err
+	}
+	if err := s.validateCompactBootPolicy(); err != nil {
 		return err
 	}
 	// 发行配置按64KiB对齐，同时可表示Linux4KiB/64KiB Guest，内核仍读真实页大小。
@@ -149,6 +154,15 @@ func (v *SourceConfig) UnmarshalJSON(data []byte) error {
 	var next plain
 	if err := control.UnmarshalObject(data, &next); err != nil {
 		return err
+	}
+	if next.CompactBoot == nil {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return err
+		}
+		if _, ok := fields["compact_boot"]; ok {
+			return fmt.Errorf("compact boot requires an explicit frozen policy")
+		}
 	}
 	*v = SourceConfig(next)
 	return nil

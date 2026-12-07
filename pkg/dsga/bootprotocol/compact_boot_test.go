@@ -1,0 +1,62 @@
+package bootprotocol
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestCompactHostBinding(t *testing.T) {
+	challenge, memory := fixedGeometryFixture()
+	policy := CompactBoot{ProtocolVersion: 1, MemoryBytes: 1 << 30, CPUMillicores: 500,
+		KernelCoreKiB: 256 << 10, KernelSHA256: challenge.KernelBuildSHA256}
+	online := json.RawMessage(`[{"vcpus-count":1,"qom-path":"/machine/unattached/device[0]"}]`)
+	for _, quota := range []string{"50000 100000\n", "25000 50000"} {
+		if err := policy.MatchHost(challenge, memory, online, quota); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, topology, quota string
+	}{
+		{"hotplug capacity", `[{"vcpus-count":1,"qom-path":"/machine/unattached/device[0]"},{"vcpus-count":1}]`, "50000 100000"},
+		{"not attached", `[{"vcpus-count":1}]`, "50000 100000"},
+		{"unlimited", string(online), "max 100000"},
+		{"duplicate QMP fields", `[{"vcpus-count":1,"vcpus-count":1,"qom-path":"/machine/unattached/device[0]"}]`, "50000 100000"},
+		{"quota drift", string(online), "51000 100000"},
+		{"arithmetic overflow", string(online), "18446744073709551615 18446744073709551615"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := policy.MatchHost(challenge, memory, json.RawMessage(tc.topology), tc.quota); err == nil {
+				t.Fatal("accepted changed original CPU admission")
+			}
+		})
+	}
+	challenge.KernelBuildSHA256 = strings.Repeat("cd", 32)
+	if policy.MatchHost(challenge, memory, online, "50000 100000") == nil {
+		t.Fatal("accepted different kernel artifact")
+	}
+}
+
+func TestCompactGuestZoneBinding(t *testing.T) {
+	const release = "6.12.26-neon-dsga-compact-fixed-v1"
+	challenge, _ := fixedGeometryFixture()
+	policy := CompactBoot{ProtocolVersion: 1, MemoryBytes: 1 << 30, CPUMillicores: 500,
+		KernelCoreKiB: 256 << 10, KernelSHA256: challenge.KernelBuildSHA256}
+	for _, cmdline := range []string{"console=ttyS0 kernelcore=262144K", "kernelcore=262144K console=ttyS0"} {
+		if err := policy.MatchGuestZones(release, policy.KernelSHA256, cmdline, 4096, 66304, 185259, 1030402048); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, cmdline := range []string{
+		"console=ttyS0", "kernelcore=256M", "kernelcore=262144K kernelcore=262144K",
+		"kernelcore=262144K movablecore=765M", "kernelcore=262144K movable-node", "-- kernelcore=262144K",
+	} {
+		if policy.MatchGuestZones(release, policy.KernelSHA256, cmdline, 4096, 66304, 185259, 1030402048) == nil {
+			t.Fatalf("accepted changed zone args %q", cmdline)
+		}
+	}
+	if policy.MatchGuestZones(release, policy.KernelSHA256, "kernelcore=262144K", 4096, 251563, 0, 1030402048) == nil {
+		t.Fatal("accepted missing original movable zone")
+	}
+}

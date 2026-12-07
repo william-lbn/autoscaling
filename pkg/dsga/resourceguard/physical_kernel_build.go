@@ -80,6 +80,8 @@ func LookupPhysicalKernelBuild(profileID string) (PhysicalKernelBuildReference, 
 			KernelConfigSHA256:   "11344757b0f979c7fee35e354bd706616c4283deaa67cc30c50747e4bca855be",
 			KernelNotesSHA256:    "7cf45ced24c800ec8390fc7f04f07b8dc9e73ac0efa4bf8abd11d8513c8eb828",
 		}, nil
+	case CompactFixedV1PhysicalKernelProfileID:
+		return compactFixedKernelBuild(), nil
 	case NormalSplitMetadataV1PhysicalKernelProfileID:
 		// 原6+7缓存基线及独立8patch；58603b实际编译、304d4f隔离KVM元数据机制。
 		return PhysicalKernelBuildReference{

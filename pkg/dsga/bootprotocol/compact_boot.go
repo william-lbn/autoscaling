@@ -1,0 +1,115 @@
+package bootprotocol
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+
+	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
+)
+
+// CompactBoot is part of the immutable Controller resource source. CPU
+// bandwidth is a product entitlement and is independent of the one vCPU
+// used to prove the compact kernel's IRQ and memory limits.
+type CompactBoot struct {
+	ProtocolVersion uint32         `json:"protocol_version"`
+	MemoryBytes     control.Uint64 `json:"memory_bytes"`
+	CPUMillicores   uint32         `json:"cpu_millicores"`
+	KernelCoreKiB   control.Uint64 `json:"kernel_core_kib"`
+	KernelSHA256    string         `json:"kernel_sha256"`
+}
+
+func (p CompactBoot) Validate() error {
+	if p.ProtocolVersion != 1 || !digest(p.KernelSHA256) || p.CPUMillicores == 0 || p.CPUMillicores > 1000 ||
+		p.KernelCoreKiB == 0 || p.KernelCoreKiB%4 != 0 || p.KernelCoreKiB >= p.MemoryBytes/1024 {
+		return fmt.Errorf("invalid original compact kernel, CPU or zone policy")
+	}
+	_, err := InitialMemoryArguments(InitialMemoryFixed, uint64(p.MemoryBytes), uint64(p.MemoryBytes), uint64(p.MemoryBytes))
+	return err
+}
+
+func (p *CompactBoot) UnmarshalJSON(raw []byte) error {
+	type plain CompactBoot
+	var v plain
+	if err := control.UnmarshalObjectBounded(raw, &v, MaxFrameBytes, 32); err != nil {
+		return err
+	}
+	next := CompactBoot(v)
+	if err := next.Validate(); err != nil {
+		return err
+	}
+	*p = next
+	return nil
+}
+
+// MatchHost validates the fixed memory shape and the original Runner's
+// one-vCPU topology and actual Linux cpu.max. The caller must capture all
+// values under the same verified process, cgroup, QMP UUID and Host lease.
+func (p CompactBoot) MatchHost(c InitialPrebootChallenge, memory FixedMemoryQMPInputs, hotpluggableCPUs json.RawMessage, cpuMax string) error {
+	if p.Validate() != nil || c.KernelBuildSHA256 != p.KernelSHA256 || c.OriginalBase != p.MemoryBytes {
+		return fmt.Errorf("original compact startup source differs")
+	}
+	if _, err := DecodeFixedMemoryGeometry(c, memory); err != nil {
+		return err
+	}
+	var topology []struct {
+		Count *uint32 `json:"vcpus-count"`
+		Path  string  `json:"qom-path"`
+	}
+	if control.ValidateJSON(hotpluggableCPUs, MaxFrameBytes, 512) != nil ||
+		json.Unmarshal(hotpluggableCPUs, &topology) != nil || len(topology) != 1 ||
+		topology[0].Count == nil || *topology[0].Count != 1 || !strings.HasPrefix(topology[0].Path, "/machine/") {
+		return fmt.Errorf("original compact QEMU requires exactly one attached vCPU and no addable CPU slot")
+	}
+	words := strings.Fields(cpuMax)
+	if len(words) != 2 {
+		return fmt.Errorf("original compact CPU cgroup lacks an exact quota and period")
+	}
+	quota, quotaErr := strconv.ParseUint(words[0], 10, 64)
+	period, periodErr := strconv.ParseUint(words[1], 10, 64)
+	if quotaErr != nil || periodErr != nil || quota == 0 || period == 0 ||
+		quota > math.MaxUint64/1000 || period > math.MaxUint64/uint64(p.CPUMillicores) ||
+		quota*1000 != period*uint64(p.CPUMillicores) {
+		return fmt.Errorf("original compact CPU cgroup bandwidth differs from the frozen entitlement")
+	}
+	return nil
+}
+
+// MatchGuestZones checks an authenticated snapshot from the original Guest
+// after interpreting its actual kernel command line and managed page zones.
+// This proves a measured partition. The full Guard Outside budget still
+// requires its separate terms, journal identity, and admission transaction.
+func (p CompactBoot) MatchGuestZones(kernelRelease, kernelSHA, cmdline string, pageBytes, managedNonmovable, managedMovable, usableMemoryBytes uint64) error {
+	if p.Validate() != nil || kernelRelease != "6.12.26-neon-dsga-compact-fixed-v1" ||
+		kernelSHA != p.KernelSHA256 || pageBytes != 4096 || strings.ContainsAny(cmdline, "\x00\"'") ||
+		usableMemoryBytes == 0 || usableMemoryBytes > uint64(p.MemoryBytes) ||
+		managedNonmovable == 0 || managedMovable == 0 ||
+		managedNonmovable >= usableMemoryBytes/pageBytes ||
+		managedMovable != usableMemoryBytes/pageBytes-managedNonmovable ||
+		usableMemoryBytes%pageBytes != 0 {
+		return fmt.Errorf("original compact Guest kernel or managed memory zones differ")
+	}
+	wanted := fmt.Sprintf("kernelcore=%dK", p.KernelCoreKiB)
+	seen := false
+	for _, token := range strings.Fields(cmdline) {
+		if token == "--" {
+			return fmt.Errorf("compact boot contains an init argument separator")
+		}
+		key, _, _ := strings.Cut(token, "=")
+		switch strings.ReplaceAll(key, "-", "_") {
+		case "kernelcore":
+			if seen || token != wanted {
+				return fmt.Errorf("original compact kernelcore conflicts with the frozen policy")
+			}
+			seen = true
+		case "movablecore", "movable_node":
+			return fmt.Errorf("compact boot contains a competing zone policy")
+		}
+	}
+	if !seen {
+		return fmt.Errorf("original compact Guest kernelcore is missing")
+	}
+	return nil
+}

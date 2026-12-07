@@ -64,6 +64,9 @@ func DeriveRuntimeBootRequirements(raw []byte, assets map[string][]byte) (Runtim
 	if err != nil {
 		return zero, err
 	}
+	if source.CompactBoot != nil {
+		return zero, ErrCompactBootNeedsOriginalAdmission
+	}
 	expected, err := RenderRuntimePolicyAssets(raw)
 	if err != nil {
 		return zero, err
