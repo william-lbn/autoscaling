@@ -20,6 +20,7 @@ var ErrControlUnavailable = errors.New("coordination owner or loop unavailable; 
 // State取调用后的原VM持久日志；没有PG/Guest/VM/Host回执时不补造终态。
 // 客户端丢回复必须先读此日志，尤其不能因HTTP错误重新生成Begin身份。
 type CoordinationResult struct {
+	Prewarm          *control.PrewarmCheckpoint  `json:"prewarm,omitempty"`
 	MigrationSource  *MigrationSourcePreflight   `json:"migration_source,omitempty"`
 	RuntimeSelection *runtimeselection.Status    `json:"runtime_selection,omitempty"`
 	ProtocolVersion  uint32                      `json:"protocol_version"`
@@ -204,6 +205,11 @@ func (worker *PGWorker) executeControl(ctx context.Context, command control.Coor
 	callCtx = worker.scopeServiceRecoveryLease(callCtx, command, safetySnapshot)
 	var err error
 	switch command.Action {
+	case control.CoordinationStartPrewarm, control.CoordinationStatusPrewarm, control.CoordinationCancelPrewarm:
+		result.Prewarm, err = worker.controlPrewarm(callCtx, safetySnapshot, command.Action, *command.Key)
+		if err == nil {
+			result.Progress = pgexec.Reconciled
+		}
 	case control.CoordinationBeginMigration, control.CoordinationObserveMigrationSource:
 		snapshot, disposition, preflight, migrationErr := worker.controlMigration(callCtx, safetySnapshot, *command.Migration, command.Action == control.CoordinationBeginMigration)
 		result.Disposition, result.MigrationSource, err = disposition, preflight, migrationErr

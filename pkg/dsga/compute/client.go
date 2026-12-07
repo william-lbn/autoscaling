@@ -246,6 +246,10 @@ func (client *Client) prepare(ctx context.Context, path, method string, payload 
 }
 
 func exchange(httpClient *http.Client, request *http.Request, into any) error {
+	return exchangeExpected(httpClient, request, http.StatusOK, into)
+}
+
+func exchangeExpected(httpClient *http.Client, request *http.Request, expectedStatus int, into any) error {
 	if request.Context().Err() != nil {
 		return &CallError{MayHaveExecuted: false, Code: "context_cancelled"}
 	}
@@ -254,7 +258,7 @@ func exchange(httpClient *http.Client, request *http.Request, into any) error {
 		return &CallError{MayHaveExecuted: true, Code: "transport_unconfirmed"}
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode != expectedStatus {
 		return &CallError{MayHaveExecuted: true, Code: "http_unconfirmed"}
 	}
 	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))

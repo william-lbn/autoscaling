@@ -1,0 +1,91 @@
+package journal
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
+	"github.com/neondatabase/autoscaling/pkg/util/patch"
+)
+
+// Prewarm uses the same original VM CAS and Owner. Its independent bounded
+// slot leaves the budget journal encoding usable by existing readers.
+func (snapshot *Snapshot) Prewarm() (*control.PrewarmCheckpoint, error) {
+	if snapshot == nil || snapshot.vm == nil {
+		return nil, fmt.Errorf("prewarm requires the original journal snapshot")
+	}
+	raw, present := snapshot.vm.Annotations[control.PrewarmOwnerAnnotation]
+	if !present {
+		return nil, nil
+	}
+	var stored control.PrewarmCheckpoint
+	if len(raw) > 2048 || control.UnmarshalObject([]byte(raw), &stored) != nil || stored.Validate() != nil ||
+		stored.Incarnation != snapshot.binding.Incarnation || snapshot.model.PGInstance == nil ||
+		stored.Intent.Key.Instance != *snapshot.model.PGInstance || stored.Intent.Key.IssuerEpoch > snapshot.model.Owner.Epoch {
+		return nil, fmt.Errorf("prewarm checkpoint lost its original VM and PG binding")
+	}
+	return &stored, nil
+}
+
+func permitsPrewarmTransition(old *control.PrewarmCheckpoint, next control.PrewarmCheckpoint) bool {
+	if old == nil {
+		return next.Phase == "dispatch_pending"
+	}
+	if next.Intent != old.Intent {
+		before, after := old.Intent.Key, next.Intent.Key
+		return old.Phase == "local_exited" && next.Phase == "dispatch_pending" && before.OperationID != after.OperationID &&
+			(after.IssuerEpoch > before.IssuerEpoch || after.IssuerEpoch == before.IssuerEpoch && after.Revision > before.Revision)
+	}
+	if next.Phase == old.Phase {
+		return true
+	}
+	switch old.Phase {
+	case "dispatch_pending", "admitted", "running":
+		return next.Phase == "local_exited" || next.Phase == "cancel_pending" || next.Phase == "stop_requested" ||
+			old.Phase == "dispatch_pending" && next.Phase == "admitted" || old.Phase != "running" && next.Phase == "running"
+	case "cancel_pending":
+		return next.Phase == "stop_requested" || next.Phase == "local_exited"
+	case "stop_requested":
+		return next.Phase == "local_exited"
+	}
+	return false
+}
+
+func (store *Store) SavePrewarm(ctx context.Context, snapshot *Snapshot, actor Owner, next control.PrewarmCheckpoint) (*Snapshot, error) {
+	if snapshot == nil || snapshot.binding != store.binding || !snapshot.Dispatchable() || next.Validate() != nil ||
+		actor != snapshot.model.Owner || next.Incarnation != snapshot.binding.Incarnation || snapshot.model.PGInstance == nil ||
+		next.Intent.Key.Instance != *snapshot.model.PGInstance || next.Intent.Key.IssuerEpoch > actor.Epoch {
+		return nil, fmt.Errorf("prewarm CAS does not match the original owner snapshot")
+	}
+	old, err := snapshot.Prewarm()
+	if err != nil {
+		return nil, err
+	}
+	if !permitsPrewarmTransition(old, next) || (old == nil || next.Intent != old.Intent) &&
+		(next.Intent.Key.IssuerEpoch != actor.Epoch || snapshot.model.Active != nil || snapshot.model.ServiceClosure != nil ||
+			snapshot.model.MigrationBlocksResources() || snapshot.model.InitialHeld == nil && snapshot.model.BudgetHeld == nil && snapshot.model.CapacityHeld == nil) {
+		return nil, fmt.Errorf("prewarm cannot replace an unconfirmed task or bypass the original budget")
+	}
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return nil, err
+	}
+	main := snapshot.vm.Annotations[control.JournalAnnotation]
+	operations := []patch.Operation{
+		{Op: patch.OpTest, Path: "/metadata/uid", Value: snapshot.vm.UID},
+		{Op: patch.OpTest, Path: "/metadata/resourceVersion", Value: snapshot.vm.ResourceVersion},
+		{Op: patch.OpTest, Path: "/metadata/annotations/" + patch.PathEscape(control.ModeAnnotation), Value: "1:" + store.binding.Incarnation},
+		{Op: patch.OpTest, Path: "/metadata/annotations/" + patch.PathEscape(control.JournalAnnotation), Value: main},
+		{Op: patch.OpAdd, Path: "/metadata/annotations/" + patch.PathEscape(control.PrewarmOwnerAnnotation), Value: string(encoded)},
+	}
+	fresh, err := store.write(ctx, operations, snapshot.model, main)
+	if err != nil {
+		return nil, err
+	}
+	confirmed, err := fresh.Prewarm()
+	if err != nil || confirmed == nil || *confirmed != next {
+		return nil, &UnconfirmedWrite{Err: fmt.Errorf("original prewarm checkpoint is unconfirmed")}
+	}
+	return fresh, nil
+}
