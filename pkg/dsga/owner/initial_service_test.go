@@ -517,6 +517,10 @@ func productionInitialServiceWithFixtureHook(t *testing.T, mode string, fixtureH
 	elector, err := New(coord, store, DefaultOptions())
 	require.NoError(t, err)
 	deadline := 2 * time.Minute
+	if mode == "enforced-budget-recovery-automatic-idle-root" {
+		// Include the authentic bounded failed Root reads and complete recovery.
+		deadline = 4 * time.Minute
+	}
 	if cancelled {
 		// 本组合现在除首次服务、取消回收、后继Grow和下一次Prepare外，
 		// 还会通过正式 ReopenService -> CompleteServiceReopen 完成一次安全恢复。

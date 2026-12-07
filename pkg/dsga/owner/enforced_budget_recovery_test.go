@@ -3,13 +3,16 @@ package owner
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/neondatabase/autoscaling/pkg/dsga/budget"
 	"github.com/neondatabase/autoscaling/pkg/dsga/compute"
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
 	"github.com/neondatabase/autoscaling/pkg/dsga/pgexec"
+	"github.com/neondatabase/autoscaling/pkg/dsga/policy"
 	"github.com/neondatabase/autoscaling/pkg/dsga/vmguard"
 	"github.com/stretchr/testify/require"
 	kubefake "k8s.io/client-go/kubernetes/fake"
@@ -28,11 +31,102 @@ func TestProductionEnforcedBudgetRecoveryHistoryAllowsNewGate(t *testing.T) {
 	productionInitialService(t, "enforced-budget-recovery-new-gate")
 }
 
+func TestProductionSameOwnerIdleRootAutoRecovery(t *testing.T) {
+	productionInitialService(t, "enforced-budget-recovery-automatic-idle-root")
+}
+
+func verifyAutomaticIdleRootRecovery(t *testing.T, ctx context.Context, api *ownerAPI, store *journal.Store,
+	worker *PGWorker, core *kubefake.Clientset, pg *initialServicePG, root *guestRootFixture) {
+	t.Helper()
+	policyInput := automaticConfig(policy.Target{VMMemoryBytes: pg.request.TargetVMMemoryBytes, Buffers: pg.shared().Observed.HighBuffers})
+	policyInput.MinimumVMMemoryBytes = pg.request.TargetVMMemoryBytes
+	policyInput.MaximumVMMemoryBytes = pg.request.TargetVMMemoryBytes
+	policyInput.MaximumSampleGapSeconds = 90
+	require.NoError(t, worker.ConfigureAutomaticMemory(policyInput, core.CoreV1()))
+	before, err := store.Load(ctx)
+	require.NoError(t, err)
+	require.Nil(t, before.State().ServiceClosure)
+	originalObserved := pg.shared().Observed
+	_, _, originalResizes := pg.counts()
+	root.mu.Lock()
+	rootPosts := root.posts
+	root.idleReadPath = "/dsg/v1/resource/state"
+	root.idleReadStatus = http.StatusServiceUnavailable
+	root.idleReadFailures = 20
+	root.mu.Unlock()
+
+	progress, err := worker.Advance(ctx)
+	diagnostic := worker.diagnosticTick(progress, err)
+	require.NoError(t, err)
+	require.Equal(t, pgexec.Recorded, progress)
+	require.NotNil(t, diagnostic.IdleService)
+	require.Equal(t, "root_state_read", diagnostic.IdleService.Stage())
+	require.Equal(t, "resource_response_unconfirmed", diagnostic.IdleService.Type())
+	require.Equal(t, http.StatusServiceUnavailable, diagnostic.IdleService.HTTPStatus())
+	require.Equal(t, "http_status", diagnostic.IdleService.ResponsePart())
+	closed, err := store.Load(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, closed.State().ServiceClosure)
+	require.Equal(t, "idle_source_unconfirmed", closed.State().ServiceClosure.Reason)
+	require.False(t, pg.shared().Observed.AdmissionOpen)
+	require.NotNil(t, worker.idleRootRecovery)
+	require.True(t, worker.idleRootRecovery.matches(closed.State()))
+
+	root.mu.Lock()
+	root.idleReadStatus, root.idleReadFailures = 0, 0
+	root.mu.Unlock()
+	pg.mu.Lock()
+	pg.reopenFixture = &serviceReopenPG{mode: "normal", api: api, root: root}
+	pg.mu.Unlock()
+	timer := time.NewTimer(time.Until(worker.idleRootRecovery.nextRead))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		require.NoError(t, ctx.Err())
+	case <-timer.C:
+	}
+	progress, err = worker.Advance(ctx)
+	require.NoError(t, err)
+	require.Equal(t, pgexec.Recorded, progress)
+	require.Nil(t, worker.idleRootRecovery)
+	after, err := store.Load(ctx)
+	require.NoError(t, err)
+	require.Nil(t, after.State().ServiceClosure)
+	require.NotNil(t, after.State().ServiceLifecycle)
+	require.Equal(t, "serving", after.State().ServiceLifecycle.SafetyStage)
+	require.Equal(t, before.State().Owner, after.State().Owner)
+	require.Equal(t, before.State().PGInstance, after.State().PGInstance)
+	require.Equal(t, before.State().InitialHeld, after.State().InitialHeld)
+	require.Equal(t, before.State().History, after.State().History)
+	require.Nil(t, after.State().Active)
+	observed := pg.shared().Observed
+	require.True(t, observed.AdmissionOpen)
+	require.Equal(t, originalObserved.Instance, observed.Instance)
+	require.Equal(t, originalObserved.CapacityGeneration, observed.CapacityGeneration)
+	require.Equal(t, originalObserved.IssuerFloorEpoch, observed.IssuerFloorEpoch)
+	_, _, laterResizes := pg.counts()
+	require.Equal(t, originalResizes, laterResizes)
+	pg.mu.Lock()
+	opens, renewals := pg.reopenFixture.posts, pg.leaseRenewals
+	pg.mu.Unlock()
+	require.Equal(t, 1, opens)
+	require.Zero(t, renewals)
+	root.mu.Lock()
+	laterRootPosts := root.posts
+	root.mu.Unlock()
+	require.Equal(t, rootPosts, laterRootPosts)
+	t.Log("Root 503 exhausted the original read window; one native reopen restored the same permanent budget, Owner and PG boot")
+}
+
 func verifyEnforcedBudgetRecovery(t *testing.T, ctx context.Context, mode string, f *businessOwnerTransfer,
 	session *Session, resources *ResourceWorker, worker *PGWorker, config compute.Config, core *kubefake.Clientset,
 	source budget.QualificationSource, pg *initialServicePG, root *guestRootFixture, runner *vmguard.Runner) {
 	t.Helper()
 	require.True(t, pg.shared().Observed.AdmissionOpen)
+	if mode == "automatic-idle-root" {
+		verifyAutomaticIdleRootRecovery(t, ctx, f.api, f.store, worker, core, pg, root)
+		return
+	}
 	if mode == "open-takeover" || mode == "open-takeover-source-drift" {
 		verifyOpenBudgetTakeover(t, ctx, mode == "open-takeover-source-drift", f, session, config, core, source, pg, root, runner)
 		return
