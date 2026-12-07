@@ -9,6 +9,7 @@ import (
 	"time"
 
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
+	"github.com/neondatabase/autoscaling/pkg/dsga/budget"
 	"github.com/stretchr/testify/require"
 )
 
@@ -70,6 +71,17 @@ func TestOwnedPrewarmReplaysStatusAfterLostStartAndCancelsOnlyOriginal(t *testin
 		worker, err := session.NewPGWorker(ctx, config)
 		require.NoError(t, err)
 		defer worker.CloseIdleConnections()
+		worker.qualification = &budget.QualificationSource{}
+		snapshot, err := store.Load(ctx)
+		require.NoError(t, err)
+		_, err = worker.controlPrewarm(ctx, snapshot, control.CoordinationStartPrewarm, request.Key)
+		require.ErrorContains(t, err, "requires the Host budget reader")
+		worker.qualification = nil
+		afterDeniedStart, err := store.Load(ctx)
+		require.NoError(t, err)
+		missing, err := afterDeniedStart.Prewarm()
+		require.NoError(t, err)
+		require.Nil(t, missing)
 		raw, err := json.Marshal(original)
 		require.NoError(t, err)
 		api.mu.Lock()

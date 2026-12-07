@@ -28,6 +28,9 @@ func (worker *PGWorker) controlPrewarm(ctx context.Context, snapshot *journal.Sn
 			state.ServiceClosure != nil || current != nil && current.Phase != "local_exited" {
 			return nil, fmt.Errorf("original prewarm cannot start while the owner is busy or unqualified")
 		}
+		if worker.host == nil {
+			return nil, fmt.Errorf("original prewarm requires the Host budget reader")
+		}
 		pg, err := worker.client.Memory(ctx)
 		if err != nil || !pg.Observed.AdmissionOpen || pg.Observed.IssuerFloorEpoch != worker.session.Actor().Epoch {
 			return nil, fmt.Errorf("original PG admission is not confirmed open for prewarm")
@@ -35,6 +38,9 @@ func (worker *PGWorker) controlPrewarm(ctx context.Context, snapshot *journal.Sn
 		origin, err := worker.client.PrewarmOrigin(ctx)
 		if err != nil {
 			return nil, err
+		}
+		if err := worker.host.ConfirmPrewarmBacking(ctx, snapshot, key); err != nil {
+			return nil, fmt.Errorf("original prewarm backing is unconfirmed: %w", err)
 		}
 		current = &control.PrewarmCheckpoint{ProtocolVersion: 1, Incarnation: worker.session.store.Binding().Incarnation,
 			Intent: control.PrewarmIntent{ProtocolVersion: 1, Origin: origin.Origin, Key: key}, Phase: "dispatch_pending"}

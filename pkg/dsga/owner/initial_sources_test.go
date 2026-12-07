@@ -14,6 +14,7 @@ import (
 
 	"github.com/neondatabase/autoscaling/pkg/dsga/budget"
 	"github.com/neondatabase/autoscaling/pkg/dsga/budgetclaims"
+	"github.com/neondatabase/autoscaling/pkg/dsga/hostexec"
 	"github.com/neondatabase/autoscaling/pkg/dsga/hostguard"
 	"github.com/neondatabase/autoscaling/pkg/dsga/vmguard"
 )
@@ -65,6 +66,14 @@ func TestInitialBudgetSourcesRequireOriginalPlacementAndQualification(t *testing
 		i := budget.Initial{ProtocolVersion: 1, VMShrinkPermit: false, Instance: request.Key.Instance, Incarnation: binding().Incarnation, IssuerEpoch: session.Actor().Epoch, Qualification: source, PGAggregate: aggregate, Shared: shared, VMMemoryBytes: 512 << 20, GuestUsableMemoryBytes: 480 << 20, RunnerBirth: q.RunnerBirth, RunnerIdentitySHA256: q.RunnerIdentitySHA256, RunnerPodName: q.RunnerPodName, RunnerPodUID: q.RunnerPodUID, RunnerRestartCount: q.RunnerRestartCount, NodeName: q.NodeName, NodeUID: q.NodeUID, HostProfileID: observed.HostProfileID, HostMemoryBytes: observed.HostMemoryBytes, HostOverheadBytes: observed.HostOverheadBytes, SystemOutsidePG: system, Transition: transition, Safety: safety}
 		require.NoError(t, i.Validate())
 		require.NoError(t, reader.RecheckInitialBudget(ctx, snapshot, i, observed))
+		snapshot, err = store.BindInitialBudget(ctx, snapshot, session.Actor(), i)
+		require.NoError(t, err)
+		prewarmHost, err := hostexec.NewConsumer(store, reader, session.Actor())
+		require.NoError(t, err)
+		require.NoError(t, prewarmHost.ConfirmPrewarmBacking(ctx, snapshot, request.Key))
+		wrongBoot := request.Key
+		wrongBoot.Instance.PGBootID++
+		require.Error(t, prewarmHost.ConfirmPrewarmBacking(ctx, snapshot, wrongBoot))
 		node, err := client.CoreV1().Nodes().Get(ctx, "node-one", metav1.GetOptions{})
 		require.NoError(t, err)
 		pod, err := client.CoreV1().Pods(binding().Namespace).Get(ctx, "runner", metav1.GetOptions{})
@@ -103,6 +112,7 @@ func TestInitialBudgetSourcesRequireOriginalPlacementAndQualification(t *testing
 				require.NoError(t, client.Tracker().Update(core.SchemeGroupVersion.WithResource("configmaps"), changedQ, binding().Namespace))
 				_, err := reader.ReadInitialBudget(ctx, snapshot, i)
 				require.Error(t, err, "声明数字不替代原来源与原Node持有")
+				require.Error(t, prewarmHost.ConfirmPrewarmBacking(ctx, snapshot, request.Key))
 				require.NoError(t, client.Tracker().Update(core.SchemeGroupVersion.WithResource("nodes"), node, ""))
 				require.NoError(t, client.Tracker().Update(core.SchemeGroupVersion.WithResource("pods"), pod, binding().Namespace))
 				require.NoError(t, client.Tracker().Update(core.SchemeGroupVersion.WithResource("configmaps"), qualification, binding().Namespace))
