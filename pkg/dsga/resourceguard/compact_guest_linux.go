@@ -164,7 +164,7 @@ func readCompactGuestPhysical(id Identity, policy bootprotocol.CompactBoot, memT
 		return guest, err
 	}
 	pid, err := readNumber("/proc/sys/kernel/pid_max", false)
-	if err != nil || pid != uint64(hard) || uint64(hard) > normalInflightHardTasks {
+	if err != nil || pid != uint64(hard) || hard != policy.PIDHardLimit {
 		return guest, fmt.Errorf("compact current and hard kernel PID bounds differ")
 	}
 	alloc, err := readCompactAllocator(present, presentMovable, hard)

@@ -36,7 +36,7 @@ func TestCompactQualificationSourceBindsOriginalState(t *testing.T) {
 	ref := compactFixedKernelBuild()
 	guest := CompactGuestStartup{
 		Identity: view.Identity, Kernel: ref, ObservedNotesSHA256: ref.KernelNotesSHA256, PossibleCPUs: 1,
-		UsableMemoryBytes: 1030402048, KernelCommandLine: "kernelcore=196608K", PageBytes: 4096,
+		UsableMemoryBytes: 1030402048, KernelCommandLine: "kernelcore=196608K neonvm.pid_max_limit=301", PageBytes: 4096,
 		ManagedNonmovable: 47000, ManagedMovable: 204563, PrivateMemoryBytes: 32 << 20, ArraysMemoryBytes: 32 << 20,
 		ConfirmedLimits: source.Limits,
 		Physical: CompactPhysicalBounds{NonmovablePresentPages: 50000, MovablePresentPages: 207000,

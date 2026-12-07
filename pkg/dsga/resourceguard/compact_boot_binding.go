@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 
+	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 )
 
@@ -31,7 +32,7 @@ func (s SourceConfig) validateCompactBootPolicy() error {
 	ref := compactFixedKernelBuild()
 	if fixed.Validate() != nil || fixed.KernelSHA256 != ref.KernelArtifactSHA256 ||
 		s.Config.ExecutionModel != TrustedControllerExecutionModel || !s.Config.SystemCgroup ||
-		s.Limits.PidsMaxTasks == 0 || s.Limits.AddressSpaceMaxBytes == 0 {
+		s.Limits.PidsMaxTasks == 0 || s.Limits.PidsMaxTasks > control.Uint64(fixed.PIDHardLimit) || s.Limits.AddressSpaceMaxBytes == 0 {
 		return fmt.Errorf("compact boot requires the frozen kernel and trusted Controller system cgroup")
 	}
 	for _, pool := range s.Limits.HugePools {
@@ -90,6 +91,7 @@ func CheckCompactStartupBinding(runtimeJSON []byte, challenge bootprotocol.Initi
 		guest.Identity.Validate() != nil || guest.Identity.SystemCgroupInode == 0 ||
 		guest.Identity.VMUID != source.Config.VMUID || guest.Identity.ComputeInstanceID != source.Config.ComputeInstanceID ||
 		guest.Kernel != ref || guest.ObservedNotesSHA256 != ref.KernelNotesSHA256 || guest.PossibleCPUs != 1 ||
+		guest.Physical.PIDHardLimit != source.CompactBoot.PIDHardLimit ||
 		!reflect.DeepEqual(guest.ConfirmedLimits, source.Limits) {
 		return fmt.Errorf("compact original Guest Root, exact kernel or CPU identity differs")
 	}

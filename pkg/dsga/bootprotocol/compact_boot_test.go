@@ -9,7 +9,7 @@ import (
 func TestCompactHostBinding(t *testing.T) {
 	challenge, memory := fixedGeometryFixture()
 	policy := CompactBoot{ProtocolVersion: 1, MemoryBytes: 1 << 30, CPUMillicores: 500,
-		KernelCoreKiB: 256 << 10, KernelSHA256: challenge.KernelBuildSHA256}
+		KernelCoreKiB: 256 << 10, KernelSHA256: challenge.KernelBuildSHA256, PIDHardLimit: 301}
 	online := json.RawMessage(`[{"vcpus-count":1,"qom-path":"/machine/unattached/device[0]"}]`)
 	for _, quota := range []string{"50000 100000\n", "25000 50000"} {
 		if err := policy.MatchHost(challenge, memory, online, quota); err != nil {
@@ -42,8 +42,8 @@ func TestCompactGuestZoneBinding(t *testing.T) {
 	const release = "6.12.26-neon-dsga-compact-fixed-v1"
 	challenge, _ := fixedGeometryFixture()
 	policy := CompactBoot{ProtocolVersion: 1, MemoryBytes: 1 << 30, CPUMillicores: 500,
-		KernelCoreKiB: 256 << 10, KernelSHA256: challenge.KernelBuildSHA256}
-	for _, cmdline := range []string{"console=ttyS0 kernelcore=262144K", "kernelcore=262144K console=ttyS0"} {
+		KernelCoreKiB: 256 << 10, KernelSHA256: challenge.KernelBuildSHA256, PIDHardLimit: 301}
+	for _, cmdline := range []string{"console=ttyS0 kernelcore=262144K neonvm.pid_max_limit=301", "kernelcore=262144K neonvm.pid_max_limit=301 console=ttyS0"} {
 		if err := policy.MatchGuestZones(release, policy.KernelSHA256, cmdline, 4096, 66304, 185259, 1030402048); err != nil {
 			t.Fatal(err)
 		}
@@ -51,12 +51,14 @@ func TestCompactGuestZoneBinding(t *testing.T) {
 	for _, cmdline := range []string{
 		"console=ttyS0", "kernelcore=256M", "kernelcore=262144K kernelcore=262144K",
 		"kernelcore=262144K movablecore=765M", "kernelcore=262144K movable-node", "-- kernelcore=262144K",
+		"kernelcore=262144K neonvm.pid_max_limit=512", "kernelcore=262144K neonvm.pid_max_limit=301 neonvm.pid-max-limit=301",
+		"kernelcore=262144K neonvm.pid_max_limit=301 memhp-default-state=online",
 	} {
 		if policy.MatchGuestZones(release, policy.KernelSHA256, cmdline, 4096, 66304, 185259, 1030402048) == nil {
 			t.Fatalf("accepted changed zone args %q", cmdline)
 		}
 	}
-	if policy.MatchGuestZones(release, policy.KernelSHA256, "kernelcore=262144K", 4096, 251563, 0, 1030402048) == nil {
+	if policy.MatchGuestZones(release, policy.KernelSHA256, "kernelcore=262144K neonvm.pid_max_limit=301", 4096, 251563, 0, 1030402048) == nil {
 		t.Fatal("accepted missing original movable zone")
 	}
 }

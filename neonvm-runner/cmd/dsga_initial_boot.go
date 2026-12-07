@@ -18,6 +18,9 @@ func initialBootMemoryArguments(cfg *Config, spec *vmv1.VirtualMachineSpec) ([]s
 	if cfg == nil || spec == nil {
 		return nil, fmt.Errorf("original Runner inputs missing")
 	}
+	if cfg.compactBoot != nil {
+		return cfg.compactBoot.memoryArguments(cfg, spec)
+	}
 	enabled := cfg.runtimeBoot != nil && cfg.runtimeBoot.Enabled()
 	if !enabled {
 		if cfg.initialBootstrap != nil {

@@ -19,10 +19,12 @@ type CompactBoot struct {
 	CPUMillicores   uint32         `json:"cpu_millicores"`
 	KernelCoreKiB   control.Uint64 `json:"kernel_core_kib"`
 	KernelSHA256    string         `json:"kernel_sha256"`
+	PIDHardLimit    uint32         `json:"pid_hard_limit"`
 }
 
 func (p CompactBoot) Validate() error {
 	if p.ProtocolVersion != 1 || !digest(p.KernelSHA256) || p.CPUMillicores == 0 || p.CPUMillicores > 1000 ||
+		p.PIDHardLimit < 301 || p.PIDHardLimit > 512 ||
 		p.KernelCoreKiB == 0 || p.KernelCoreKiB%4 != 0 || p.KernelCoreKiB >= p.MemoryBytes/1024 {
 		return fmt.Errorf("invalid original compact kernel, CPU or zone policy")
 	}
@@ -95,11 +97,14 @@ func (p CompactBoot) MatchGuestZones(kernelRelease, kernelSHA, cmdline string, p
 }
 
 func (p CompactBoot) ValidateKernelCommandLine(cmdline string) error {
-	if p.Validate() != nil || strings.ContainsAny(cmdline, "\x00\"'") {
+	if strings.ContainsAny(cmdline, "\x00\"'") {
 		return fmt.Errorf("invalid original compact policy or kernel command line")
 	}
-	wanted := fmt.Sprintf("kernelcore=%dK", p.KernelCoreKiB)
-	seen := false
+	frozen, err := p.KernelArguments()
+	if err != nil {
+		return err
+	}
+	var seenCore, seenPID bool
 	for _, token := range strings.Fields(cmdline) {
 		if token == "--" {
 			return fmt.Errorf("compact boot contains an init argument separator")
@@ -107,16 +112,29 @@ func (p CompactBoot) ValidateKernelCommandLine(cmdline string) error {
 		key, _, _ := strings.Cut(token, "=")
 		switch strings.ReplaceAll(key, "-", "_") {
 		case "kernelcore":
-			if seen || token != wanted {
+			if seenCore || token != frozen[0] {
 				return fmt.Errorf("original compact kernelcore conflicts with the frozen policy")
 			}
-			seen = true
-		case "movablecore", "movable_node":
+			seenCore = true
+		case "neonvm.pid_max_limit":
+			if seenPID || token != frozen[1] {
+				return fmt.Errorf("original compact hard PID conflicts with the frozen policy")
+			}
+			seenPID = true
+		case "movablecore", "movable_node", "memory_hotplug.online_policy", "memory_hotplug.auto_movable_ratio", "memhp_default_state":
 			return fmt.Errorf("compact boot contains a competing zone policy")
 		}
 	}
-	if !seen {
-		return fmt.Errorf("original compact Guest kernelcore is missing")
+	if !seenCore || !seenPID {
+		return fmt.Errorf("original compact Guest kernelcore or hard PID is missing")
 	}
 	return nil
+}
+
+func (p CompactBoot) KernelArguments() ([]string, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	return []string{fmt.Sprintf("kernelcore=%dK", p.KernelCoreKiB),
+		fmt.Sprintf("neonvm.pid_max_limit=%d", p.PIDHardLimit)}, nil
 }

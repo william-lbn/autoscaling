@@ -16,8 +16,18 @@ func configureRuntimeBootRequirements(cfg *Config, assets map[string][]byte) err
 		return fmt.Errorf("Runner configuration required")
 	}
 	cfg.runtimeBoot = nil
+	cfg.compactBoot = nil
 	cfg.initialBootstrap = nil
 	if len(assets) == 0 {
+		return nil
+	}
+	compact, err := compactRunnerFromAssets(assets)
+	if err != nil {
+		return err
+	}
+	if compact != nil {
+		cfg.compactBoot = compact
+		cfg.initialBootstrap = &vmguard.InitialBootstrapConfig{RuntimeJSON: append([]byte(nil), assets[resourceguard.RuntimeResourceAssetName]...), OriginalBaseBytes: uint64(compact.boot.MemoryBytes)}
 		return nil
 	}
 	plan, err := resourceguard.DeriveRuntimeBootRequirements(assets[resourceguard.RuntimeResourceAssetName], assets)
@@ -41,6 +51,19 @@ func configureRuntimeBootRequirements(cfg *Config, assets map[string][]byte) err
 func checkedRuntimeKernelCmdline(cfg *Config, logger *zap.Logger, spec *vmv1.VirtualMachineSpec, status *vmv1.VirtualMachineStatus, hostname string) (string, error) {
 	if cfg == nil || spec == nil || status == nil {
 		return "", fmt.Errorf("original Runner boot inputs required")
+	}
+	if cfg.compactBoot != nil {
+		if _, err := cfg.compactBoot.memoryArguments(cfg, spec); err != nil {
+			return "", err
+		}
+		if err := cfg.compactBoot.verifyKernel(cfg.kernelPath); err != nil {
+			return "", err
+		}
+		cmdline := makeKernelCmdline(cfg, logger, spec, status, hostname)
+		if err := cfg.compactBoot.boot.ValidateKernelCommandLine(cmdline); err != nil {
+			return "", err
+		}
+		return cmdline, nil
 	}
 	if spec.DSGABootstrap != nil && cfg.runtimeBoot == nil {
 		return "", fmt.Errorf("managed Runner lacks original boot requirements")

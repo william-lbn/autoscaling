@@ -114,6 +114,7 @@ type Config struct {
 	resourceDump     string
 	// 静态启动需求由同份Runtime文档派生；不是已完成的Guest/Host来源。
 	runtimeBoot      *resourceguard.RuntimeBootRequirements
+	compactBoot      *compactRunnerPlan
 	initialBootstrap *vmguard.InitialBootstrapConfig
 	// 仅ready DSGA VM拥有此实例；Kube完整原意图驱动，不能接旧spec/QMP写路径。
 	managedMemory        *vmguard.Runner
@@ -469,6 +470,8 @@ func buildQEMUCmd(
 		if *vmSpec.EnableAcceleration && checkKVM() {
 			logger.Info("using KVM acceleration")
 			qemuCmd = append(qemuCmd, "-enable-kvm")
+		} else if cfg.compactBoot != nil {
+			return nil, fmt.Errorf("compact product startup requires KVM")
 		} else {
 			logger.Warn("not using KVM acceleration")
 		}
@@ -562,7 +565,10 @@ const (
 func makeKernelCmdline(cfg *Config, logger *zap.Logger, vmSpec *vmv1.VirtualMachineSpec, vmStatus *vmv1.VirtualMachineStatus, hostname string) string {
 	cmdlineParts := []string{baseKernelCmdline}
 	// 仅用于收紧Guest旧入口；配置/日志丢失也不退回legacy。标记本身不授权预算。
-	if cfg.runtimeBoot != nil && cfg.runtimeBoot.Enabled() {
+	if cfg.compactBoot != nil {
+		cmdlineParts = append(cmdlineParts, resourceguard.ManagedKernelArg)
+		cmdlineParts = append(cmdlineParts, cfg.compactBoot.kernelArgs...)
+	} else if cfg.runtimeBoot != nil && cfg.runtimeBoot.Enabled() {
 		cmdlineParts = append(cmdlineParts, cfg.runtimeBoot.RequiredKernelArgs()...)
 	} else {
 		if vmSpec.DSGABootstrap != nil {

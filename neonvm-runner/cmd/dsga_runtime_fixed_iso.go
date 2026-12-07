@@ -11,6 +11,10 @@ func fixedRuntimeISOSelected(assets map[string][]byte) (bool, error) {
 	if len(assets) == 0 {
 		return false, nil
 	}
+	compact, e := compactRunnerFromAssets(assets)
+	if e != nil || compact != nil {
+		return compact != nil, e
+	}
 	req, e := resourceguard.DeriveRuntimeBootRequirements(assets[resourceguard.RuntimeResourceAssetName], assets)
 	if e != nil {
 		return false, e
@@ -30,7 +34,7 @@ func validateFixedRuntimeVMSpec(cfg *Config, spec *vmv1.VirtualMachineSpec) erro
 		}
 		return nil
 	}
-	if cfg.runtimeBoot == nil || !cfg.runtimeBoot.Enabled() || spec.DSGABootstrap == nil {
+	if spec.DSGABootstrap == nil || (cfg.compactBoot == nil && (cfg.runtimeBoot == nil || !cfg.runtimeBoot.Enabled())) {
 		return fmt.Errorf("fixed runtime mode has no original managed source")
 	}
 	if len(spec.Guest.Command) != 0 || len(spec.Guest.Args) != 0 || len(spec.Guest.Env) != 0 || len(spec.Disks) != 0 || spec.TLS != nil || spec.InitScript != "" || spec.EnableSSH != nil && *spec.EnableSSH {

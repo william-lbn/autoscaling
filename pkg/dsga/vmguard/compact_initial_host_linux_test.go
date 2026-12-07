@@ -15,10 +15,10 @@ func TestCompactOriginalFixedQEMUArguments(t *testing.T) {
 		RunnerBootID: strings.Repeat("cd", 16), NodeUID: "compact-node",
 		MinimumBytes: 1 << 30, MaximumBytes: 1 << 30, BlockBytes: VirtioBlockBytes}
 	policy := bootprotocol.CompactBoot{ProtocolVersion: 1, MemoryBytes: 1 << 30, CPUMillicores: 500,
-		KernelCoreKiB: 192 << 10, KernelSHA256: strings.Repeat("ab", 32)}
+		KernelCoreKiB: 192 << 10, KernelSHA256: strings.Repeat("ab", 32), PIDHardLimit: 301}
 	const qemu = "/usr/bin/qemu-system-x86_64"
 	valid := []string{qemu, "-m", "size=1024M", "-smp", "cpus=1,maxcpus=1,sockets=1,cores=1,threads=1",
-		"-append", "console=ttyS0 kernelcore=196608K"}
+		"-append", "console=ttyS0 kernelcore=196608K neonvm.pid_max_limit=301"}
 	cmd := &exec.Cmd{Path: qemu, Args: valid}
 	if executable, err := compactInitialBootArgv(cmd, id, policy); executable != qemu || err != nil {
 		t.Fatalf("original fixed arguments: %s %v", executable, err)
