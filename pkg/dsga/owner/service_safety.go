@@ -489,6 +489,7 @@ func (w *PGWorker) advanceServiceSafetySelected(ctx context.Context, replay stri
 	if pending, closing := w.client.PendingAdmission(); pending != nil || closing != nil || w.client.Pending() != nil {
 		return true, pgexec.AwaitingFact, ErrServiceSafety
 	}
+	var idleRootFailure error
 	if err := w.inspectIdleService(ctx, s); !nativeExpired {
 		if lag, ok := err.(*idlePGFenceNeeded); ok {
 			if fenceErr := w.fenceIdlePG(ctx, s, lag.observed); fenceErr != nil {
@@ -503,6 +504,7 @@ func (w *PGWorker) advanceServiceSafetySelected(ctx context.Context, replay stri
 		if w.waitForBudgetRead(s, err) {
 			return true, pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)
 		}
+		idleRootFailure = err
 	}
 	// 来源不可用时仍能独立认证PG的同boot、floor和当前准入代次。只从
 	// 永久预算取ID，不重新承诺/释放；代次耗尽或PG不可达保留安全等待，
@@ -524,6 +526,7 @@ func (w *PGWorker) advanceServiceSafetySelected(ctx context.Context, replay stri
 		// 仍保留原owner与异常事实等待恢复，不将一次拒绝变成反复换主。
 		return true, pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)
 	}
+	w.rememberIdleRootRecovery(s.State(), idleRootFailure)
 	fact, err := w.client.SetAdmission(ctx, dispatch.Request)
 	if err != nil || !fact.Confirms() {
 		return true, pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)

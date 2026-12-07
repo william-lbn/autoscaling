@@ -39,10 +39,11 @@ type guestRootFixture struct {
 	// 确定性重现网络中原Apply先于Cancel获得Root锁，仍由完整原命令核验。
 	beforeCancel func(resourceguard.Command)
 	// 最终准入测试的独立读取/出生竞态钩子；均在fixture锁内访问。
-	afterProcess    func()
-	processOverride *resourceguard.ProcessIdentity
-	idleReadPath    string
-	idleReadStatus  int
+	afterProcess     func()
+	processOverride  *resourceguard.ProcessIdentity
+	idleReadPath     string
+	idleReadStatus   int
+	idleReadFailures int
 }
 
 func guestRoot(t *testing.T, store *journal.Store) (*guestRootFixture, resourceguard.ClientConfig) {
@@ -104,7 +105,12 @@ func guestRoot(t *testing.T, store *journal.Store) (*guestRootFixture, resourceg
 		defer f.mu.Unlock()
 		if f.idleReadStatus != 0 && r.Method == http.MethodGet && r.URL.Path == f.idleReadPath {
 			status := f.idleReadStatus
-			f.idleReadStatus = 0
+			if f.idleReadFailures <= 1 {
+				f.idleReadStatus = 0
+				f.idleReadFailures = 0
+			} else {
+				f.idleReadFailures--
+			}
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
