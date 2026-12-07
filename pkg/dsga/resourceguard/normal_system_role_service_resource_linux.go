@@ -90,8 +90,10 @@ func prepareNormalGuestResourceInstance(parent context.Context, g *Guard, source
 			return nil, err
 		}
 		// 预算恢复失败不签资格，正常PG仍可启动；每个normal请求独立保持Unknown。
-		if budgetErr := g.prepareNormalQuotaBudgetSource(ctx); budgetErr != nil {
-			log.Printf("trusted-controller original normal budget unavailable: %v", budgetErr)
+		if source.CompactBoot == nil {
+			if budgetErr := g.prepareNormalQuotaBudgetSource(ctx); budgetErr != nil {
+				log.Printf("trusted-controller original normal budget unavailable: %v", budgetErr)
+			}
 		}
 	}
 	if err = rootDirectory(filepath.Dir(FixedSocketPath), 0755); err != nil {

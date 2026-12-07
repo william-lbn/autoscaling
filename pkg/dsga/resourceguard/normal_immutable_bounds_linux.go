@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 )
 
@@ -36,6 +37,12 @@ func (k *linuxKernel) normalImmutableBounds(target Limits) error {
 	}
 	if source.Config != k.config {
 		return errors.Join(ErrUnknown, fmt.Errorf("immutable normal original config differs"))
+	}
+	if source.CompactBoot != nil {
+		if !reflect.DeepEqual(target, source.Limits) {
+			return errors.Join(ErrUnknown, fmt.Errorf("compact resource bounds are fixed by original startup"))
+		}
+		return nil
 	}
 	plan, err := DeriveRuntimeBootRequirements(raw, assets)
 	if err != nil || (plan.ProfileID() != NormalSplitV1PhysicalKernelProfileID && !plan.KernelBuildReference().ControlMetadataGuard()) {

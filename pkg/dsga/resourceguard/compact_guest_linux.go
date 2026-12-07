@@ -76,6 +76,9 @@ func (g *Guard) inspectCompactStartupPhysical(ctx context.Context) (CompactGuest
 		}
 		read := func() (CompactGuestStartup, bootprotocol.CompactGuestRootBootstrap, error) {
 			var zero bootprotocol.CompactGuestRootBootstrap
+			if err := checkOriginalCompactKernelRoles(state, source, raw, r.Identity); err != nil {
+				return CompactGuestStartup{}, zero, err
+			}
 			if err := kernel.VerifyProcess(*r.Birth); err != nil {
 				return CompactGuestStartup{}, zero, err
 			}

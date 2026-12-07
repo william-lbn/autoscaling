@@ -53,6 +53,14 @@ func (g *Guard) normalSplitRuntimeInputs(ctx context.Context) (normalSplitInputs
 	if source.Config != g.config {
 		return in, fmt.Errorf("split runtime configuration differs")
 	}
+	if source.CompactBoot != nil {
+		in.source, in.compactRuntime = source, runtimeRaw
+		err = g.withRecord(ctx, func(_ *record, state *lockedState) error {
+			_, err := g.observeCompactNativeRolesLocked(ctx, source, runtimeRaw, state)
+			return err
+		})
+		return in, err
+	}
 	cmdline, err := kernelText("/proc/cmdline")
 	if err != nil {
 		return in, err

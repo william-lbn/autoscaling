@@ -118,12 +118,13 @@ type NormalSplitTopologySnapshot struct {
 	StateInode  control.Uint64   `json:"state_inode"`
 }
 type normalSplitInputs struct {
-	source    SourceConfig
-	sourceRaw []byte
-	policy    NormalSplitTopologyPolicy
-	policyRaw []byte
-	origin    PhysicalKernelOrigin
-	originSHA string
+	compactRuntime []byte
+	source         SourceConfig
+	sourceRaw      []byte
+	policy         NormalSplitTopologyPolicy
+	policyRaw      []byte
+	origin         PhysicalKernelOrigin
+	originSHA      string
 }
 
 func (i normalSplitInputs) validate(c Config) error {
@@ -258,6 +259,12 @@ func (g *Guard) normalSplit(ctx context.Context, in normalSplitInputs, op normal
 
 // 所有写入在同原resource flock内完成；不跨PG RPC、不触旧state.json，不删除任何组。
 func (g *Guard) normalSplitLocked(ctx context.Context, in normalSplitInputs, op normalSplitOperation, s *lockedState) (NormalSplitTopologyResult, error) {
+	if in.compactRuntime != nil {
+		if op != normalSplitObserve {
+			return NormalSplitTopologyResult{}, ErrUnknown
+		}
+		return g.observeCompactNativeRolesLocked(ctx, in.source, in.compactRuntime, s)
+	}
 	var zero NormalSplitTopologyResult
 	unknown := func(err error) (NormalSplitTopologyResult, error) {
 		return zero, fmt.Errorf("%w: split topology: %v", ErrUnknown, err)

@@ -85,6 +85,9 @@ func runCompactGuestPhysical(ctx context.Context, stream io.ReadWriter, source S
 	if err != nil || total > uint64(actual.GuestMemTotalBytes) {
 		return fmt.Errorf("compact Guard budget exceeds actual original Guest usable memory")
 	}
+	if err := prepareCompactKernelRoles(ctx, state, source, raw, id, recoverOriginal); err != nil {
+		return err
+	}
 	first, err := readCompactGuestPhysical(id, *source.CompactBoot, uint64(actual.GuestMemTotalBytes))
 	if err != nil {
 		return err
@@ -143,10 +146,24 @@ func runCompactGuestPhysical(ctx context.Context, stream io.ReadWriter, source S
 	if err != nil {
 		return err
 	}
+	if err := CheckGuest(ctx); err != nil {
+		return err
+	}
+	if err := trustedControllerImageContract(); err != nil {
+		return err
+	}
+	native, pg, err := readNativeBirthOriginalSource()
+	if err != nil {
+		return err
+	}
+	pg.Close()
+	if !reflect.DeepEqual(native.resource, source) || validateNativeArrayHelperPolicy(native.binding.Policy, true) != nil {
+		return fmt.Errorf("compact original Compute and array build contract differs")
+	}
 	if err := bootprotocol.WriteCompactGuestRootBootstrap(stream, bootstrap); err != nil {
 		return fmt.Errorf("%w: Compact original Root bootstrap receipt delivery", ErrUnknown)
 	}
-	return fmt.Errorf("%w: compact original Root bootstrap awaits workload admission", ErrUnknown)
+	return nil
 }
 
 func compactGuestRootBootstrap(ctx context.Context, g *Guard, kernel *linuxKernel, source SourceConfig,

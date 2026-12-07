@@ -349,6 +349,13 @@ func arrayPopulateKernelBuild(c arrayPopulateContext, source SourceConfig, raw [
 	if source.Config.ExecutionModel != TrustedControllerExecutionModel {
 		return zero, ErrUnknown
 	}
+	if source.CompactBoot != nil {
+		ref := compactFixedKernelBuild()
+		if d.ProtocolVersion != 3 || source.CompactBoot.KernelSHA256 != ref.KernelArtifactSHA256 {
+			return zero, fmt.Errorf("original Compact array metadata source differs")
+		}
+		return ref, nil
+	}
 	assets, e := RenderRuntimePolicyAssets(raw)
 	if e != nil {
 		return zero, e

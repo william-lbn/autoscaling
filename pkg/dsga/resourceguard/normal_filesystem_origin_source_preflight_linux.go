@@ -5,6 +5,7 @@ package resourceguard
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 
@@ -29,26 +30,41 @@ func normalFilesystemPreflightSameSuperblockState(config Config) error {
 	if e != nil {
 		return e
 	}
-	requirements, e := DeriveRuntimeBootRequirements(runtimeRaw, func() map[string][]byte {
-		out := map[string][]byte{RuntimeResourceAssetName: runtimeRaw}
-		for k, v := range assets {
-			out[k] = v
+	var requirements RuntimeBootRequirements
+	if source.CompactBoot == nil {
+		requirements, e = DeriveRuntimeBootRequirements(runtimeRaw, func() map[string][]byte {
+			out := map[string][]byte{RuntimeResourceAssetName: runtimeRaw}
+			for k, v := range assets {
+				out[k] = v
+			}
+			return out
+		}())
+		accepted := requirements.Enabled() && requirements.ProfileID() == NormalSplitV1PhysicalKernelProfileID
+		if requirements.KernelBuildReference().ControlMetadataGuard() {
+			family, familyErr := normalInitialWALFamilyForRequirements(requirements)
+			accepted = familyErr == nil && requirements.version == 2 && family == normalInitialWALFamilyKernelPrepV2
 		}
-		return out
-	}())
-	accepted := requirements.Enabled() && requirements.ProfileID() == NormalSplitV1PhysicalKernelProfileID
-	if requirements.KernelBuildReference().ControlMetadataGuard() {
-		family, familyErr := normalInitialWALFamilyForRequirements(requirements)
-		accepted = familyErr == nil && requirements.version == 2 && family == normalInitialWALFamilyKernelPrepV2
-	}
-	if e != nil || !accepted {
-		return fmt.Errorf("same-superblock state needs canonical explicit normal split source")
+		if e != nil || !accepted {
+			return fmt.Errorf("same-superblock state needs canonical explicit normal split source")
+		}
+	} else {
+		var original RuntimeDocument
+		ref := compactFixedKernelBuild()
+		notes, err := physicalKernelNotes()
+		if json.Unmarshal(runtimeRaw, &original) != nil || original.ProtocolVersion != 3 || err != nil ||
+			physicalDigest(notes) != ref.KernelNotesSHA256 || source.CompactBoot.KernelSHA256 != ref.KernelArtifactSHA256 {
+			return fmt.Errorf("same-superblock state needs original complete Compact source")
+		}
 	}
 	cmd, e := kernelText("/proc/cmdline")
 	if e != nil {
 		return e
 	}
-	if e = requirements.ValidateKernelCommandLine(cmd); e != nil {
+	if source.CompactBoot != nil {
+		if !managedKernelArgs(cmd) || source.CompactBoot.ValidateKernelCommandLine(cmd) != nil {
+			return fmt.Errorf("same-superblock compact original kernel policy differs")
+		}
+	} else if e = requirements.ValidateKernelCommandLine(cmd); e != nil {
 		return e
 	}
 	policyRaw, e := nativeBirthReadISO(fixedNativeBirthPolicyPath, 16<<10)
@@ -84,7 +100,11 @@ func normalFilesystemPreflightSameSuperblockState(config Config) error {
 	if e != nil || manifest.ProtocolVersion != 2 && manifest.ProtocolVersion != 3 {
 		return fmt.Errorf("same-superblock state requires original System v2/v3")
 	}
-	if requirements.KernelBuildReference().ControlMetadataGuard() && (manifest.ProtocolVersion != 3 || manifest.Kernel != requirements.KernelBuildReference()) {
+	if source.CompactBoot != nil {
+		if manifest.ProtocolVersion != 3 || manifest.Kernel != compactFixedKernelBuild() {
+			return fmt.Errorf("Compact state requires original fixed-kernel System3 inventory")
+		}
+	} else if requirements.KernelBuildReference().ControlMetadataGuard() && (manifest.ProtocolVersion != 3 || manifest.Kernel != requirements.KernelBuildReference()) {
 		return fmt.Errorf("metadata state requires explicit System3 inventory")
 	}
 	// 原只读完整静态文件/配置清单包含vminit准确字节；不反调Native Birth总入口。
