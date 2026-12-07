@@ -21,7 +21,7 @@ func compactBindingSource(t *testing.T) SourceConfig {
 		HugePools: []HugePool{{PageSizeKB: 2048}, {PageSizeKB: 1048576}},
 	}
 	source.CompactBoot = &bootprotocol.CompactBoot{ProtocolVersion: 1, MemoryBytes: 1 << 30, CPUMillicores: 500,
-		KernelCoreKiB: 256 << 10, KernelSHA256: compactFixedKernelBuild().KernelArtifactSHA256}
+		KernelCoreKiB: 192 << 10, KernelSHA256: compactFixedKernelBuild().KernelArtifactSHA256}
 	return source
 }
 
@@ -107,9 +107,11 @@ func TestCompactStartupRequiresSameOriginalRunnerAndRoot(t *testing.T) {
 		Identity: Identity{VMUID: source.Config.VMUID, ComputeInstanceID: source.Config.ComputeInstanceID,
 			GuestBootID: receipt.GuestBootID, CgroupDevice: 2, CgroupInode: 100, SystemCgroupDevice: 2, SystemCgroupInode: 101},
 		Kernel: compactFixedKernelBuild(), ObservedNotesSHA256: compactFixedKernelBuild().KernelNotesSHA256,
-		KernelCommandLine: "console=ttyS0 kernelcore=262144K", PageBytes: 4096, ManagedNonmovable: 66304, ManagedMovable: 185259,
+		KernelCommandLine: "console=ttyS0 kernelcore=196608K", PageBytes: 4096, ManagedNonmovable: 47000, ManagedMovable: 204563,
 		UsableMemoryBytes: 1030402048, PossibleCPUs: 1, PrivateMemoryBytes: 32 << 20, ArraysMemoryBytes: 32 << 20,
 		ConfirmedLimits: source.Limits,
+		Physical: CompactPhysicalBounds{NonmovablePresentPages: 50000, MovablePresentPages: 207000,
+			PIDHardLimit: 301, PageListHighFraction: 64, MinFreeKiB: 1024, WatermarkScale: 10},
 	}
 	if err := CheckCompactStartupBinding(raw, challenge, memory, cpus, "50000 100000", receipt, guest); err != nil {
 		t.Fatal(err)
@@ -122,7 +124,10 @@ func TestCompactStartupRequiresSameOriginalRunnerAndRoot(t *testing.T) {
 		"reported notes only":    func(s *CompactGuestStartup) { s.ObservedNotesSHA256 = h },
 		"two possible CPUs":      func(s *CompactGuestStartup) { s.PossibleCPUs = 2 },
 		"changed admitted limit": func(s *CompactGuestStartup) { s.ConfirmedLimits.PidsMaxTasks++ },
-		"Normal envelope EOM":    func(s *CompactGuestStartup) { s.ArraysMemoryBytes = 96 << 20 },
+		"Normal envelope EOM":    func(s *CompactGuestStartup) { s.ArraysMemoryBytes = 160 << 20 },
+		"present below managed":  func(s *CompactGuestStartup) { s.Physical.NonmovablePresentPages = 42000 },
+		"present exceeds VM":     func(s *CompactGuestStartup) { s.Physical.MovablePresentPages = 250000 },
+		"unknown allocator":      func(s *CompactGuestStartup) { s.Physical.PageListHighFraction = 0 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			changed := guest
@@ -137,7 +142,14 @@ func TestCompactStartupRequiresSameOriginalRunnerAndRoot(t *testing.T) {
 	}
 	shortOutside := guest.ConfirmedLimits
 	shortOutside.OutsideUpperBytes = 550 << 20
-	if checkCompactBudgetFloors(shortOutside, guest) == nil {
+	if _, _, err := compactGuardBudget(shortOutside, guest); err == nil {
 		t.Fatal("accepted incomplete original Outside budget")
+	}
+	normal, proof, err := compactGuardBudget(guest.ConfirmedLimits, guest)
+	if err != nil || normal != 274006016 || proof.TotalBytes != 582504448 ||
+		proof.KernelAndInitialRootBytes != 409600000 || proof.ConditionalOccupiedBytes != 136785920 ||
+		proof.PCPFreeReserveBytes != 15089664 || proof.WatermarkFreeReserveBytes != 3989504 ||
+		proof.CompactionFreeReserveBytes != 0 {
+		t.Fatalf("unexpected compact original physical terms: normal=%d outside=%+v err=%v", normal, proof, err)
 	}
 }

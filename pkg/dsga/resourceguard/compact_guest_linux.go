@@ -1,0 +1,218 @@
+//go:build linux && amd64
+
+package resourceguard
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"reflect"
+	"strings"
+
+	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
+)
+
+// InspectCompactStartupPhysical reads the original Guard under its resource
+// journal lock. The authenticated caller still joins it to the original
+// Host and publishes only through a Compact-specific admission contract.
+func (g *Guard) InspectCompactStartupPhysical(ctx context.Context) (CompactGuestStartup, error) {
+	var guest CompactGuestStartup
+	if g == nil || ctx == nil || ctx.Err() != nil || g.config.ExecutionModel != TrustedControllerExecutionModel {
+		return guest, ErrUnknown
+	}
+	kernel, ok := g.kernel.(*linuxKernel)
+	if !ok {
+		return guest, ErrUnknown
+	}
+	source, _, err := runtimeSource()
+	if err != nil || source.CompactBoot == nil || source.Config != g.config {
+		return guest, ErrUnknown
+	}
+	err = g.withRecord(ctx, func(r *record, _ *lockedState) error {
+		if r.Bootstrap == nil || !r.Bootstrap.Applied || !r.Bootstrap.SystemPlacementObserved ||
+			r.Birth == nil || r.Original != nil || r.Held != nil || sameBootstrapSource(source, r.Bootstrap.Original) != nil {
+			return fmt.Errorf("compact startup requires the original Root with its unchanged bootstrap")
+		}
+		read := func() (CompactGuestStartup, error) {
+			actual, err := kernel.ReadBounds(r.Identity, source.Limits)
+			if err != nil {
+				return CompactGuestStartup{}, err
+			}
+			limits, err := r.view(actual).ConfirmedLimits()
+			if err != nil || !reflect.DeepEqual(limits, source.Limits) {
+				return CompactGuestStartup{}, fmt.Errorf("compact live Guard limits differ from original startup")
+			}
+			split, err := kernel.normalSplitRead()
+			if err != nil || split.Identity != r.Identity || split.Private == nil || split.Arrays == nil {
+				return CompactGuestStartup{}, fmt.Errorf("compact live Guard private and arrays leaves are unavailable")
+			}
+			out, err := readCompactGuestPhysical(r.Identity, *source.CompactBoot, uint64(actual.GuestMemTotalBytes))
+			if err != nil {
+				return CompactGuestStartup{}, err
+			}
+			out.PrivateMemoryBytes, out.ArraysMemoryBytes = uint64(split.Private.MemoryMaxBytes), uint64(split.Arrays.MemoryMaxBytes)
+			out.ConfirmedLimits = limits
+			if _, _, err := compactGuardBudget(limits, out); err != nil {
+				return CompactGuestStartup{}, err
+			}
+			return out, nil
+		}
+		first, err := read()
+		if err != nil {
+			return err
+		}
+		second, err := read()
+		if err != nil || !reflect.DeepEqual(first, second) {
+			return fmt.Errorf("compact original Guard changed across collection")
+		}
+		guest = first
+		return nil
+	})
+	return guest, err
+}
+
+// readCompactGuestPhysical uses the original root-controlled kernel paths.
+// Its caller holds the original Root transaction and binds the returned boot
+// and limits to that transaction. No resource or allocator control is changed.
+func readCompactGuestPhysical(id Identity, policy bootprotocol.CompactBoot, memTotal uint64) (CompactGuestStartup, error) {
+	var guest CompactGuestStartup
+	if os.Getuid() != 0 || os.Geteuid() != 0 || os.Getpagesize() != 4096 || id.Validate() != nil || policy.Validate() != nil {
+		return guest, fmt.Errorf("compact physical source requires original amd64 Guest Root")
+	}
+	paths := []string{"/proc/sys/kernel/osrelease", "/proc/sys/kernel/random/boot_id", "/proc/cmdline",
+		"/proc/zoneinfo", "/sys/devices/system/cpu/possible", "/proc/swaps"}
+	values := make([]string, len(paths))
+	for i, path := range paths {
+		var err error
+		values[i], err = kernelText(path)
+		if err != nil {
+			return guest, err
+		}
+	}
+	ref := compactFixedKernelBuild()
+	notes, err := physicalKernelNotes()
+	if err != nil {
+		return guest, err
+	}
+	noteSHA := physicalDigest(notes)
+	if values[0] != ref.KernelRelease || values[1] != id.GuestBootID || values[4] != "0" ||
+		strings.Join(strings.Fields(values[5]), " ") != "Filename Type Size Used Priority" || noteSHA != ref.KernelNotesSHA256 {
+		return guest, fmt.Errorf("compact running kernel, boot, CPU or no-swap proof differs")
+	}
+	// An absent compiled-out control is distinct from an unreadable sysfs.
+	if err := compactRequireFS(os.Stat); err != nil {
+		return guest, err
+	}
+	for _, path := range []string{"/sys/devices/system/memory/auto_online_blocks", "/proc/sys/vm/compaction_proactiveness",
+		"/sys/module/virtio_mem", "/sys/kernel/mm/transparent_hugepage", "/sys/kernel/mm/ksm"} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			return guest, fmt.Errorf("compact physical control must be compiled out: %s", path)
+		}
+	}
+	present, presentMovable, low, movable, err := compactZoneAccounting(values[3])
+	if err != nil {
+		return guest, err
+	}
+	if err := policy.MatchGuestZones(ref.KernelRelease, ref.KernelArtifactSHA256, values[2], 4096, low, movable, memTotal); err != nil {
+		return guest, err
+	}
+	hard, err := readPhysicalKernelPIDHardLimit(values[2])
+	if err != nil {
+		return guest, err
+	}
+	pid, err := readNumber("/proc/sys/kernel/pid_max", false)
+	if err != nil || pid != uint64(hard) || uint64(hard) > normalInflightHardTasks {
+		return guest, fmt.Errorf("compact current and hard kernel PID bounds differ")
+	}
+	alloc, err := readCompactAllocator(present, presentMovable, hard)
+	if err != nil {
+		return guest, err
+	}
+	return CompactGuestStartup{
+		Identity: id, Kernel: ref, ObservedNotesSHA256: noteSHA, KernelCommandLine: values[2],
+		PageBytes: 4096, ManagedNonmovable: low, ManagedMovable: movable, UsableMemoryBytes: memTotal,
+		PossibleCPUs: 1, Physical: alloc,
+	}, nil
+}
+
+func readCompactAllocator(present, presentMovable uint64, hard uint32) (CompactPhysicalBounds, error) {
+	var zero CompactPhysicalBounds
+	pcp, err := readNumber("/proc/sys/vm/percpu_pagelist_high_fraction", false)
+	if err != nil || pcp < 8 || pcp > 0x7fffffff {
+		return zero, fmt.Errorf("compact actual PCP high fraction differs")
+	}
+	free, err := readNumber("/proc/sys/vm/min_free_kbytes", false)
+	if err != nil || free == 0 {
+		return zero, fmt.Errorf("compact actual minimum free page input unavailable")
+	}
+	scale, err := readNumber("/proc/sys/vm/watermark_scale_factor", false)
+	if err != nil || scale == 0 || scale > 3000 {
+		return zero, fmt.Errorf("compact actual watermark scale differs")
+	}
+	boost, err := readNumber("/proc/sys/vm/watermark_boost_factor", false)
+	if err != nil || boost != 0 {
+		return zero, fmt.Errorf("compact kernel requires allocator watermark boost disabled")
+	}
+	return CompactPhysicalBounds{present, presentMovable, hard, uint32(pcp), free, uint32(scale)}, nil
+}
+
+func compactZoneAccounting(raw string) (present, presentMovable, low, movable uint64, err error) {
+	zones, err := parsePhysicalZoneInfo(raw)
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
+	presentBytes, err := physicalNonMovable(zones)
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
+	managed := make(map[string]uint64, len(zones))
+	current := ""
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) == 4 && fields[0] == "Node":
+			current = fields[3]
+		case len(fields) != 0 && fields[0] == "managed":
+			if current == "" || len(fields) != 2 {
+				return 0, 0, 0, 0, fmt.Errorf("compact managed pages lack a unique physical zone")
+			}
+			value, err := physicalUint(fields[1])
+			if err != nil {
+				return 0, 0, 0, 0, err
+			}
+			managed[current], current = value, ""
+		}
+	}
+	for _, zone := range zones {
+		n, ok := managed[zone.Name]
+		if !ok || n > uint64(zone.PresentPages) {
+			return 0, 0, 0, 0, fmt.Errorf("compact managed counter missing or exceeds present pages")
+		}
+		if zone.Name == "Movable" {
+			movable = n
+			presentMovable = uint64(zone.PresentPages)
+		} else {
+			low, err = normalInflightSum(low, n)
+			if err != nil {
+				return 0, 0, 0, 0, err
+			}
+		}
+	}
+	if movable == 0 || low == 0 {
+		return 0, 0, 0, 0, fmt.Errorf("compact physical partition needs nonzero managed zones")
+	}
+	return presentBytes / 4096, presentMovable, low, movable, nil
+}
+
+// Enforce the presence of the kernel filesystems before treating absent
+// feature paths as proof that the known Compact kernel compiled them out.
+func compactRequireFS(stat func(string) (fs.FileInfo, error)) error {
+	for _, path := range []string{"/proc/sys/vm", "/sys/devices/system", "/sys/module", "/sys/kernel/mm"} {
+		info, err := stat(path)
+		if err != nil || !info.IsDir() {
+			return fmt.Errorf("compact original kernel filesystem unavailable at %s", path)
+		}
+	}
+	return nil
+}

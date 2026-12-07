@@ -61,13 +61,13 @@ type CompactGuestStartup struct {
 	PrivateMemoryBytes  uint64
 	ArraysMemoryBytes   uint64
 	ConfirmedLimits     Limits
+	Physical            CompactPhysicalBounds
 }
 
 // CheckCompactStartupBinding verifies the original product shape across
-// physical kernel, Runner, CPU bandwidth and Guest Guard. Its arithmetic
-// results are lower bounds and cannot issue a full physical qualification.
-// The caller must authenticate the original Host and Root observations and
-// separately prove the remaining Outside terms before publishing a shape.
+// physical kernel, Runner, CPU bandwidth and Guest Guard. The caller must
+// authenticate the original Host and Root observations and close the
+// remaining workload-role enforcement before publishing a shape.
 func CheckCompactStartupBinding(runtimeJSON []byte, challenge bootprotocol.InitialPrebootChallenge,
 	memory bootprotocol.FixedMemoryQMPInputs, cpuTopology json.RawMessage, cpuMax string,
 	receipt bootprotocol.InitialPrebootReceipt, guest CompactGuestStartup) error {
@@ -98,40 +98,14 @@ func CheckCompactStartupBinding(runtimeJSON []byte, challenge bootprotocol.Initi
 		return err
 	}
 	total, err := source.Limits.TotalUpperBytes()
-	if err != nil || total > guest.UsableMemoryBytes {
+	present, presentErr := normalInflightSum(guest.Physical.NonmovablePresentPages, guest.Physical.MovablePresentPages)
+	if err != nil || total > guest.UsableMemoryBytes || presentErr != nil ||
+		present > uint64(source.CompactBoot.MemoryBytes)/guest.PageBytes {
 		return fmt.Errorf("compact Root limits exceed observed usable Guest memory")
 	}
-	return checkCompactBudgetFloors(source.Limits, guest)
-}
-
-func checkCompactBudgetFloors(limits Limits, guest CompactGuestStartup) error {
 	if guest.PrivateMemoryBytes == 0 || guest.ArraysMemoryBytes == 0 {
 		return fmt.Errorf("compact Guard needs both original Normal leaves")
 	}
-	k, err := normalInflightMultiply(guest.ManagedNonmovable, guest.PageBytes)
-	if err != nil {
-		return err
-	}
-	normal, err := normalInflightSum(guest.PrivateMemoryBytes, guest.ArraysMemoryBytes, k)
-	if err != nil || normal > uint64(limits.MemoryMaxBytes) {
-		return fmt.Errorf("compact Normal budget does not cover its two leaves and force charge")
-	}
-	kernel, err := normalInflightMultiply(k, 2)
-	if err != nil {
-		return err
-	}
-	// MatchHost and Guest prove one possible CPU. Preserve the original
-	// closed IRQ stack ceiling and allocator terms, including this minimum
-	// independent reserve even when migration and compaction are absent.
-	stackBytes := normalInflightIRQStackBytes + normalInflightExceptionStackBytes
-	contexts := (stackBytes+normalInflightPTRegsBytes-1)/normalInflightPTRegsBytes + 3
-	irq, err := normalInflightMultiply(contexts*(normalInflightPagevec+4), guest.PageBytes)
-	if err != nil {
-		return err
-	}
-	outside, err := normalInflightSum(uint64(limits.SystemMemoryMaxBytes), kernel, irq)
-	if err != nil || outside > uint64(limits.OutsideUpperBytes) {
-		return fmt.Errorf("compact Outside budget does not cover original System, kernel/Root and IRQ floors")
-	}
-	return nil
+	_, _, err = compactGuardBudget(source.Limits, guest)
+	return err
 }
