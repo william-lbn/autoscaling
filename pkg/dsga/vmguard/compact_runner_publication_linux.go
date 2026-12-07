@@ -1,0 +1,111 @@
+//go:build linux
+
+package vmguard
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+
+	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
+	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
+	"github.com/neondatabase/autoscaling/pkg/dsga/budget"
+	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
+)
+
+const compactHostCompletionName = "initial-compact-host.complete.json"
+
+func validateCompactBootstrapPublication(birth Birth, ref budget.ObjectRef, proof InitialBootstrapPublication) (compactInitialHostObservation, error) {
+	var observed compactInitialHostObservation
+	if birth.ProtocolVersion != 2 || birth.InitialMode == nil || !birth.InitialMode.FixedMemory ||
+		birth.InitialMode.validate(birth.Identity) != nil || ref.Validate() != nil ||
+		proof.ProtocolVersion != 3 || proof.Scope != compactRunnerPublicationScope ||
+		proof.Compact == nil || len(proof.CompletedEntryJSON) == 0 || len(proof.CompletedEntryJSON) > 16384 ||
+		proof.Completion != (bootprotocol.InitialCompletion{}) {
+		return observed, fmt.Errorf("original fixed Runner completion envelope differs")
+	}
+	var entry initialBootEntry
+	if control.UnmarshalObject(proof.CompletedEntryJSON, &entry) != nil ||
+		!bytes.Equal(initialBootCanonical(entry), proof.CompletedEntryJSON) || entry.ProtocolVersion != 2 ||
+		entry.Scope != initialBootScope || entry.Sequence != 2 || entry.Stage != "base_observed" ||
+		entry.Source.validate() != nil || !initialSourceMatchesMode(entry.Source, birth, ref) ||
+		entry.SourceSHA256 != initialBootSHA(initialBootCanonical(entry.Source)) || !initialBootNonce(entry.Nonce) ||
+		!digestValid(entry.PreviousSHA256) || control.UnmarshalObject(entry.Evidence, &observed) != nil ||
+		!bytes.Equal(initialBootCanonicalEvidence(observed), entry.Evidence) {
+		return compactInitialHostObservation{}, fmt.Errorf("original fixed Runner completion source differs")
+	}
+	source := entry.Source
+	challenge := proof.Compact.Physical.Challenge
+	if challenge.SourceSHA256 != entry.SourceSHA256 || challenge.HostStageSHA256 != initialBootSHA(proof.CompletedEntryJSON) ||
+		challenge.Nonce != entry.Nonce || challenge.Identity != bootprotocol.RunnerIdentity(source.Identity) ||
+		challenge.RuntimeSHA256 != source.RuntimeSHA256 || challenge.ResourceSHA256 != source.ResourceSHA256 ||
+		challenge.ConfigSecretUID != source.ConfigSecretUID || challenge.KernelBuildSHA256 != source.KernelBuildSHA256 ||
+		challenge.OriginalBase != source.OriginalBase || proof.Compact.Root.MatchPhysical(proof.Compact.Physical) != nil {
+		return compactInitialHostObservation{}, fmt.Errorf("original compact Guest Root acknowledgement differs")
+	}
+	build, err := resourceguard.LookupPhysicalKernelBuild(resourceguard.CompactFixedV1PhysicalKernelProfileID)
+	if err != nil || proof.Compact.Physical.KernelNotesSHA256 != build.KernelNotesSHA256 ||
+		observed.Hardware.MaximumVCPUs != 1 || observed.Hardware.SMPArgument != source.SMPArgument ||
+		observed.Hardware.CPUInventorySHA256 != initialBootSHA(observed.CPUs) ||
+		!digestValid(observed.Hardware.PeripheralInventorySHA256) || !digestValid(observed.Hardware.UnattachedInventorySHA256) {
+		return compactInitialHostObservation{}, fmt.Errorf("original compact kernel or Host CPU inventory differs")
+	}
+	if _, err := compactCgroupPath("0::" + observed.CgroupPath); err != nil {
+		return compactInitialHostObservation{}, err
+	}
+	if err := source.CompactBoot.MatchHost(challenge, observed.Memory, observed.CPUs, observed.CPUQuota); err != nil {
+		return compactInitialHostObservation{}, err
+	}
+	return observed, nil
+}
+
+// InspectCompactOriginal is used by the qualification collector only after
+// Reader.Inspect authenticates the Runner's original Owner, Lease and Pod.
+func (p InitialBootstrapPublication) InspectCompactOriginal(birth Birth, ref budget.ObjectRef) (
+	bootprotocol.FixedMemoryQMPInputs, json.RawMessage, string, CompactBootstrapPublication, error) {
+	observed, err := validateCompactBootstrapPublication(birth, ref, p)
+	if err != nil {
+		return bootprotocol.FixedMemoryQMPInputs{}, nil, "", CompactBootstrapPublication{}, err
+	}
+	return observed.Memory, observed.CPUs, observed.CPUQuota, *p.Compact, nil
+}
+
+func (l *linuxInitialLifecycle) compactGateLocked(state *lockedState, proof *InitialBootstrapPublication, entries []initialBootEntry) error {
+	if len(entries) != 2 || !bytes.Equal(initialBootCanonical(entries[1]), proof.CompletedEntryJSON) {
+		return fmt.Errorf("original compact Host witness changed")
+	}
+	for _, witness := range []struct {
+		name string
+		raw  []byte
+	}{
+		{compactHostPhysicalReceiptName, initialBootCanonical(proof.Compact.Physical)},
+		{compactHostRootBootstrapName, initialBootCanonical(proof.Compact.Root)},
+		{compactHostCompletionName, initialBootCanonical(proof)},
+	} {
+		got, err := initialBootReadFile(state, witness.name)
+		if err != nil || !bytes.Equal(got, witness.raw) {
+			return fmt.Errorf("original compact completion file changed: %s", witness.name)
+		}
+	}
+	return validateInitialLifecyclePublication(l.r.birth, l.r.engine.binding, *proof)
+}
+
+func (l *linuxInitialLifecycle) readCurrentCompact(ctx context.Context, source initialBootSource, process *initialBootProcess) (Observation, error) {
+	l.mu.Lock()
+	ready := l.ready
+	l.mu.Unlock()
+	if ready == nil || ready.Compact == nil {
+		return Observation{}, errInitialBootUnavailable
+	}
+	proof := ready.Compact.Physical.Challenge
+	current, err := l.readCompactHostQMP(ctx, source, process, proof)
+	if err != nil {
+		return Observation{}, err
+	}
+	frozen, err := validateCompactBootstrapPublication(l.r.birth, l.r.engine.binding, *ready)
+	if err != nil || frozen.CgroupPath != current.CgroupPath || frozen.Hardware != current.Hardware {
+		return Observation{}, fmt.Errorf("live compact QEMU source changed since original Root bootstrap")
+	}
+	return Observation{source.OriginalBase, source.OriginalBase}, nil
+}

@@ -119,16 +119,7 @@ type InitialBootstrapPublication struct {
 	Scope              string                         `json:"scope"`
 	CompletedEntryJSON []byte                         `json:"completed_entry_json"`
 	Completion         bootprotocol.InitialCompletion `json:"completion"`
-}
-
-func (p *InitialBootstrapPublication) UnmarshalJSON(raw []byte) error {
-	type plain InitialBootstrapPublication
-	var next plain
-	if e := control.UnmarshalObjectBounded(raw, &next, 32*1024, 4096); e != nil {
-		return e
-	}
-	*p = InitialBootstrapPublication(next)
-	return nil
+	Compact            *CompactBootstrapPublication   `json:"compact,omitempty"`
 }
 
 type initialLifecycle interface {

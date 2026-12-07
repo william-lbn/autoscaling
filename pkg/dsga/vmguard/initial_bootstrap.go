@@ -159,7 +159,7 @@ func initialBootInstallSync(s *lockedState, name string, raw []byte, syncIO init
 	if syncIO == nil || len(raw) == 0 || len(raw) > 16384 {
 		return fmt.Errorf("initial stage exceeds bound or sync implementation missing")
 	}
-	allowed := name == compactHostPhysicalReceiptName || name == compactHostRootBootstrapName
+	allowed := name == compactHostPhysicalReceiptName || name == compactHostRootBootstrapName || name == compactHostCompletionName
 	for i := range initialBootStages {
 		if name == initialBootFile(i) {
 			allowed = true

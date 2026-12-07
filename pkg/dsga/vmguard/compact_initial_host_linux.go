@@ -50,6 +50,19 @@ func (l *linuxInitialLifecycle) observeCompactInitialHost(ctx context.Context, s
 	if err := l.recheckInitialAuthority(ctx, source); err != nil {
 		return out, err
 	}
+	out, err := l.readCompactHostQMP(ctx, source, process, challenge)
+	if err != nil {
+		return compactInitialHostObservation{}, err
+	}
+	if err := l.recheckInitialAuthority(ctx, source); err != nil {
+		return compactInitialHostObservation{}, err
+	}
+	return out, nil
+}
+
+func (l *linuxInitialLifecycle) readCompactHostQMP(ctx context.Context, source initialBootSource,
+	process *initialBootProcess, challenge bootprotocol.InitialPrebootChallenge) (compactInitialHostObservation, error) {
+	var out compactInitialHostObservation
 	connection, err := l.q.connect(ctx)
 	if err != nil {
 		return out, err
@@ -105,9 +118,6 @@ func (l *linuxInitialLifecycle) observeCompactInitialHost(ctx context.Context, s
 		return compactInitialHostObservation{}, fmt.Errorf("original compact QEMU CPU quota changed")
 	}
 	if err := process.checkPeer(connection, source); err != nil {
-		return compactInitialHostObservation{}, err
-	}
-	if err := l.recheckInitialAuthority(ctx, source); err != nil {
 		return compactInitialHostObservation{}, err
 	}
 	return out, nil
@@ -235,7 +245,25 @@ func (l *linuxInitialLifecycle) freezeCompactHostObservation(ctx context.Context
 	if err := initialBootInstall(s, compactHostRootBootstrapName, initialBootCanonical(root)); err != nil {
 		return err
 	}
-	return fmt.Errorf("compact original Root bootstrap awaits workload admission")
+	base, err := initialBootReadFile(s, initialBootFile(1))
+	if err != nil {
+		return err
+	}
+	if len(base) == 0 {
+		return fmt.Errorf("original compact base observation missing")
+	}
+	proof := &InitialBootstrapPublication{ProtocolVersion: 3, Scope: compactRunnerPublicationScope, CompletedEntryJSON: base,
+		Compact: &CompactBootstrapPublication{Physical: receipt, Root: root}}
+	if _, err := validateCompactBootstrapPublication(l.r.birth, l.r.engine.binding, *proof); err != nil {
+		return err
+	}
+	if err := initialBootInstall(s, compactHostCompletionName, initialBootCanonical(proof)); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	l.ready = proof
+	l.mu.Unlock()
+	return nil
 }
 
 func (c *initialBootChannel) prepareCompactPhysical(ctx context.Context, want bootprotocol.InitialPrebootChallenge) (bootprotocol.CompactGuestPhysicalReceipt, error) {

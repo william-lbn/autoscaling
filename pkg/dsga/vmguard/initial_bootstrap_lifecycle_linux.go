@@ -475,6 +475,9 @@ func (l *linuxInitialLifecycle) gateLocked(s *lockedState) error {
 	if e != nil {
 		return e
 	}
+	if ready.Compact != nil {
+		return l.compactGateLocked(s, ready, entries)
+	}
 	if len(entries) != len(initialBootStages) || !bytes.Equal(initialBootCanonical(entries[len(entries)-1]), ready.CompletedEntryJSON) {
 		return fmt.Errorf("current original initial completion WAL changed")
 	}
@@ -503,6 +506,10 @@ func (l *linuxInitialLifecycle) publication(s *lockedState) (*InitialBootstrapPu
 	defer l.mu.Unlock()
 	v := *l.ready
 	v.CompletedEntryJSON = append([]byte(nil), v.CompletedEntryJSON...)
+	if v.Compact != nil {
+		compact := *v.Compact
+		v.Compact = &compact
+	}
 	return &v, nil
 }
 
@@ -533,6 +540,9 @@ func (l *linuxInitialLifecycle) Read(ctx context.Context) (Observation, error) {
 	if e != nil {
 		return Observation{}, e
 	}
+	if source.CompactBoot != nil {
+		return l.readCurrentCompact(ctx, source, p)
+	}
 	v, e := (&initialBaseQMP{source: source, q: l.q, process: p}).inspect(ctx)
 	if e != nil {
 		return Observation{}, e
@@ -555,6 +565,9 @@ func (l *linuxInitialLifecycle) Set(ctx context.Context, target control.Uint64) 
 	}
 	if e := l.hostBackingRuntimeGate(ctx); e != nil {
 		return &notSentError{e}
+	}
+	if source.CompactBoot != nil {
+		return &notSentError{fmt.Errorf("original compact geometry is fixed")}
 	}
 	offset, e := initialBootTargetOffset(source, target)
 	if e != nil {
@@ -587,6 +600,13 @@ func (l *linuxInitialLifecycle) Set(ctx context.Context, target control.Uint64) 
 	return e
 }
 func validateInitialLifecyclePublication(birth Birth, ref budget.ObjectRef, proof InitialBootstrapPublication) error {
+	if proof.ProtocolVersion == 3 || proof.Compact != nil {
+		_, err := validateCompactBootstrapPublication(birth, ref, proof)
+		return err
+	}
+	if birth.InitialMode != nil && birth.InitialMode.FixedMemory {
+		return fmt.Errorf("fixed Runner cannot publish a dynamic completion")
+	}
 	if birth.ProtocolVersion != 2 || birth.InitialMode == nil || birth.InitialMode.validate(birth.Identity) != nil || ref.Validate() != nil || proof.ProtocolVersion != 2 || proof.Scope != initialBootScope || len(proof.CompletedEntryJSON) == 0 || len(proof.CompletedEntryJSON) > 16384 {
 		return fmt.Errorf("initial publication lacks explicit original mode")
 	}
