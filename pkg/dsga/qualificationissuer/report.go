@@ -14,6 +14,7 @@ import (
 	"github.com/neondatabase/autoscaling/pkg/dsga/hostguard"
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
 	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
+	"github.com/neondatabase/autoscaling/pkg/dsga/vmguard"
 )
 
 const (
@@ -91,8 +92,8 @@ type Report struct {
 
 func (r Report) Validate() error {
 	if (r.ProtocolVersion == 4) != (r.GuestHugeHostSHA256 != "") ||
-		(r.GuestArtifactSHA256 != "" && ((r.ProtocolVersion != 2 && r.ProtocolVersion != 3 && r.ProtocolVersion != 4) ||
-			(r.Scope != KubernetesBudgetReportScope && r.Scope != AllocationReportScope && r.Scope != guestHugeReportScope) || !validSHA(r.GuestArtifactSHA256))) {
+		(r.GuestArtifactSHA256 != "" && ((r.ProtocolVersion != 2 && r.ProtocolVersion != 3 && r.ProtocolVersion != 4 && r.ProtocolVersion != compactReportVersion) ||
+			(r.Scope != KubernetesBudgetReportScope && r.Scope != AllocationReportScope && r.Scope != guestHugeReportScope && r.Scope != compactReportScope) || !validSHA(r.GuestArtifactSHA256))) {
 		return fmt.Errorf("original Guest artifact requires versioned Kubernetes budget report")
 	}
 	if r.Qualification.Validate() != nil || control.ValidateID(r.ConfigSecretUID, "original config Secret UID") != nil || !validSHA(r.ResourceSourceSHA256) || !validSHA(r.LinuxArtifactSHA256) || !validSHA(r.ContinuousArtifactSHA256) || r.HostBinding.Validate() != nil || !validSHA(r.HostProfileSHA256) || r.HostSystemBytes == 0 || r.HostBinding.NodeName != r.Qualification.NodeName || string(r.HostBinding.NodeUID) != r.Qualification.NodeUID {
@@ -103,7 +104,11 @@ func (r Report) Validate() error {
 		if r.Scope != ReportScope || r.HostKubernetesBudget != nil || r.AllocationQualification != nil {
 			return fmt.Errorf("legacy report cannot change Host proof semantics")
 		}
-	case 2, 4:
+	case 2, 4, compactReportVersion:
+		if r.ProtocolVersion == compactReportVersion && (r.Scope != compactReportScope || !validSHA(r.GuestArtifactSHA256) ||
+			len(r.Qualification.Targets) != 1 || r.HostKubernetesBudget == nil || r.HostKubernetesBudget.ProtocolVersion != 2) {
+			return fmt.Errorf("Compact report requires one fixed target, original Guest and CPU-accounted Host")
+		}
 		if r.ProtocolVersion == 4 && (!validSHA(r.GuestHugeHostSHA256) || !validSHA(r.GuestArtifactSHA256)) {
 			return fmt.Errorf("original Guest and independent Host receipts required")
 		}
@@ -177,6 +182,25 @@ func (c Config) authenticate(b Bundle) (Report, error) {
 		}
 	}
 	q := r.Qualification
+	if r.ProtocolVersion == compactReportVersion {
+		var linux struct {
+			ProtocolVersion uint32                                  `json:"protocol_version"`
+			Scope           string                                  `json:"scope"`
+			Artifact        resourceguard.CompactGuestQualification `json:"artifact"`
+			Birth           vmguard.Birth                           `json:"runner_birth"`
+			Publication     vmguard.Publication                     `json:"runner_publication"`
+		}
+		if control.UnmarshalObjectBounded(b.LinuxArtifact, &linux, MaxArtifactBytes, 8192) != nil || linux.ProtocolVersion != 1 ||
+			linux.Scope != compactReportScope || linux.Publication.InitialBootstrap == nil ||
+			linux.Artifact.Guest.Identity != q.Identity || linux.Artifact.Bootstrap.ResourceBootstrapSHA != q.RootBootstrapSHA256 {
+			return r, fmt.Errorf("original Compact Linux bundle incomplete")
+		}
+		_, _, _, proof, err := linux.Publication.InitialBootstrap.InspectCompactOriginal(linux.Birth, q.RunnerBirth)
+		sha, shaErr := compactGuestArtifactSHA(linux.Artifact)
+		if err != nil || shaErr != nil || sha != r.GuestArtifactSHA256 || proof.Root != linux.Artifact.Bootstrap {
+			return r, fmt.Errorf("original Compact Runner/Root bundle differs from report")
+		}
+	}
 	if q.Identity.VMUID != string(c.Binding.VMUID) || q.Incarnation != c.Binding.Incarnation || q.NodeName != c.NodeName || q.NodeUID != c.NodeUID {
 		return r, fmt.Errorf("trusted report belongs to another original VM or Node")
 	}

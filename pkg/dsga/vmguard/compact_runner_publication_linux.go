@@ -11,6 +11,7 @@ import (
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 	"github.com/neondatabase/autoscaling/pkg/dsga/budget"
+	"github.com/neondatabase/autoscaling/pkg/dsga/hostguard"
 	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
 )
 
@@ -69,6 +70,31 @@ func (p InitialBootstrapPublication) InspectCompactOriginal(birth Birth, ref bud
 		return bootprotocol.FixedMemoryQMPInputs{}, nil, "", CompactBootstrapPublication{}, err
 	}
 	return observed.Memory, observed.CPUs, observed.CPUQuota, *p.Compact, nil
+}
+
+// MatchCompactHost preserves the original Host binding after the placement
+// journal acquires ordinary workload state.
+func (p InitialBootstrapPublication) MatchCompactHost(birth Birth, ref budget.ObjectRef, current hostguard.Model) error {
+	if _, err := validateCompactBootstrapPublication(birth, ref, p); err != nil {
+		return err
+	}
+	var entry initialBootEntry
+	if err := control.UnmarshalObject(p.CompletedEntryJSON, &entry); err != nil {
+		return err
+	}
+	source := entry.Source
+	if current.Binding != source.HostBinding || current.Origin != source.HostOrigin || current.Profile == nil ||
+		current.Profile.ID != source.HostProfile || current.Profile.CPUAccountingVersion != hostguard.CPUAccountingVersion {
+		return fmt.Errorf("qualified Compact Host differs from original Runner reservation")
+	}
+	placement, err := current.Placement(source.Identity.RunnerPodUID)
+	if err != nil || placement.CPUAccountingVersion != hostguard.CPUAccountingVersion ||
+		placement.CommittedCPUMillicores < control.Uint64(source.CompactBoot.CPUMillicores) ||
+		placement.MemoryBytes != source.ReservedBytes || placement.HostOverheadBytes != source.HostOverheadBytes ||
+		placement.VMUID != source.Identity.VMUID {
+		return fmt.Errorf("qualified Compact placement differs from original Runner reservation")
+	}
+	return nil
 }
 
 func (l *linuxInitialLifecycle) compactGateLocked(state *lockedState, proof *InitialBootstrapPublication, entries []initialBootEntry) error {

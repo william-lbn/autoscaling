@@ -277,6 +277,16 @@ func (c *Collector) collectBase(ctx context.Context) (Collection, error) {
 		return zero, &collectionFailure{"capture_drift", fmt.Errorf("actual original sources changed during collection")}
 	}
 	_, final, e := c.root.Read(ctx, c.config.Binding)
+	if report.ProtocolVersion == compactReportVersion {
+		if e != nil || final.CompactGuestQualification == nil || final.Validate() != nil || final.GuestQualificationUnavailable != nil {
+			return zero, &collectionFailure{"final_guest", fmt.Errorf("final original Compact Guest source unconfirmed")}
+		}
+		sha, err := compactGuestArtifactSHA(*final.CompactGuestQualification)
+		if err != nil || sha != report.GuestArtifactSHA256 {
+			return zero, &collectionFailure{"final_guest_drift", fmt.Errorf("original Compact artifact changed after capture")}
+		}
+		return Collection{Bundle: bundle, ProposedIssuerConfig: proposed, SnapshotSHA256: after}, nil
+	}
 	if e != nil || final.GuestQualification == nil || final.GuestQualificationUnavailable != nil || final.GuestQualification.MatchView(final) != nil {
 		return zero, &collectionFailure{"final_guest", fmt.Errorf("final original Guest source unconfirmed")}
 	}
@@ -308,6 +318,12 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 	discovered, view, e := c.root.Read(ctx, b)
 	if e != nil {
 		return report, bundle, &collectionFailure{"gather_guest_root", e}
+	}
+	if view.CompactGuestQualification != nil {
+		if view.Actual.HugeArrayPools != nil {
+			return report, bundle, fmt.Errorf("compact Guest cannot supply HugeTLB qualification")
+		}
+		return c.gatherCompact(ctx, vm, model, discovered, view)
 	}
 	huge := view.Actual.HugeArrayPools != nil
 	if huge || c.config.ProtocolVersion == 3 {

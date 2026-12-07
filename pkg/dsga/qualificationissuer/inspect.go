@@ -54,11 +54,27 @@ func (i *Issuer) capture(ctx context.Context, r Report) (string, error) {
 	if (view.Actual.HugeArrayPools != nil) != (r.ProtocolVersion == 4) {
 		return "", ErrGuestHugeHostSourceRequired
 	}
-	if discovered.Instance.ComputeInstanceID != q.Identity.ComputeInstanceID || discovered.OwnerEpoch != m.Owner.Epoch || view.Identity != q.Identity || view.IssuerFloorEpoch != m.Owner.Epoch || qualificationNormalProtocolMatches(r, view) != nil || view.ArrayAuthorityProtocolVersion != 1 || view.Birth == nil {
+	compact := r.ProtocolVersion == compactReportVersion
+	protocolErr := qualificationNormalProtocolMatches(r, view)
+	if compact {
+		protocolErr = nil
+		if view.NormalQuotaProtocolVersion != 0 || view.OnlineShrinkProtocolVersion != 0 || view.CompactGuestQualification == nil || view.Validate() != nil ||
+			m.PGInstance == nil || m.PGInstance.PGBootID == 0 || discovered.Instance.PGBootID != m.PGInstance.PGBootID {
+			protocolErr = fmt.Errorf("original Compact Root workload is not confirmed")
+		}
+	}
+	if discovered.Instance.ComputeInstanceID != q.Identity.ComputeInstanceID || discovered.OwnerEpoch != m.Owner.Epoch || view.Identity != q.Identity || view.IssuerFloorEpoch != m.Owner.Epoch || protocolErr != nil || view.ArrayAuthorityProtocolVersion != 1 || view.Birth == nil {
 		return "", fmt.Errorf("Root identity, original birth or current owner changed")
 	}
 	// collector产生的报告在每次写前/写后capture都重新核完整投影；旧SHA不含子cap，不能单用。
-	if r.GuestArtifactSHA256 != "" {
+	if compact {
+		artifact := *view.CompactGuestQualification
+		sha, err := compactGuestArtifactSHA(artifact)
+		if err != nil || sha != r.GuestArtifactSHA256 || artifact.ConfigSecretUID != r.ConfigSecretUID ||
+			artifact.ResourceSourceSHA256 != r.ResourceSourceSHA256 || artifact.Bootstrap.ResourceBootstrapSHA != q.RootBootstrapSHA256 {
+			return "", fmt.Errorf("original Compact Guest proof changed during issuance")
+		}
+	} else if r.GuestArtifactSHA256 != "" {
 		artifact := view.GuestQualification
 		if artifact == nil || view.GuestQualificationUnavailable != nil || artifact.MatchView(view) != nil || artifact.ConfigSecretUID != r.ConfigSecretUID || artifact.ResourceSourceSHA256 != r.ResourceSourceSHA256 {
 			return "", fmt.Errorf("original complete Guest artifact unavailable during qualification capture")
@@ -98,6 +114,9 @@ func (i *Issuer) capture(ctx context.Context, r Report) (string, error) {
 	var source resourceguard.SourceConfig
 	if json.Unmarshal(secret.Data[resourceguard.ResourceSecretKey], &source) != nil || source.Validate() != nil || source.Config.ExecutionModel != resourceguard.TrustedControllerExecutionModel || source.Config.VMUID != q.Identity.VMUID || source.Config.ComputeInstanceID != q.Identity.ComputeInstanceID || view.Bootstrap.BudgetCommitmentID != source.BudgetCommitmentID || view.Bootstrap.IssuerEpoch != source.IssuerEpoch || !reflect.DeepEqual(view.Bootstrap.Limits, source.Limits) {
 		return "", fmt.Errorf("Root bootstrap does not match original enforced Runtime source")
+	}
+	if (source.CompactBoot != nil) != compact {
+		return "", fmt.Errorf("Compact and dynamic qualification sources cannot be mixed")
 	}
 	reader, err := vmguard.NewReader(i.core, b, string(lease.UID))
 	if err != nil {
@@ -186,6 +205,27 @@ func (i *Issuer) capture(ctx context.Context, r Report) (string, error) {
 		sha, e := h.stableSHA()
 		if e != nil || sha != r.GuestHugeHostSHA256 {
 			return "", ErrGuestHugeHostSourceRequired
+		}
+	}
+	if compact {
+		runtime, err := bootstrap.RuntimeForObservation(vm, secret)
+		if err != nil {
+			return "", err
+		}
+		raw, err := json.Marshal(runtime)
+		if err != nil {
+			return "", err
+		}
+		if err := matchCompactRunner(view, raw, birth, ref, pub); err != nil {
+			return "", err
+		}
+		if err := pub.InitialBootstrap.MatchCompactHost(birth, ref, ledger); err != nil {
+			return "", err
+		}
+		target, err := compactQualifiedTarget(*view.CompactGuestQualification, source, pub.Actual.ActualBytes,
+			[]QualifiedIntent{{VMMemoryBytes: q.Targets[0].VMMemoryBytes, NormalMemoryMaxBytes: q.Targets[0].Limits.MemoryMaxBytes}})
+		if err != nil || !reflect.DeepEqual(target, q.Targets[0]) {
+			return "", fmt.Errorf("Compact exact qualified target differs during issuance")
 		}
 	}
 	if r.HostKubernetesBudget != nil {
