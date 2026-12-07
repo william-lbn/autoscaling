@@ -13,6 +13,7 @@ output="$PWD/output/tests/shard-8"
 mkdir -p "$(dirname "$output")"
 mkdir "$output"
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/autoscaling-integration.XXXXXXXX")
+phase=prepare
 
 finish() {
     status=$?
@@ -36,14 +37,20 @@ with open(sys.argv[1], 'w', encoding='utf-8') as output:
     }, output, indent=2)
     output.write('\n')
 PY
+    if [[ $status != 0 ]]; then
+        python3 ci/failure-annotations.py "$output" "$CI_TEST_SHARD_INDEX" "$phase" "$status" || true
+    fi
     exit "$status"
 }
 trap finish EXIT
 
 # 沿原仓库固定 Kubernetes 1.31.0；开启真实 apiserver/etcd stderr，启动失败可追根因。
+phase=envtest-tool
 go install sigs.k8s.io/controller-runtime/tools/setup-envtest@5fe7bb3edc86c7eda8c8c455a9116453ee472371
+phase=envtest-assets
 assets=$("$(go env GOPATH)/bin/setup-envtest" use 1.31.0 --bin-dir "$work/envtest" -p path)
 export KUBEBUILDER_ASSETS="$assets" KUBEBUILDER_ATTACH_CONTROL_PLANE_OUTPUT=true
+phase=modules
 go mod download
 export CI_TEST_OUTPUT_DIR="$output" CI_EXECUTION_ENVIRONMENT=host-integration
 export CI_SOURCE_COMMIT="$(git rev-parse HEAD)"
@@ -54,6 +61,7 @@ go version
 id
 docker version --format '{{.Server.Version}}'
 
+phase=test-shard
 set +e
 python3 ci/test-shards.py 2>&1 | tee "$output/go-test.log"
 result=("${PIPESTATUS[@]}")
