@@ -78,8 +78,11 @@ func runCompactGuestPhysical(ctx context.Context, stream io.ReadWriter, source S
 		return err
 	}
 	actual, err := kernel.ReadBounds(id, source.Limits)
-	if err != nil || actual.CgroupPopulated {
-		return fmt.Errorf("compact original Guest PG cgroup is unavailable or already populated")
+	if err != nil {
+		return fmt.Errorf("read original compact Guest PG bounds at %s: %w", kernelBoundsSource(err), err)
+	}
+	if actual.CgroupPopulated {
+		return fmt.Errorf("compact original Guest PG cgroup is already populated")
 	}
 	total, err := source.Limits.TotalUpperBytes()
 	if err != nil || total > uint64(actual.GuestMemTotalBytes) {
