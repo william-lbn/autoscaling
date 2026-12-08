@@ -225,7 +225,7 @@ func (worker *PGWorker) executeControl(ctx context.Context, command control.Coor
 		if err == nil {
 			result.Progress = pgexec.Reconciled
 		}
-	case control.CoordinationStartPrewarm, control.CoordinationStatusPrewarm, control.CoordinationCancelPrewarm:
+	case control.CoordinationStartPrewarm, control.CoordinationStatusPrewarm, control.CoordinationCancelPrewarm, control.CoordinationPrepareScopedPrewarm:
 		result.Prewarm, err = worker.controlPrewarm(callCtx, safetySnapshot, command.Action, *command.Key)
 		if err == nil {
 			result.Progress = pgexec.Reconciled

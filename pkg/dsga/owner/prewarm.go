@@ -15,7 +15,8 @@ func (worker *PGWorker) controlPrewarmProviderPlan(ctx context.Context, snapshot
 	if err != nil {
 		return nil, err
 	}
-	if original == nil || original.Phase != "dispatch_pending" || original.Intent.Key != key || key.IssuerEpoch != worker.session.Actor().Epoch {
+	if original == nil || (original.Phase != "dispatch_pending" && original.Phase != control.PrewarmProviderPlanning) ||
+		original.Intent.Key != key || key.IssuerEpoch != worker.session.Actor().Epoch {
 		return nil, fmt.Errorf("prewarm plan requires the original pending owner checkpoint")
 	}
 	if err = worker.session.Check(ctx); err != nil {
@@ -46,9 +47,19 @@ func (worker *PGWorker) controlPrewarm(ctx context.Context, snapshot *journal.Sn
 	if err != nil {
 		return nil, err
 	}
-	start := action == control.CoordinationStartPrewarm && (current == nil || current.Intent.Key != key)
+	prepare := action == control.CoordinationPrepareScopedPrewarm
+	start := (prepare || action == control.CoordinationStartPrewarm) && (current == nil || current.Intent.Key != key)
 	if !start && (current == nil || current.Intent.Key != key) {
 		return nil, fmt.Errorf("original prewarm task is unknown")
+	}
+	if !start && current.Phase == control.PrewarmProviderPlanning {
+		if prepare || action == control.CoordinationStatusPrewarm {
+			return current, nil
+		}
+		return current, fmt.Errorf("original scoped prewarm requires the provider authorization workflow")
+	}
+	if !start && prepare {
+		return current, fmt.Errorf("original legacy prewarm cannot be changed to scoped prewarm")
 	}
 	if !start && current.Phase == "local_exited" {
 		return current, nil
@@ -75,9 +86,15 @@ func (worker *PGWorker) controlPrewarm(ctx context.Context, snapshot *journal.Sn
 		}
 		current = &control.PrewarmCheckpoint{ProtocolVersion: 1, Incarnation: worker.session.store.Binding().Incarnation,
 			Intent: control.PrewarmIntent{ProtocolVersion: 1, Origin: origin.Origin, Key: key}, Phase: "dispatch_pending"}
+		if prepare {
+			current.Phase = control.PrewarmProviderPlanning
+		}
 		snapshot, err = worker.session.store.SavePrewarm(ctx, snapshot, worker.session.Actor(), *current)
 		if err != nil {
 			return nil, err
+		}
+		if prepare {
+			return current, nil
 		}
 	}
 	cancel := action == control.CoordinationCancelPrewarm

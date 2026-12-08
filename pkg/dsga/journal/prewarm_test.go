@@ -62,3 +62,33 @@ func TestPrewarmCheckpointUsesOriginalVMCASAfterLostReply(t *testing.T) {
 	_, err = store.SavePrewarm(ctx, fresh, model.Owner, foreign)
 	require.NoError(t, err)
 }
+
+func TestScopedPrewarmPlanningCannotDriveLegacyEffects(t *testing.T) {
+	model := initialBoundModel(t)
+	_, cmd, fact := initialDomain(t)
+	var err error
+	model, err = model.StartInitialAdmission(model.Owner, cmd)
+	require.NoError(t, err)
+	model, err = model.RecordInitialAdmission(model.Owner, fact)
+	require.NoError(t, err)
+	require.NotNil(t, model.PGInstance)
+	original := control.PrewarmCheckpoint{
+		ProtocolVersion: 1, Incarnation: model.Incarnation, Phase: control.PrewarmProviderPlanning,
+		Intent: control.PrewarmIntent{
+			ProtocolVersion: 1, Origin: "a4548b83-9c31-43e8-97de-74d1c8bb2312",
+			Key: control.Key{Instance: *model.PGInstance, IssuerEpoch: model.Owner.Epoch, Revision: 1, OperationID: control.OperationID{High: 2}},
+		},
+	}
+	require.NoError(t, original.Validate())
+	require.True(t, permitsPrewarmTransition(nil, original))
+	require.True(t, permitsPrewarmTransition(&original, original))
+	for _, phase := range []string{"dispatch_pending", "admitted", "running", "cancel_pending", "stop_requested", "local_exited"} {
+		next := original
+		next.Phase = phase
+		require.False(t, permitsPrewarmTransition(&original, next), phase)
+	}
+	foreign := original
+	foreign.Intent.Key.Revision++
+	foreign.Intent.Key.OperationID.Low++
+	require.False(t, permitsPrewarmTransition(&original, foreign))
+}

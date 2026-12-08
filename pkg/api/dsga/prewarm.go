@@ -7,6 +7,7 @@ import (
 )
 
 const PrewarmOwnerAnnotation = "internal.autoscaling.neon.tech/dsga-prewarm-v1"
+const PrewarmProviderPlanning = "provider_planning"
 
 type PrewarmOrigin struct {
 	ProtocolVersion uint32   `json:"protocol_version"`
@@ -47,7 +48,7 @@ func (c PrewarmCheckpoint) Validate() error {
 		return fmt.Errorf("invalid original prewarm checkpoint")
 	}
 	switch c.Phase {
-	case "dispatch_pending", "admitted", "running", "cancel_pending", "stop_requested", "local_exited":
+	case PrewarmProviderPlanning, "dispatch_pending", "admitted", "running", "cancel_pending", "stop_requested", "local_exited":
 		return nil
 	}
 	return fmt.Errorf("invalid prewarm checkpoint phase")

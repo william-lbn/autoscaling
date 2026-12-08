@@ -29,18 +29,23 @@ func (snapshot *Snapshot) Prewarm() (*control.PrewarmCheckpoint, error) {
 }
 
 func permitsPrewarmTransition(old *control.PrewarmCheckpoint, next control.PrewarmCheckpoint) bool {
+	initial := next.Phase == "dispatch_pending" || next.Phase == control.PrewarmProviderPlanning
 	if old == nil {
-		return next.Phase == "dispatch_pending"
+		return initial
 	}
 	if next.Intent != old.Intent {
 		before, after := old.Intent.Key, next.Intent.Key
-		return old.Phase == "local_exited" && next.Phase == "dispatch_pending" && before.OperationID != after.OperationID &&
+		return old.Phase == "local_exited" && initial && before.OperationID != after.OperationID &&
 			(after.IssuerEpoch > before.IssuerEpoch || after.IssuerEpoch == before.IssuerEpoch && after.Revision > before.Revision)
 	}
 	if next.Phase == old.Phase {
 		return true
 	}
 	switch old.Phase {
+	case control.PrewarmProviderPlanning:
+		// The scoped Owner must first persist the original provider authorization.
+		// Legacy start, observation, and cancel cannot advance this operation.
+		return false
 	case "dispatch_pending", "admitted", "running":
 		return next.Phase == "local_exited" || next.Phase == "cancel_pending" || next.Phase == "stop_requested" ||
 			old.Phase == "dispatch_pending" && next.Phase == "admitted" || old.Phase != "running" && next.Phase == "running"
