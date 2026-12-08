@@ -29,21 +29,35 @@ func (snapshot *Snapshot) Prewarm() (*control.PrewarmCheckpoint, error) {
 }
 
 func permitsPrewarmTransition(old *control.PrewarmCheckpoint, next control.PrewarmCheckpoint) bool {
+	if next.Validate() != nil {
+		return false
+	}
+	initial := next.Phase == "dispatch_pending" || next.Phase == control.PrewarmProviderPlanning
 	if old == nil {
-		return next.Phase == "dispatch_pending"
+		return initial
 	}
 	if next.Intent != old.Intent {
 		before, after := old.Intent.Key, next.Intent.Key
-		return old.Phase == "local_exited" && next.Phase == "dispatch_pending" && before.OperationID != after.OperationID &&
+		return old.Phase == "local_exited" && initial && before.OperationID != after.OperationID &&
+			old.ProviderAuthorization() == (control.PrewarmProviderAuthorization{}) &&
 			(after.IssuerEpoch > before.IssuerEpoch || after.IssuerEpoch == before.IssuerEpoch && after.Revision > before.Revision)
+	}
+	if old.Phase == control.PrewarmProviderPlanning && next.Phase == control.PrewarmProviderDispatchPending {
+		return true
+	}
+	if next.ProviderAuthorization() != old.ProviderAuthorization() {
+		return false
 	}
 	if next.Phase == old.Phase {
 		return true
 	}
 	switch old.Phase {
-	case "dispatch_pending", "admitted", "running":
+	case control.PrewarmProviderPlanning:
+		return false
+	case control.PrewarmProviderDispatchPending, "dispatch_pending", "admitted", "running":
+		pending := old.Phase == control.PrewarmProviderDispatchPending || old.Phase == "dispatch_pending"
 		return next.Phase == "local_exited" || next.Phase == "cancel_pending" || next.Phase == "stop_requested" ||
-			old.Phase == "dispatch_pending" && next.Phase == "admitted" || old.Phase != "running" && next.Phase == "running"
+			pending && next.Phase == "admitted" || old.Phase != "running" && next.Phase == "running"
 	case "cancel_pending":
 		return next.Phase == "stop_requested" || next.Phase == "local_exited"
 	case "stop_requested":
@@ -62,10 +76,15 @@ func (store *Store) SavePrewarm(ctx context.Context, snapshot *Snapshot, actor O
 	if err != nil {
 		return nil, err
 	}
-	if !permitsPrewarmTransition(old, next) || (old == nil || next.Intent != old.Intent) &&
+	if !permitsPrewarmTransition(old, next) {
+		return nil, fmt.Errorf("prewarm cannot replace an unconfirmed task or bypass the original budget")
+	}
+	newEffect := old == nil || next.Intent != old.Intent ||
+		old.Phase == control.PrewarmProviderPlanning && next.Phase == control.PrewarmProviderDispatchPending
+	if newEffect &&
 		(next.Intent.Key.IssuerEpoch != actor.Epoch || snapshot.model.Active != nil || snapshot.model.ServiceClosure != nil ||
 			snapshot.model.MigrationBlocksResources() || snapshot.model.InitialHeld == nil && snapshot.model.BudgetHeld == nil && snapshot.model.CapacityHeld == nil) {
-		return nil, fmt.Errorf("prewarm cannot replace an unconfirmed task or bypass the original budget")
+		return nil, fmt.Errorf("new prewarm effect requires the original owner and live budget")
 	}
 	encoded, err := json.Marshal(next)
 	if err != nil {
