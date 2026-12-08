@@ -71,10 +71,6 @@ func (l *linuxInitialLifecycle) readCompactHostQMP(ctx context.Context, source i
 	if err := process.checkPeer(connection, source); err != nil {
 		return out, fmt.Errorf("verify original compact QMP peer: %w", err)
 	}
-	before, err := process.compactCgroup()
-	if err != nil {
-		return out, fmt.Errorf("read original compact QEMU cgroup membership: %w", err)
-	}
 	calls := []struct {
 		name string
 		args any
@@ -97,11 +93,11 @@ func (l *linuxInitialLifecycle) readCompactHostQMP(ctx context.Context, source i
 		}
 		*call.dest = raw
 	}
-	out.CgroupPath = before
-	out.CPUQuota, err = readCompactCPUHierarchy(before, source.CompactBoot.CPUMillicores)
+	before, err := process.observeCompactCPUGroup(ctx, l.r, source)
 	if err != nil {
 		return compactInitialHostObservation{}, fmt.Errorf("read original compact QEMU CPU quota: %w", err)
 	}
+	out.CgroupPath, out.CPUQuota = before.leaf, before.quota
 	if err := source.CompactBoot.MatchHost(challenge, out.Memory, out.CPUs, out.CPUQuota); err != nil {
 		return compactInitialHostObservation{}, err
 	}
@@ -109,16 +105,12 @@ func (l *linuxInitialLifecycle) readCompactHostQMP(ctx context.Context, source i
 	if err != nil {
 		return compactInitialHostObservation{}, fmt.Errorf("read original compact QEMU hardware: %w", err)
 	}
-	actual, err := process.compactCgroup()
-	if err != nil || actual != before {
-		return compactInitialHostObservation{}, fmt.Errorf("original compact QEMU cgroup changed")
-	}
-	again, err := readCompactCPUHierarchy(before, source.CompactBoot.CPUMillicores)
+	after, err := process.observeCompactCPUGroup(ctx, l.r, source)
 	if err != nil {
 		return compactInitialHostObservation{}, fmt.Errorf("recheck original compact QEMU CPU quota: %w", err)
 	}
-	if again != out.CPUQuota {
-		return compactInitialHostObservation{}, fmt.Errorf("original compact QEMU CPU quota changed")
+	if after != before {
+		return compactInitialHostObservation{}, fmt.Errorf("original compact QEMU CPU group or quota changed")
 	}
 	if err := process.checkPeer(connection, source); err != nil {
 		return compactInitialHostObservation{}, fmt.Errorf("recheck original compact QMP peer: %w", err)
@@ -378,23 +370,14 @@ func compactCgroupPath(raw string) (string, error) {
 	return value, nil
 }
 
-func readCompactCPUHierarchy(leaf string, milli uint32) (string, error) {
-	root, err := unix.Open("/sys/fs/cgroup", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
-	if err != nil {
-		return "", err
-	}
-	defer unix.Close(root)
-	var fs unix.Statfs_t
-	if err := unix.Fstatfs(root, &fs); err != nil || fs.Type != unix.CGROUP2_SUPER_MAGIC {
-		return "", fmt.Errorf("compact CPU original cgroup v2 mount unavailable")
-	}
-	if candidate, err := compactCgroupPath("0::" + leaf); err != nil || candidate != leaf {
-		return "", fmt.Errorf("compact CPU original cgroup path differs")
-	}
+func readCompactCPUHierarchy(root, leafFD int, leaf string, milli uint32) (string, error) {
 	var actual string
 	for group := leaf; ; group = path.Dir(group) {
-		name := strings.TrimPrefix(path.Join(group, "cpu.max"), "/")
-		fd, err := unix.Openat2(root, name, &unix.OpenHow{
+		directory, name := root, strings.TrimPrefix(path.Join(group, "cpu.max"), "/")
+		if group == leaf {
+			directory, name = leafFD, "cpu.max"
+		}
+		fd, err := unix.Openat2(directory, name, &unix.OpenHow{
 			Flags: unix.O_RDONLY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV,
 		})
 		if errors.Is(err, unix.ENOENT) && group == "/" && group != leaf {
