@@ -61,8 +61,13 @@ func validateInitialBootLaunch(cmd *exec.Cmd, r *Runner, bootArgs []string) erro
 	if cmd == nil || r == nil || r.birth.InitialMode == nil {
 		return fmt.Errorf("explicit original initial command required")
 	}
-	if _, e := r.initialCommandArgv(cmd, r.birth.Identity, r.birth.InitialMode.OriginalBaseBytes); e != nil {
-		return e
+	// Fixed-memory births select their exact argv in freezeInitialBootstrap,
+	// where the original Compact policy and Host placement are reread
+	// together. The dynamic parser requires capacity for virtio-mem.
+	if !r.birth.InitialMode.FixedMemory {
+		if _, e := r.initialCommandArgv(cmd, r.birth.Identity, r.birth.InitialMode.OriginalBaseBytes); e != nil {
+			return e
+		}
 	}
 	if _, _, e := initialBootSMPFromCommand(cmd, true); e != nil {
 		return e

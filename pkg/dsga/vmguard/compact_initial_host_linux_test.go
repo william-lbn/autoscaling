@@ -17,11 +17,26 @@ func TestCompactOriginalFixedQEMUArguments(t *testing.T) {
 	policy := bootprotocol.CompactBoot{ProtocolVersion: 1, MemoryBytes: 1 << 30, CPUMillicores: 500,
 		KernelCoreKiB: 192 << 10, KernelSHA256: strings.Repeat("ab", 32), PIDHardLimit: 301}
 	const qemu = "/usr/bin/qemu-system-x86_64"
-	valid := []string{qemu, "-m", "size=1024M", "-smp", "cpus=1,maxcpus=1,sockets=1,cores=1,threads=1",
-		"-append", "console=ttyS0 kernelcore=196608K neonvm.pid_max_limit=301"}
+	mode := &InitialBootstrapMode{FixedMemory: true, OriginalBaseBytes: policy.MemoryBytes}
+	runner := &Runner{birth: Birth{Identity: id, InitialMode: mode}}
+	channel := []string{"-chardev", "socket,id=dsga_boot,path=/vm/dsga-runner/active/" + initialBootSocketName + ",server=on,wait=off",
+		"-device", "virtio-serial-pci,id=dsga_boot_bus",
+		"-device", "virtserialport,bus=dsga_boot_bus.0,chardev=dsga_boot,name=" + initialBootPortName}
+	valid := append([]string{qemu, "-monitor", "none", "-m", "size=1024M", "-smp",
+		"cpus=1,maxcpus=1,sockets=1,cores=1,threads=1",
+		"-append", "console=ttyS0 kernelcore=196608K neonvm.pid_max_limit=301"}, channel...)
 	cmd := &exec.Cmd{Path: qemu, Args: valid}
+	if err := validateInitialBootLaunch(cmd, runner, channel); err != nil {
+		t.Fatalf("shared pre-Start validation rejected original fixed argv: %v", err)
+	}
 	if executable, err := compactInitialBootArgv(cmd, id, policy); executable != qemu || err != nil {
 		t.Fatalf("original fixed arguments: %s %v", executable, err)
+	}
+	for _, extra := range [][]string{{"-serial", "mon:stdio"}, {"-device", "virtio-balloon-pci"}, channel} {
+		drift := &exec.Cmd{Path: qemu, Args: append(append([]string(nil), valid...), extra...)}
+		if err := validateInitialBootLaunch(drift, runner, channel); err == nil {
+			t.Fatalf("fixed startup opened a shared boot channel fence: %v", extra)
+		}
 	}
 	for _, extra := range [][]string{
 		{"-m", "size=1024M,slots=1,maxmem=1024M"},
