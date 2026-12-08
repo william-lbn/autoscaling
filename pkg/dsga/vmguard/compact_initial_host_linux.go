@@ -65,15 +65,15 @@ func (l *linuxInitialLifecycle) readCompactHostQMP(ctx context.Context, source i
 	var out compactInitialHostObservation
 	connection, err := l.q.connect(ctx)
 	if err != nil {
-		return out, err
+		return out, fmt.Errorf("open original compact QMP: %w", err)
 	}
 	defer connection.close()
 	if err := process.checkPeer(connection, source); err != nil {
-		return out, err
+		return out, fmt.Errorf("verify original compact QMP peer: %w", err)
 	}
 	before, err := process.compactCgroup()
 	if err != nil {
-		return out, err
+		return out, fmt.Errorf("read original compact QEMU cgroup membership: %w", err)
 	}
 	calls := []struct {
 		name string
@@ -93,32 +93,35 @@ func (l *linuxInitialLifecycle) readCompactHostQMP(ctx context.Context, source i
 	for _, call := range calls {
 		raw, err := initialQMPCommand(ctx, l.q, connection, call.name, call.args)
 		if err != nil {
-			return compactInitialHostObservation{}, err
+			return compactInitialHostObservation{}, fmt.Errorf("read original compact QMP %s: %w", call.name, err)
 		}
 		*call.dest = raw
 	}
 	out.CgroupPath = before
 	out.CPUQuota, err = readCompactCPUHierarchy(before, source.CompactBoot.CPUMillicores)
 	if err != nil {
-		return compactInitialHostObservation{}, err
+		return compactInitialHostObservation{}, fmt.Errorf("read original compact QEMU CPU quota: %w", err)
 	}
 	if err := source.CompactBoot.MatchHost(challenge, out.Memory, out.CPUs, out.CPUQuota); err != nil {
 		return compactInitialHostObservation{}, err
 	}
 	out.Hardware, err = readInitialBootHardwareCurrent(ctx, l.q, connection, process, source, out.CPUs)
 	if err != nil {
-		return compactInitialHostObservation{}, err
+		return compactInitialHostObservation{}, fmt.Errorf("read original compact QEMU hardware: %w", err)
 	}
 	actual, err := process.compactCgroup()
 	if err != nil || actual != before {
 		return compactInitialHostObservation{}, fmt.Errorf("original compact QEMU cgroup changed")
 	}
 	again, err := readCompactCPUHierarchy(before, source.CompactBoot.CPUMillicores)
-	if err != nil || again != out.CPUQuota {
+	if err != nil {
+		return compactInitialHostObservation{}, fmt.Errorf("recheck original compact QEMU CPU quota: %w", err)
+	}
+	if again != out.CPUQuota {
 		return compactInitialHostObservation{}, fmt.Errorf("original compact QEMU CPU quota changed")
 	}
 	if err := process.checkPeer(connection, source); err != nil {
-		return compactInitialHostObservation{}, err
+		return compactInitialHostObservation{}, fmt.Errorf("recheck original compact QMP peer: %w", err)
 	}
 	return out, nil
 }
@@ -200,11 +203,11 @@ func (l *linuxInitialLifecycle) freezeCompactHostObservation(ctx context.Context
 		BusinessMinimum: source.Identity.MinimumBytes, Maximum: source.Identity.MaximumBytes}
 	observed, err := l.observeCompactInitialHost(ctx, source, process, challenge)
 	if err != nil {
-		return err
+		return fmt.Errorf("observe original compact Host before Guest boot: %w", err)
 	}
 	ref, err = initialBootAppend(s, ref, initialBootCanonicalEvidence(observed))
 	if err != nil {
-		return err
+		return fmt.Errorf("persist original compact Host base observation: %w", err)
 	}
 	guestChallenge, err := initialBootChallenge(source, ref)
 	if err != nil {
@@ -398,7 +401,11 @@ func readCompactCPUHierarchy(leaf string, milli uint32) (string, error) {
 			break // The real hierarchy root may not expose its own quota.
 		}
 		if err != nil {
-			return "", err
+			kind := "ancestor"
+			if group == leaf {
+				kind = "leaf"
+			}
+			return "", fmt.Errorf("open compact %s cpu.max: %w", kind, err)
 		}
 		f := os.NewFile(uintptr(fd), "original-qemu-cpu.max")
 		raw, readErr := io.ReadAll(io.LimitReader(f, 129))
