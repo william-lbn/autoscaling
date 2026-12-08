@@ -34,6 +34,7 @@ import (
 // 或HTTP失败清空Pending。它不替代预算/Host/Guest/VM领域适配器。
 type PGWorker struct {
 	migrationSources      *migrationSources
+	cacheAutomatic        *automaticCache
 	cacheAllocationSource *budget.QualificationSource
 	session               *Session
 	client                *compute.Client
@@ -1058,8 +1059,13 @@ func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 				// Begin投递未知先读原WAL/旧RV屏障；未闭合前不采样，也不
 				// 让后续物理步骤掩盖本地尚未确认的投递状态。
 				progress, err = worker.advanceAutomatic(callCtx)
+			} else if worker.pendingAutomaticCache() {
+				progress, err = worker.advanceAutomaticCache(callCtx, false)
 			} else {
 				progress, err = worker.Advance(callCtx)
+			}
+			if err == nil && progress == pgexec.Idle && worker.cacheAutomatic != nil && automaticReady && worker.suspensionOperation == "" {
+				progress, err = worker.advanceAutomaticCache(callCtx, true)
 			}
 			if err == nil && progress == pgexec.Idle && worker.automatic != nil && automaticReady && worker.suspensionOperation == "" {
 				progress, err = worker.advanceAutomatic(callCtx)
