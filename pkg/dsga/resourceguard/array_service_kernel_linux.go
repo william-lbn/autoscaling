@@ -102,8 +102,17 @@ func arraySplitKernelLayout(config Config) (NormalSplitTopologySnapshot, error) 
 	if e != nil {
 		return zero, e
 	}
-	if splitStable(intent.Original, current) != nil || normalSplitRuntimePlacedFromOriginalFilesLocked(config, policy, current) != nil || !splitSameNode(*complete.Observed.Private, *current.Private) || !splitSameNode(*complete.Observed.Arrays, *current.Arrays) || complete.Observed.Arrays.MemoryMaxBytes != policy.InitialArraysMemoryMaxBytes {
-		return zero, fmt.Errorf("array split current topology/caps differ")
+	if err := splitStable(intent.Original, current); err != nil {
+		return zero, fmt.Errorf("array split current parent controllers=%q: %w", current.Parent.Controllers, err)
+	}
+	if err := normalSplitRuntimePlacedFromOriginalFilesLocked(config, policy, current); err != nil {
+		return zero, fmt.Errorf("array split current limits: %w", err)
+	}
+	if !splitSameNode(*complete.Observed.Private, *current.Private) || !splitSameNode(*complete.Observed.Arrays, *current.Arrays) {
+		return zero, fmt.Errorf("array split original leaf identity changed")
+	}
+	if complete.Observed.Arrays.MemoryMaxBytes != policy.InitialArraysMemoryMaxBytes {
+		return zero, fmt.Errorf("array split original memory_max_bytes=%d, expected=%d", complete.Observed.Arrays.MemoryMaxBytes, policy.InitialArraysMemoryMaxBytes)
 	}
 	for _, name := range []string{"private", "arrays"} {
 		raw, e := read(splitIdentityName(name))

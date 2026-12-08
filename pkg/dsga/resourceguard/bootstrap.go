@@ -46,6 +46,29 @@ type bootstrapRecord struct {
 	PreSystem             *bootstrapPreSystemReference `json:"pre_system,omitempty"`
 }
 
+// Use the original pre-write sample for each refusal so that an operator
+// can distinguish nominal VM memory from usable Linux memory at birth.
+func (e Evidence) checkBootstrapOccupancy(l Limits) error {
+	upper, err := l.totalUpper()
+	switch {
+	case err != nil:
+		return fmt.Errorf("compute total upper bound: %w", err)
+	case upper > uint64(e.GuestMemTotalBytes):
+		return fmt.Errorf("total_upper_bytes=%d exceeds guest_mem_total_bytes=%d", upper, e.GuestMemTotalBytes)
+	case e.MemoryCurrentBytes > l.MemoryMaxBytes:
+		return fmt.Errorf("memory_current_bytes=%d exceeds memory_max_bytes=%d", e.MemoryCurrentBytes, l.MemoryMaxBytes)
+	case e.SwapCurrentBytes != 0:
+		return fmt.Errorf("swap_current_bytes=%d", e.SwapCurrentBytes)
+	case e.CgroupPopulated:
+		return fmt.Errorf("cgroup_populated=true")
+	case l.PidsMaxTasks != 0 && e.TaskLimit == nil:
+		return fmt.Errorf("task sample missing for pids_max_tasks=%d", l.PidsMaxTasks)
+	case l.PidsMaxTasks != 0 && e.TaskLimit.CurrentTasks != 0:
+		return fmt.Errorf("current_tasks=%d before bootstrap", e.TaskLimit.CurrentTasks)
+	}
+	return nil
+}
+
 func bootstrapMatches(e Evidence, id Identity, l Limits) error {
 	if e.CgroupPopulated || (l.PidsMaxTasks != 0 && (e.TaskLimit == nil || e.TaskLimit.CurrentTasks != 0)) {
 		return fmt.Errorf("bootstrap cgroup is not empty")
@@ -222,9 +245,8 @@ func (g *Guard) bootstrapLocked(ctx context.Context, c BootstrapCommand, observe
 	if err != nil {
 		return evidence, err
 	}
-	upper, err := c.Limits.totalUpper()
-	if err != nil || upper > uint64(before.GuestMemTotalBytes) || before.MemoryCurrentBytes > c.Limits.MemoryMaxBytes || before.SwapCurrentBytes != 0 || before.CgroupPopulated || (c.Limits.PidsMaxTasks != 0 && (before.TaskLimit == nil || before.TaskLimit.CurrentTasks != 0)) {
-		return evidence, fmt.Errorf("bootstrap target does not fit actual Guest occupancy")
+	if err := before.checkBootstrapOccupancy(c.Limits); err != nil {
+		return evidence, fmt.Errorf("bootstrap target does not fit actual Guest occupancy: %w", err)
 	}
 	var preSystem *bootstrapPreSystemReference
 	if r.Bootstrap != nil {

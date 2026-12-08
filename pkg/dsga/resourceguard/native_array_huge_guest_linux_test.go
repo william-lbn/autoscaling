@@ -33,8 +33,14 @@ func TestNativeArrayProviderGuestCgroupRealKernel(t *testing.T) {
 	require.NoError(t, unix.Mount("none", "/sys/fs/cgroup", "cgroup2", 0, ""))
 	require.NoError(t, hugeArraySetController("/sys/fs/cgroup"))
 	require.NoError(t, os.Mkdir(pgCgroup, 0755))
-	require.NoError(t, hugeArraySetController(pgCgroup))
 	require.NoError(t, os.Mkdir(arrayPopulateCgroup, 0755))
+	// Both the ordinary split and HugeTLB providers share this PG domain.
+	// The child must inherit its parent's limits without a separate ledger.
+	_, err = os.Stat(arrayPopulateCgroup + "/hugetlb.2MB.max")
+	require.ErrorIs(t, err, os.ErrNotExist)
+	controls, err := kernelText(pgCgroup + "/cgroup.subtree_control")
+	require.NoError(t, err)
+	require.False(t, containsWord(controls, "hugetlb"))
 	require.NoError(t, writeNumber(arrayPopulateCgroup+"/cgroup.procs", uint64(os.Getpid())))
 	const page = uint64(2 << 20)
 	pools, err := allPools()
