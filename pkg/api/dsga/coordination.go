@@ -89,6 +89,7 @@ const (
 	CoordinationCancelPrewarm        CoordinationAction = "cancel_prewarm"
 	CoordinationPrewarmProviderPlan  CoordinationAction = "prewarm_provider_plan"
 	CoordinationPrepareScopedPrewarm CoordinationAction = "prepare_scoped_prewarm"
+	CoordinationFreezeScopedPrewarm  CoordinationAction = "freeze_scoped_prewarm"
 )
 
 // 原生rearm独立于业务重新开放。新选择只引用最近关闭摘要；查询/重放只
@@ -129,15 +130,16 @@ const (
 // 只有ResourceOnly允许PG boot为0；该端点仍固定原VM/Compute、当前owner和
 // 原Root摘要，不允许Begin/取消/PG重放，正式PG端点不能接受0代替其实际boot。
 type CoordinationCommand struct {
-	Migration          *MigrationSelector     `json:"migration,omitempty"`
-	Allocation         *CacheAllocationChoice `json:"allocation,omitempty"`
-	ProtocolVersion    uint32                 `json:"protocol_version"`
-	Instance           CoordinationBinding    `json:"instance"`
-	ExpectedOwnerEpoch Uint64                 `json:"expected_owner_epoch"`
-	Action             CoordinationAction     `json:"action"`
-	Request            *Request               `json:"request,omitempty"`
-	Key                *Key                   `json:"key,omitempty"`
-	Selector           string                 `json:"selector,omitempty"`
+	PrewarmProvider    *PrewarmProviderAuthorization `json:"prewarm_provider,omitempty"`
+	Migration          *MigrationSelector            `json:"migration,omitempty"`
+	Allocation         *CacheAllocationChoice        `json:"allocation,omitempty"`
+	ProtocolVersion    uint32                        `json:"protocol_version"`
+	Instance           CoordinationBinding           `json:"instance"`
+	ExpectedOwnerEpoch Uint64                        `json:"expected_owner_epoch"`
+	Action             CoordinationAction            `json:"action"`
+	Request            *Request                      `json:"request,omitempty"`
+	Key                *Key                          `json:"key,omitempty"`
+	Selector           string                        `json:"selector,omitempty"`
 }
 
 func (c CoordinationCommand) Validate() error {
@@ -150,7 +152,16 @@ func (c CoordinationCommand) Validate() error {
 	if c.Allocation != nil && c.Action != CoordinationBeginCacheAllocation {
 		return fmt.Errorf("allocation choice on another action")
 	}
+	if c.PrewarmProvider != nil && c.Action != CoordinationFreezeScopedPrewarm {
+		return fmt.Errorf("prewarm provider authorization on another action")
+	}
 	switch c.Action {
+	case CoordinationFreezeScopedPrewarm:
+		if c.Key == nil || c.Key.Validate() != nil || c.Key.Instance != Instance(c.Instance) ||
+			c.Key.IssuerEpoch != c.ExpectedOwnerEpoch || c.Request != nil || c.Selector != "" ||
+			c.PrewarmProvider == nil || c.PrewarmProvider.Validate() != nil {
+			return fmt.Errorf("prewarm provider freeze requires the current original key and both exact digests")
+		}
 	case CoordinationConfirmCacheCancelDurability:
 		if c.Instance.PGBootID != 0 || c.Key == nil || c.Key.Validate() != nil ||
 			c.Key.Instance.VMUID != c.Instance.VMUID || c.Key.Instance.ComputeInstanceID != c.Instance.ComputeInstanceID ||
@@ -216,6 +227,10 @@ func (c *CoordinationCommand) UnmarshalJSON(data []byte) error {
 // Clone避免同进程调用者在提交后修改指针内容，与HTTP解码出的私有副本同样
 // 固定完整决定；不从共享指针读取下一轮的新目标。
 func (c CoordinationCommand) Clone() CoordinationCommand {
+	if c.PrewarmProvider != nil {
+		copy := *c.PrewarmProvider
+		c.PrewarmProvider = &copy
+	}
 	if c.Migration != nil {
 		copy := *c.Migration
 		c.Migration = &copy

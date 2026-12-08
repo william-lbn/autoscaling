@@ -15,7 +15,7 @@ func (worker *PGWorker) controlPrewarmProviderPlan(ctx context.Context, snapshot
 	if err != nil {
 		return nil, err
 	}
-	if original == nil || (original.Phase != "dispatch_pending" && original.Phase != control.PrewarmProviderPlanning) ||
+	if original == nil || original.Phase != control.PrewarmProviderPlanning ||
 		original.Intent.Key != key || key.IssuerEpoch != worker.session.Actor().Epoch {
 		return nil, fmt.Errorf("prewarm plan requires the original pending owner checkpoint")
 	}
@@ -40,6 +40,56 @@ func (worker *PGWorker) controlPrewarmProviderPlan(ctx context.Context, snapshot
 	return &plan, nil
 }
 
+// Freeze only the pair of hashes used by the Gateway. A retry may recover the
+// original authorization but cannot replace it, even after the process exits.
+func (worker *PGWorker) controlFreezeScopedPrewarm(ctx context.Context, snapshot *journal.Snapshot, key control.Key, authorization control.PrewarmProviderAuthorization) (*control.PrewarmCheckpoint, error) {
+	original, err := snapshot.Prewarm()
+	if err != nil {
+		return nil, err
+	}
+	actor := worker.session.Actor()
+	if original == nil || original.Intent.Key != key || key.IssuerEpoch != actor.Epoch || authorization.Validate() != nil {
+		return nil, fmt.Errorf("provider freeze requires the original scoped Owner checkpoint")
+	}
+	if original.Phase != control.PrewarmProviderPlanning {
+		if original.ProviderAuthorization() == authorization {
+			return original, nil
+		}
+		return nil, fmt.Errorf("prewarm provider authorization differs from the original")
+	}
+	if worker.host == nil || worker.qualification == nil || worker.suspensionOperation != "" {
+		return nil, fmt.Errorf("original prewarm backing is unavailable")
+	}
+	plan, err := worker.controlPrewarmProviderPlan(ctx, snapshot, key)
+	if err != nil {
+		return nil, err
+	}
+	if plan.Validate(original.Intent) != nil || plan.OperationDigest != authorization.PlanSHA256 {
+		return nil, fmt.Errorf("prewarm provider freeze changed the original Compute layout")
+	}
+	if err := worker.host.ConfirmPrewarmBacking(ctx, snapshot, key); err != nil {
+		return nil, fmt.Errorf("original prewarm backing is unconfirmed: %w", err)
+	}
+	if err := worker.session.Check(ctx); err != nil {
+		return nil, err
+	}
+	latest, err := worker.session.store.Load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := latest.Prewarm()
+	if err != nil || stored == nil || *stored != *original {
+		return nil, fmt.Errorf("original prewarm checkpoint changed before provider freeze")
+	}
+	next := *original
+	next.Phase = control.PrewarmProviderDispatchPending
+	next.ProviderPlanSHA256, next.ProviderRequestSHA256 = authorization.PlanSHA256, authorization.RequestSHA256
+	if _, err := worker.session.store.SavePrewarm(ctx, latest, actor, next); err != nil {
+		return nil, err
+	}
+	return &next, nil
+}
+
 // The existing serial Owner handles the manual lifecycle step. A lost first
 // reply is followed by status using the same immutable key and Compute process.
 func (worker *PGWorker) controlPrewarm(ctx context.Context, snapshot *journal.Snapshot, action control.CoordinationAction, key control.Key) (*control.PrewarmCheckpoint, error) {
@@ -61,13 +111,17 @@ func (worker *PGWorker) controlPrewarm(ctx context.Context, snapshot *journal.Sn
 	if !start && prepare {
 		return current, fmt.Errorf("original legacy prewarm cannot be changed to scoped prewarm")
 	}
+	if !start && action == control.CoordinationStartPrewarm && current.ProviderAuthorization() != (control.PrewarmProviderAuthorization{}) {
+		return current, fmt.Errorf("scoped prewarm requires its original provider request")
+	}
 	if !start && current.Phase == "local_exited" {
 		return current, nil
 	}
 	if start {
 		state := snapshot.State()
 		if worker.suspensionOperation != "" || worker.qualification == nil || state.Active != nil || state.MigrationBlocksResources() ||
-			state.ServiceClosure != nil || current != nil && current.Phase != "local_exited" {
+			state.ServiceClosure != nil || current != nil && (current.Phase != "local_exited" ||
+			current.ProviderAuthorization() != (control.PrewarmProviderAuthorization{})) {
 			return nil, fmt.Errorf("original prewarm cannot start while the owner is busy or unqualified")
 		}
 		if worker.host == nil {
@@ -120,7 +174,7 @@ func (worker *PGWorker) controlPrewarm(ctx context.Context, snapshot *journal.Sn
 	if err != nil {
 		return current, err
 	}
-	if fact.State == current.Phase ||
+	if fact.State == "unknown" || fact.State == current.Phase ||
 		((current.Phase == "cancel_pending" || current.Phase == "stop_requested") && (fact.State == "admitted" || fact.State == "running")) {
 		return current, nil
 	}
