@@ -17,6 +17,9 @@ func deriveRuntimeBootRequirementsPlatform(next RuntimeBootRequirements, documen
 	wantAssets := 1 + len(runtimePolicyAssetOrder)
 	if document.ComputeStartup != nil {
 		wantAssets++
+		if document.ComputeStartup.PrivatePrewarm != nil {
+			wantAssets += 3
+		}
 	}
 	if len(assets) != wantAssets {
 		return zero, fmt.Errorf("runtime v%d boot requires the complete policy prefix and original public assets", document.ProtocolVersion)

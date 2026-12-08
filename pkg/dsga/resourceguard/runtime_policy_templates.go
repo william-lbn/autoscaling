@@ -175,6 +175,15 @@ func RenderRuntimePolicyAssets(runtimeRaw []byte) (map[string][]byte, error) {
 	} else if public != nil {
 		assets[RuntimeComputePublicAssetName] = public
 	}
+	if d.ComputeStartup != nil && d.ComputeStartup.PrivatePrewarm != nil {
+		prewarm, err := d.ComputeStartup.PrivatePrewarm.assets()
+		if err != nil {
+			return nil, err
+		}
+		for name, material := range prewarm {
+			assets[name] = material
+		}
+	}
 	if d.ProtocolVersion == 1 {
 		return assets, nil
 	}
