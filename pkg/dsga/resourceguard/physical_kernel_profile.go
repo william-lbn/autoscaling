@@ -92,6 +92,10 @@ func physicalNonMovable(zones []PhysicalKernelZone) (uint64, error) {
 	return total * 4096, nil
 }
 
+func physicalKernelRequiresCapabilities(profile string) bool {
+	return profile == NormalV1PhysicalKernelProfileID || physicalKernelHasPIDHardSource(profile)
+}
+
 func (o PhysicalKernelObservation) Validate() error {
 	if o.ProtocolVersion != 1 || o.VMShrinkPermit || o.Scope != physicalKernelObservationScope || o.Identity.Validate() != nil || !physicalDigestValid(o.KernelNotesSHA256) || !physicalDigestValid(o.CommandLineSHA256) || o.PageSizeBytes != 4096 || o.PossibleCPUs == 0 || o.PossibleCPUs > 1024 || o.PIDMax < 301 || o.PIDMax > 4096 || len(o.Zones) == 0 || len(o.Zones) > 4 {
 		return fmt.Errorf("invalid restricted physical kernel component observation")
@@ -100,7 +104,7 @@ func (o PhysicalKernelObservation) Validate() error {
 	if err != nil {
 		return err
 	}
-	if profile == NormalV1PhysicalKernelProfileID || physicalKernelHasPIDHardSource(profile) {
+	if physicalKernelRequiresCapabilities(profile) {
 		if o.RuntimeCapabilities == nil || o.RuntimeCapabilities.Validate() != nil {
 			return fmt.Errorf("normal-v1 runtime capabilities missing or invalid")
 		}

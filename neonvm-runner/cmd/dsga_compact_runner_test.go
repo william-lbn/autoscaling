@@ -39,6 +39,38 @@ func compactRunnerAssets(t *testing.T) map[string][]byte {
 	}
 	source.CompactBoot = &bootprotocol.CompactBoot{ProtocolVersion: 1, MemoryBytes: 1 << 30, CPUMillicores: 500,
 		KernelCoreKiB: 192 << 10, KernelSHA256: build.KernelArtifactSHA256, PIDHardLimit: 301}
+	var templates struct {
+		ProtocolVersion int    `json:"protocol_version"`
+		Scope           string `json:"scope"`
+		Templates       []struct {
+			Asset  string         `json:"asset"`
+			Policy map[string]any `json:"policy"`
+		} `json:"templates"`
+	}
+	if err := json.Unmarshal(runtime.PolicyTemplatesJSON, &templates); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range templates.Templates {
+		p := item.Policy
+		switch item.Asset {
+		case "dsga-physical-kernel.json":
+			p["profile_id"], p["kernel_release"], p["kernel_notes_sha256"] = build.ProfileID, build.KernelRelease, build.KernelNotesSHA256
+			p["kernel_artifact_sha256"], p["kernel_config_sha256"] = build.KernelArtifactSHA256, build.KernelConfigSHA256
+		case "dsga-kernel-bootstrap.json":
+			p["protocol_version"], p["profile_id"], p["max_user_namespaces"] = 2, build.ProfileID, "0"
+			p["controls"].(map[string]any)["pid_max"] = source.CompactBoot.PIDHardLimit
+		case "dsga-prebootstrap-system.json":
+			p["protocol_version"], p["physical_profile_id"], p["boot_memory_upper_bytes"] = 3, build.ProfileID, source.Limits.SystemMemoryMaxBytes
+		case "dsga-normal-split.json":
+			p["protocol_version"], p["memory_origin_protocol_version"], p["physical_profile_id"] = 4, 2, build.ProfileID
+		}
+	}
+	runtime.PolicyTemplatesJSON, err = json.Marshal(templates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	templateSum := sha256.Sum256(runtime.PolicyTemplatesJSON)
+	runtime.PolicyTemplatesSHA256 = hex.EncodeToString(templateSum[:])
 	runtime.ProtocolVersion = 3
 	runtime.ComputeStartup = &resourceguard.RuntimeComputeStartup{ProtocolVersion: 1, WorkloadName: "compact-workload",
 		NativeConfigSHA256: strings.Repeat("ab", 32), ControlKeyID: "compact-key"}

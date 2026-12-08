@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -21,41 +23,44 @@ func compactRoleRuntimeFixture(t *testing.T, source SourceConfig) []byte {
 	if err := json.Unmarshal(d.PolicyTemplatesJSON, &envelope); err != nil {
 		t.Fatal(err)
 	}
+	ref := compactFixedKernelBuild()
 	for i := range envelope.Templates {
 		template := &envelope.Templates[i]
-		if template.Asset != "dsga-normal-split.json" {
-			continue
-		}
-		var fields map[string]json.RawMessage
+		var fields map[string]any
 		if err := json.Unmarshal(template.Policy, &fields); err != nil {
 			t.Fatal(err)
 		}
-		fields["private_memory_max_bytes"] = json.RawMessage(`"33554432"`)
-		fields["initial_arrays_memory_max_bytes"] = json.RawMessage(`"33554432"`)
+		switch template.Asset {
+		case "dsga-physical-kernel.json":
+			fields["profile_id"], fields["kernel_release"] = ref.ProfileID, ref.KernelRelease
+			fields["kernel_notes_sha256"], fields["kernel_artifact_sha256"], fields["kernel_config_sha256"] = ref.KernelNotesSHA256, ref.KernelArtifactSHA256, ref.KernelConfigSHA256
+		case "dsga-kernel-bootstrap.json":
+			fields["protocol_version"], fields["profile_id"], fields["max_user_namespaces"] = 2, ref.ProfileID, "0"
+			fields["controls"].(map[string]any)["pid_max"] = source.CompactBoot.PIDHardLimit
+		case "dsga-prebootstrap-system.json":
+			fields["protocol_version"], fields["physical_profile_id"], fields["boot_memory_upper_bytes"] = 3, ref.ProfileID, source.Limits.SystemMemoryMaxBytes
+		case "dsga-normal-split.json":
+			fields["protocol_version"], fields["memory_origin_protocol_version"], fields["physical_profile_id"] = 4, 2, ref.ProfileID
+			fields["private_memory_max_bytes"], fields["initial_arrays_memory_max_bytes"] = "33554432", "33554432"
+		}
 		policy, err := json.Marshal(fields)
 		if err != nil {
 			t.Fatal(err)
 		}
 		template.Policy = policy
 	}
-	d = runtimeTemplatesSetBlob(d, runtimeTemplatesEnvelope(envelope.Templates))
-	rawSource, err := json.Marshal(source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d.SourceJSON, d.SourceSHA256 = rawSource, physicalDigest(rawSource)
-	raw, err := json.Marshal(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
+	return compactFixtureDocument(t, source, runtimeTemplatesEnvelope(envelope.Templates))
 }
 
 func TestCompactRolesPersistExactAuthorizedCgroups(t *testing.T) {
 	source := compactBindingSource(t)
 	runtime := compactRoleRuntimeFixture(t, source)
 	ctx := context.Background()
-	state, err := lockState(ctx, t.TempDir())
+	journalDir := filepath.Join(t.TempDir(), "guard-journal")
+	if err := os.Mkdir(journalDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	state, err := lockState(ctx, journalDir)
 	if err != nil {
 		t.Fatal(err)
 	}

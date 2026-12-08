@@ -26,6 +26,7 @@ const LabelValue = "v1"
 
 type Selection struct {
 	// v2只选择独立immutable分配资格；Base仍是Qualification，不能双计两份预算。
+	CacheAutomatic               *CachePolicySelection       `json:"cache_automatic,omitempty"`
 	CacheAllocationQualification *budget.QualificationSource `json:"cache_allocation_qualification,omitempty"`
 	Namespace                    string                      `json:"namespace"`
 	Name                         string                      `json:"name"`
@@ -41,13 +42,16 @@ type Selection struct {
 }
 
 func (s Selection) Validate() error {
-	if control.ValidateID(s.Namespace, "namespace") != nil || control.ValidateID(s.Name, "VM name") != nil || (s.ProtocolVersion != 1 && s.ProtocolVersion != 2) || s.Instance.Validate() != nil || control.ValidateIncarnation(s.Incarnation) != nil || s.Generation == 0 || s.Qualification.Validate() != nil || s.Automatic != nil && s.Automatic.Validate() != nil {
+	if control.ValidateID(s.Namespace, "namespace") != nil || control.ValidateID(s.Name, "VM name") != nil || (s.ProtocolVersion < 1 || s.ProtocolVersion > 3) || s.Instance.Validate() != nil || control.ValidateIncarnation(s.Incarnation) != nil || s.Generation == 0 || s.Qualification.Validate() != nil || s.Automatic != nil && s.Automatic.Validate() != nil {
 		return fmt.Errorf("invalid trusted runtime selection")
 	}
-	if s.ProtocolVersion == 1 && s.CacheAllocationQualification != nil || s.ProtocolVersion == 2 &&
+	if s.ProtocolVersion == 1 && s.CacheAllocationQualification != nil || s.ProtocolVersion >= 2 &&
 		(s.CacheAllocationQualification == nil || s.CacheAllocationQualification.Validate() != nil ||
 			s.CacheAllocationQualification.Claim == s.Qualification.Claim || s.Automatic != nil) {
 		return fmt.Errorf("cache runtime v2 requires one independent source and an explicit full-vector selection")
+	}
+	if (s.ProtocolVersion == 3) != (s.CacheAutomatic != nil) || s.CacheAutomatic != nil && s.CacheAutomatic.Validate() != nil {
+		return fmt.Errorf("automatic cache settings require the original allocation source and runtime v3")
 	}
 	if s.SuspensionOperation != "" && (control.ValidateID(s.SuspensionOperation, "suspension operation") != nil || s.Automatic != nil) {
 		return fmt.Errorf("suspension selection requires one operation and no new automatic policy")

@@ -44,10 +44,9 @@ func compactInitialRolePolicy(runtime []byte, limits Limits) (NormalSplitTopolog
 	if err != nil {
 		return p, err
 	}
-	if json.Unmarshal(assets["dsga-normal-split.json"], &p) != nil ||
-		p.RuntimeDocumentSHA256 != physicalDigest(runtime) || p.ResourceSourceSHA256 != original.SourceSHA256 ||
-		p.PrivatePidsMaxTasks >= limits.PidsMaxTasks {
-		return NormalSplitTopologyPolicy{}, fmt.Errorf("compact original role policy differs")
+	p, err = runtimeSplitTopologyPolicy(assets["dsga-normal-split.json"], runtime, original, source)
+	if err != nil {
+		return NormalSplitTopologyPolicy{}, err
 	}
 	leaves, err := normalInflightSum(uint64(p.PrivateMemoryMaxBytes), uint64(p.InitialArraysMemoryMaxBytes))
 	if err != nil || leaves > uint64(limits.MemoryMaxBytes) {
@@ -165,12 +164,29 @@ func readOriginalCompactRoleCgroups(state *lockedState, k normalSplitKernel, run
 		return zero, err
 	}
 	raw, exists, err := state.readPhysicalFile(compactRoleIntentName)
-	var intent compactRoleIntent
-	if err != nil || !exists || control.UnmarshalObject(raw, &intent) != nil ||
-		intent.ProtocolVersion != 1 || intent.PhysicalSHA256 != physicalSHA || intent.RuntimeSHA256 != physicalDigest(runtime) ||
-		intent.Original.Identity != identity || intent.Policy != policy || splitBasic(intent.Original) != nil ||
-		splitEmpty(intent.Original) != nil || intent.Original.Private != nil || intent.Original.Arrays != nil {
+	var recorded struct {
+		ProtocolVersion uint32                      `json:"protocol_version"`
+		PhysicalSHA256  string                      `json:"physical_sha256"`
+		RuntimeSHA256   string                      `json:"runtime_sha256"`
+		Policy          json.RawMessage             `json:"policy"`
+		Original        NormalSplitTopologySnapshot `json:"original"`
+	}
+	if err != nil || !exists || control.UnmarshalObject(raw, &recorded) != nil {
 		return zero, fmt.Errorf("%w: original compact role intent is unconfirmed", ErrUnknown)
+	}
+	expectedPolicy, err := json.Marshal(policy)
+	if err != nil || !bytes.Equal(recorded.Policy, expectedPolicy) ||
+		recorded.ProtocolVersion != 1 || recorded.PhysicalSHA256 != physicalSHA || recorded.RuntimeSHA256 != physicalDigest(runtime) ||
+		recorded.Original.Identity != identity || splitBasic(recorded.Original) != nil ||
+		splitEmpty(recorded.Original) != nil || recorded.Original.Private != nil || recorded.Original.Arrays != nil {
+		return zero, fmt.Errorf("%w: original compact role intent is unconfirmed", ErrUnknown)
+	}
+	intent := compactRoleIntent{
+		ProtocolVersion: recorded.ProtocolVersion,
+		PhysicalSHA256:  recorded.PhysicalSHA256,
+		RuntimeSHA256:   recorded.RuntimeSHA256,
+		Policy:          policy,
+		Original:        recorded.Original,
 	}
 	canonical, err := json.Marshal(intent)
 	if err != nil || !bytes.Equal(canonical, raw) || normalSplitLockedDirectory(state, intent.Original) != nil {

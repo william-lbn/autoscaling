@@ -36,15 +36,14 @@ func readPhysicalKernelComponent(id Identity) (PhysicalKernelObservation, error)
 	if err != nil {
 		return o, err
 	}
-	normal, err := LookupPhysicalKernelBuild(NormalV1PhysicalKernelProfileID)
-	pidCapped, pidErr := LookupPhysicalKernelBuild(NormalV1PIDCappedPhysicalKernelProfileID)
-	split, splitErr := LookupPhysicalKernelBuild(NormalSplitV1PhysicalKernelProfileID)
-	metadata, metadataErr := LookupPhysicalKernelBuild(NormalSplitMetadataV1PhysicalKernelProfileID)
-	huge, hugeErr := LookupPhysicalKernelBuild(GuestHugePhysicalKernelProfileID)
-	if err != nil || pidErr != nil || splitErr != nil || metadataErr != nil || hugeErr != nil ||
-		(release != physicalKernelRelease && release != normal.KernelRelease && release != pidCapped.KernelRelease &&
-			release != split.KernelRelease && release != metadata.KernelRelease && release != huge.KernelRelease) {
-		return o, fmt.Errorf("physical profile requires an exact reviewed kernel artifact release")
+	notes, err := physicalKernelNotes()
+	if err != nil {
+		return o, err
+	}
+	notesSHA := physicalDigest(notes)
+	profile, err := physicalKernelObservationBuild(release, notesSHA)
+	if err != nil {
+		return o, err
 	}
 	boot, err := kernelText("/proc/sys/kernel/random/boot_id")
 	if err != nil {
@@ -107,29 +106,33 @@ func readPhysicalKernelComponent(id Identity) (PhysicalKernelObservation, error)
 	if err != nil {
 		return o, err
 	}
-	notes, err := physicalKernelNotes()
+	o = PhysicalKernelObservation{ProtocolVersion: 1, Scope: physicalKernelObservationScope, Identity: id, KernelRelease: release, KernelNotesSHA256: notesSHA, CommandLineSHA256: physicalDigest([]byte(cmdline)), PageSizeBytes: 4096, PossibleCPUs: cpus, PIDMax: uint32(pidMax), Zones: zones, NonMovableUpperBytes: control.Uint64(k), CPUChargeStockUpperBytes: control.Uint64(cpus) * 64 * 4096}
+	o.RuntimeCapabilities, err = observeKernelRuntimeCapabilities(profile, cmdline, readPhysicalKernelRuntimeCapabilities, readPhysicalKernelPIDHardLimit)
 	if err != nil {
-		return o, err
-	}
-	o = PhysicalKernelObservation{ProtocolVersion: 1, Scope: physicalKernelObservationScope, Identity: id, KernelRelease: release, KernelNotesSHA256: physicalDigest(notes), CommandLineSHA256: physicalDigest([]byte(cmdline)), PageSizeBytes: 4096, PossibleCPUs: cpus, PIDMax: uint32(pidMax), Zones: zones, NonMovableUpperBytes: control.Uint64(k), CPUChargeStockUpperBytes: control.Uint64(cpus) * 64 * 4096}
-	if release == normal.KernelRelease || release == pidCapped.KernelRelease || release == split.KernelRelease || release == metadata.KernelRelease {
-		if err := physicalNormalV1BootPolicy(cmdline); err != nil {
-			return PhysicalKernelObservation{}, err
-		}
-		capabilities, err := readPhysicalKernelRuntimeCapabilities()
-		if err != nil {
-			return PhysicalKernelObservation{}, err
-		}
-		if release == pidCapped.KernelRelease || release == split.KernelRelease || release == metadata.KernelRelease {
-			hard, err := readPhysicalKernelPIDHardLimit(cmdline)
-			if err != nil {
-				return PhysicalKernelObservation{}, err
-			}
-			capabilities.HardPIDMaxLimit = &hard
-		}
-		o.RuntimeCapabilities = &capabilities
+		return PhysicalKernelObservation{}, err
 	}
 	return o, o.Validate()
+}
+
+func observeKernelRuntimeCapabilities(profile, cmdline string, readCapabilities func() (PhysicalKernelRuntimeCapabilities, error), readHardLimit func(string) (uint32, error)) (*PhysicalKernelRuntimeCapabilities, error) {
+	if !physicalKernelRequiresCapabilities(profile) {
+		return nil, nil
+	}
+	if err := physicalNormalV1BootPolicy(cmdline); err != nil {
+		return nil, err
+	}
+	capabilities, err := readCapabilities()
+	if err != nil {
+		return nil, err
+	}
+	if physicalKernelHasPIDHardSource(profile) {
+		hard, err := readHardLimit(cmdline)
+		if err != nil {
+			return nil, err
+		}
+		capabilities.HardPIDMaxLimit = &hard
+	}
+	return &capabilities, nil
 }
 
 func physicalKernelNotes() ([]byte, error) {

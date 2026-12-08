@@ -17,6 +17,8 @@ func TestCompactNativeArrayUsesFrozenPhysicalKernel(t *testing.T) {
 	model := arrayPopulateContext{Original: ProcessIdentity{Identity: Identity{
 		VMUID: source.Config.VMUID, ComputeInstanceID: source.Config.ComputeInstanceID,
 	}}}
+	document.ProtocolVersion = 2
+	document.ComputeStartup = nil
 	old, err := json.Marshal(document)
 	if err != nil {
 		t.Fatal(err)

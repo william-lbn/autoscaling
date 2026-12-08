@@ -30,10 +30,9 @@ func compactKernelRoleTargets(raw []byte, source SourceConfig) (NormalV1KernelAl
 	if err != nil {
 		return zero, err
 	}
-	var plan NormalV2KernelBootstrapPolicy
-	if source.CompactBoot == nil || json.Unmarshal(assets["dsga-kernel-bootstrap.json"], &plan) != nil ||
-		plan.RuntimeDocumentSHA256 != physicalDigest(raw) || plan.Controls.PIDMax != source.CompactBoot.PIDHardLimit {
-		return zero, fmt.Errorf("compact original allocator policy differs from frozen PID source")
+	plan, err := compactKernelTemplate(assets["dsga-kernel-bootstrap.json"], assets["dsga-physical-kernel.json"], raw, source)
+	if err != nil {
+		return zero, err
 	}
 	return plan.Controls, nil
 }

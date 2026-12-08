@@ -10,6 +10,9 @@ import (
 // 只复用原严格策略类型，不复制其ABI/build白名单或放宽既有资格。
 // 此处校验静态依赖/额度一致性，不制造需要真实内核与原WAL的Origin对象。
 func validateRenderedRuntimePolicyAssets(raw []byte, document RuntimeDocument, source SourceConfig, assets map[string][]byte) error {
+	if source.CompactBoot != nil {
+		return validateCompactRenderedRuntimePolicyAssets(raw, document, source, assets)
+	}
 	effective, e := deriveGuestPagePoolEffective(raw, document, source)
 	if e != nil {
 		return e

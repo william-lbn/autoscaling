@@ -114,8 +114,8 @@ func deriveArrayAuthorityRuntimeProtocol(raw []byte, sealed SourceConfig) (uint3
 	if policy.ResourceSourceSHA256 != doc.SourceSHA256 || policy.RuntimeDocumentSHA256 != physicalDigest(raw) {
 		return 0, fmt.Errorf("array capability full original topology/native binding incomplete")
 	}
-	var split NormalSplitTopologyPolicy
-	if err = json.Unmarshal(assets["dsga-normal-split.json"], &split); err != nil {
+	split, err := runtimeSplitTopologyPolicy(assets["dsga-normal-split.json"], raw, doc, sealed)
+	if err != nil {
 		return 0, err
 	}
 	initialBytes := uint64(0)
