@@ -324,9 +324,9 @@ func run(logger *zap.Logger) (runErr error) {
 	tg.Go("iso9660-runtime", func(logger *zap.Logger) error {
 		disks := vmSpec.Disks
 
-		// add the tls path.
-		// this is needed to just `mkdir` the mounting directory.
-		if vmSpec.TLS != nil {
+		// The fixed Guest prepares its managed TLS directory during boot.
+		// Only legacy Guests use the runtime mount script to create it.
+		if vmSpec.TLS != nil && cfg.initialBootstrap == nil {
 			disks = append(disks, vmv1.Disk{
 				Name:      "tls-keys",
 				MountPath: vmSpec.TLS.MountPath,
@@ -776,6 +776,12 @@ func runQEMU(
 	}
 	wg.Add(1)
 	monitoring := vmSpec.EnableNetworkMonitoring != nil && *vmSpec.EnableNetworkMonitoring
+	if vmSpec.DSGABootstrap != nil {
+		callbacks.clock = newGuestClockObserver()
+		wg.Add(2)
+		go func() { defer wg.Done(); callbacks.clock.run(ctx) }()
+		go func() { defer wg.Done(); serveManagedGuestClock(ctx, logger) }()
+	}
 	go listenForHTTPRequests(ctx, logger, vmSpec.RunnerPort, callbacks, &wg, monitoring)
 	wg.Add(1)
 	go forwardLogs(ctx, logger, &wg)
