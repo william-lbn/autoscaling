@@ -122,8 +122,15 @@ func prepareCompactRoleCgroups(ctx context.Context, state *lockedState, k normal
 			return err
 		}
 		current, err := k.normalSplitRead()
-		if err != nil || splitStable(original, current) != nil || splitEmpty(current) != nil {
-			return fmt.Errorf("%w: compact role leaf parent changed", ErrUnknown)
+		if err != nil {
+			return fmt.Errorf("%w: read original Compact role %s after creation: %w", ErrUnknown, leaf.name, err)
+		}
+		if err := splitStable(original, current); err != nil {
+			return fmt.Errorf("%w: verify original Compact role %s parent identity: %w", ErrUnknown, leaf.name, err)
+		}
+		if err := splitEmpty(current); err != nil {
+			return fmt.Errorf("%w: verify empty Compact role %s (parent memory.current=%d, swap.current=%d): %w",
+				ErrUnknown, leaf.name, current.Parent.MemoryCurrentBytes, current.Parent.SwapCurrentBytes, err)
 		}
 		node := compactRoleNode(current, leaf.name)
 		if node == nil || !node.RootControlled || node.Device != current.Parent.Device || node.Inode == 0 || node.Controllers != "" {

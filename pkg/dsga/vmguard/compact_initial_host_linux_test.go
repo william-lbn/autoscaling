@@ -24,7 +24,7 @@ func TestCompactOriginalFixedQEMUArguments(t *testing.T) {
 		"-device", "virtserialport,bus=dsga_boot_bus.0,chardev=dsga_boot,name=" + initialBootPortName}
 	valid := append([]string{qemu, "-monitor", "none", "-m", "size=1024M", "-smp",
 		"cpus=1,maxcpus=1,sockets=1,cores=1,threads=1",
-		"-append", "console=ttyS0 kernelcore=196608K neonvm.pid_max_limit=301"}, channel...)
+		"-append", "console=ttyS0 kernelcore=196608K neonvm.pid_max_limit=301 " + bootprotocol.CompactMemoryAccountingArg}, channel...)
 	cmd := &exec.Cmd{Path: qemu, Args: valid}
 	if err := validateInitialBootLaunch(cmd, runner, channel); err != nil {
 		t.Fatalf("shared pre-Start validation rejected original fixed argv: %v", err)

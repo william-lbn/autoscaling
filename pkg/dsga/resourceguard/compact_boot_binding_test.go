@@ -104,7 +104,7 @@ func TestCompactStartupRequiresSameOriginalRunnerAndRoot(t *testing.T) {
 		Identity: Identity{VMUID: source.Config.VMUID, ComputeInstanceID: source.Config.ComputeInstanceID,
 			GuestBootID: "12345678-1234-1234-1234-123456789abc", CgroupDevice: 2, CgroupInode: 100, SystemCgroupDevice: 2, SystemCgroupInode: 101},
 		Kernel: compactFixedKernelBuild(), ObservedNotesSHA256: compactFixedKernelBuild().KernelNotesSHA256,
-		KernelCommandLine: "console=ttyS0 kernelcore=196608K neonvm.pid_max_limit=301", PageBytes: 4096, ManagedNonmovable: 47000, ManagedMovable: 204563,
+		KernelCommandLine: "console=ttyS0 kernelcore=196608K neonvm.pid_max_limit=301 " + bootprotocol.CompactMemoryAccountingArg, PageBytes: 4096, ManagedNonmovable: 47000, ManagedMovable: 204563,
 		UsableMemoryBytes: 1030402048, PossibleCPUs: 1, PrivateMemoryBytes: 32 << 20, ArraysMemoryBytes: 32 << 20,
 		ConfirmedLimits: source.Limits,
 		Physical: CompactPhysicalBounds{NonmovablePresentPages: 50000, MovablePresentPages: 207000,
