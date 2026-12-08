@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -54,7 +56,11 @@ func TestCompactRolesPersistExactAuthorizedCgroups(t *testing.T) {
 	source := compactBindingSource(t)
 	runtime := compactRoleRuntimeFixture(t, source)
 	ctx := context.Background()
-	state, err := lockState(ctx, t.TempDir())
+	journalDir := filepath.Join(t.TempDir(), "guard-journal")
+	if err := os.Mkdir(journalDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	state, err := lockState(ctx, journalDir)
 	if err != nil {
 		t.Fatal(err)
 	}
