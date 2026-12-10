@@ -10,6 +10,10 @@ import (
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 )
 
+// CompactMemoryAccountingArg keeps kernel, socket and BPF memory in the
+// separately proven physical budget rather than the PG role cgroups.
+const CompactMemoryAccountingArg = "cgroup.memory=nokmem,nosocket,nobpf"
+
 // CompactBoot is part of the immutable Controller resource source. CPU
 // bandwidth is a product entitlement and is independent of the one vCPU
 // used to prove the compact kernel's IRQ and memory limits.
@@ -104,7 +108,7 @@ func (p CompactBoot) ValidateKernelCommandLine(cmdline string) error {
 	if err != nil {
 		return err
 	}
-	var seenCore, seenPID bool
+	var seenCore, seenPID, seenAccounting bool
 	for _, token := range strings.Fields(cmdline) {
 		if token == "--" {
 			return fmt.Errorf("compact boot contains an init argument separator")
@@ -121,12 +125,17 @@ func (p CompactBoot) ValidateKernelCommandLine(cmdline string) error {
 				return fmt.Errorf("original compact hard PID conflicts with the frozen policy")
 			}
 			seenPID = true
+		case "cgroup.memory":
+			if seenAccounting || token != CompactMemoryAccountingArg {
+				return fmt.Errorf("original compact kernel accounting differs from the frozen policy")
+			}
+			seenAccounting = true
 		case "movablecore", "movable_node", "memory_hotplug.online_policy", "memory_hotplug.auto_movable_ratio", "memhp_default_state":
 			return fmt.Errorf("compact boot contains a competing zone policy")
 		}
 	}
-	if !seenCore || !seenPID {
-		return fmt.Errorf("original compact Guest kernelcore or hard PID is missing")
+	if !seenCore || !seenPID || !seenAccounting {
+		return fmt.Errorf("original compact Guest kernelcore, hard PID or memory accounting is missing")
 	}
 	return nil
 }
@@ -136,5 +145,5 @@ func (p CompactBoot) KernelArguments() ([]string, error) {
 		return nil, err
 	}
 	return []string{fmt.Sprintf("kernelcore=%dK", p.KernelCoreKiB),
-		fmt.Sprintf("neonvm.pid_max_limit=%d", p.PIDHardLimit)}, nil
+		fmt.Sprintf("neonvm.pid_max_limit=%d", p.PIDHardLimit), CompactMemoryAccountingArg}, nil
 }

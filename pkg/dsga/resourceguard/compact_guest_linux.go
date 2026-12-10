@@ -173,13 +173,16 @@ func readCompactGuestPhysical(id Identity, policy bootprotocol.CompactBoot, memT
 	if err := policy.MatchGuestZones(ref.KernelRelease, ref.KernelArtifactSHA256, values[2], 4096, low, movable, memTotal); err != nil {
 		return guest, err
 	}
-	hard, err := readPhysicalKernelPIDHardLimit(values[2])
+	hard, err := readReadonlyKernelPIDHardLimit()
 	if err != nil {
 		return guest, err
 	}
 	pid, err := readNumber("/proc/sys/kernel/pid_max", false)
-	if err != nil || pid != uint64(hard) || hard != policy.PIDHardLimit {
-		return guest, fmt.Errorf("compact current and hard kernel PID bounds differ")
+	if err != nil {
+		return guest, err
+	}
+	if err := matchCompactKernelPIDBoot(policy, values[2], hard, pid); err != nil {
+		return guest, err
 	}
 	alloc, err := readCompactAllocator(present, presentMovable, hard)
 	if err != nil {
@@ -190,6 +193,16 @@ func readCompactGuestPhysical(id Identity, policy bootprotocol.CompactBoot, memT
 		PageBytes: 4096, ManagedNonmovable: low, ManagedMovable: movable, UsableMemoryBytes: memTotal,
 		PossibleCPUs: 1, Physical: alloc,
 	}, nil
+}
+
+func matchCompactKernelPIDBoot(policy bootprotocol.CompactBoot, cmdline string, hard uint32, current uint64) error {
+	if err := policy.ValidateKernelCommandLine(cmdline); err != nil {
+		return err
+	}
+	if hard != policy.PIDHardLimit || current != uint64(hard) {
+		return fmt.Errorf("compact current and hard kernel PID bounds differ")
+	}
+	return nil
 }
 
 func readCompactAllocator(present, presentMovable uint64, hard uint32) (CompactPhysicalBounds, error) {
