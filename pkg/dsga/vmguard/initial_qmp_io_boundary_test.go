@@ -25,6 +25,7 @@ type initialQMPBoundaryConn struct {
 	events        bool
 	oneByteReads  bool
 	response      *bytes.Reader
+	replyFor      func(string) json.RawMessage
 }
 
 func (c *initialQMPBoundaryConn) Read(p []byte) (int, error) {
@@ -47,7 +48,8 @@ func (c *initialQMPBoundaryConn) Write(p []byte) (int, error) {
 	}
 	if !c.missingReply {
 		var command struct {
-			ID json.RawMessage `json:"id"`
+			ID      json.RawMessage `json:"id"`
+			Execute string          `json:"execute"`
 		}
 		if err := json.Unmarshal(p, &command); err != nil {
 			return 0, err
@@ -56,10 +58,18 @@ func (c *initialQMPBoundaryConn) Write(p []byte) (int, error) {
 		if c.events {
 			prefix = []byte("{\"event\":\"RESUME\"}\n{\"event\":\"STOP\"}\n")
 		}
+		out := json.RawMessage(`{}`)
+		if c.replyFor != nil {
+			out = c.replyFor(command.Execute)
+			if out == nil {
+				c.response = nil
+				return len(p), nil
+			}
+		}
 		reply, err := json.Marshal(struct {
-			Return map[string]any  `json:"return"`
+			Return json.RawMessage `json:"return"`
 			ID     json.RawMessage `json:"id"`
-		}{Return: map[string]any{}, ID: command.ID})
+		}{Return: out, ID: command.ID})
 		if err != nil {
 			return 0, err
 		}

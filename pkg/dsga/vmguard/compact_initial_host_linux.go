@@ -138,9 +138,16 @@ func compactInitialBootArgv(cmd *exec.Cmd, id Identity, policy bootprotocol.Comp
 	if err != nil {
 		return "", err
 	}
-	seenMemory, seenKernel := false, false
+	seenMemory, seenKernel, seenPrelaunch := false, false, false
 	for i := 0; i < len(args); i++ {
 		key, v, assigned := strings.Cut(args[i], "=")
+		if key == "-S" {
+			if assigned || seenPrelaunch {
+				return "", fmt.Errorf("original compact QEMU requires one prelaunch stop")
+			}
+			seenPrelaunch = true
+			continue
+		}
 		if assigned && slices.Contains([]string{"-m", "-append", "-object", "-numa", "-device", "-smp"}, key) {
 			return "", fmt.Errorf("compact launch requires separate arguments")
 		}
@@ -176,8 +183,8 @@ func compactInitialBootArgv(cmd *exec.Cmd, id Identity, policy bootprotocol.Comp
 		}
 	}
 	cpus, _, err := initialBootSMPFromCommand(cmd, true)
-	if !seenMemory || !seenKernel || err != nil || cpus != 1 {
-		return "", fmt.Errorf("original compact QEMU requires explicit memory, kernel partition and one vCPU")
+	if !seenMemory || !seenKernel || !seenPrelaunch || err != nil || cpus != 1 {
+		return "", fmt.Errorf("original compact QEMU requires explicit memory, kernel partition, prelaunch stop and one vCPU")
 	}
 	return executable, nil
 }
@@ -200,6 +207,9 @@ func (l *linuxInitialLifecycle) freezeCompactHostObservation(ctx context.Context
 	ref, err = initialBootAppend(s, ref, initialBootCanonicalEvidence(observed))
 	if err != nil {
 		return fmt.Errorf("persist original compact Host base observation: %w", err)
+	}
+	if err = l.resumeCompactInitialGuest(ctx, source, process); err != nil {
+		return fmt.Errorf("release original compact Guest after Host observation: %w", err)
 	}
 	guestChallenge, err := initialBootChallenge(source, ref)
 	if err != nil {
@@ -259,6 +269,46 @@ func (l *linuxInitialLifecycle) freezeCompactHostObservation(ctx context.Context
 	l.ready = proof
 	l.mu.Unlock()
 	return nil
+}
+
+// resumeCompactInitialGuest is called once after base_observed is durable. The
+// original launch worker owns the only permitted transition from QEMU prelaunch.
+// On an unknown write or reply outcome, the worker closes the same original process.
+func (l *linuxInitialLifecycle) resumeCompactInitialGuest(ctx context.Context, source initialBootSource, process *initialBootProcess) error {
+	if !initialQMPIOEnabled(ctx, l.q) {
+		return fmt.Errorf("compact Guest release needs original initial QMP authority")
+	}
+	connection, err := l.q.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer connection.close()
+	if err = process.checkPeer(connection, source); err != nil {
+		return err
+	}
+	if err = l.recheckInitialAuthority(ctx, source); err != nil {
+		return err
+	}
+	if err = process.checkPeer(connection, source); err != nil {
+		return err
+	}
+	return compactGuestResume(ctx, l.q, connection)
+}
+
+func compactGuestResume(ctx context.Context, q *nativeQMP, connection *qmpConnection) error {
+	raw, err := initialQMPCommand(ctx, q, connection, "query-status", nil)
+	if err != nil {
+		return err
+	}
+	var status struct {
+		State   string `json:"status"`
+		Running *bool  `json:"running"`
+	}
+	if json.Unmarshal(raw, &status) != nil || status.State != "prelaunch" || status.Running == nil || *status.Running {
+		return fmt.Errorf("original compact QEMU is not in prelaunch")
+	}
+	_, err = initialQMPCommand(ctx, q, connection, "cont", nil)
+	return err
 }
 
 func (c *initialBootChannel) prepareCompactPhysical(ctx context.Context, want bootprotocol.InitialPrebootChallenge) (bootprotocol.CompactGuestPhysicalReceipt, error) {

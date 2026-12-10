@@ -3,9 +3,13 @@
 package vmguard
 
 import (
+	"context"
+	"encoding/json"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 )
@@ -22,7 +26,7 @@ func TestCompactOriginalFixedQEMUArguments(t *testing.T) {
 	channel := []string{"-chardev", "socket,id=dsga_boot,path=/vm/dsga-runner/active/" + initialBootSocketName + ",server=on,wait=off",
 		"-device", "virtio-serial-pci,id=dsga_boot_bus",
 		"-device", "virtserialport,bus=dsga_boot_bus.0,chardev=dsga_boot,name=" + initialBootPortName}
-	valid := append([]string{qemu, "-monitor", "none", "-m", "size=1024M", "-smp",
+	valid := append([]string{qemu, "-monitor", "none", "-m", "size=1024M", "-S", "-smp",
 		"cpus=1,maxcpus=1,sockets=1,cores=1,threads=1",
 		"-append", "console=ttyS0 kernelcore=196608K neonvm.pid_max_limit=301 " + bootprotocol.CompactMemoryAccountingArg}, channel...)
 	cmd := &exec.Cmd{Path: qemu, Args: valid}
@@ -38,7 +42,13 @@ func TestCompactOriginalFixedQEMUArguments(t *testing.T) {
 			t.Fatalf("fixed startup opened a shared boot channel fence: %v", extra)
 		}
 	}
+	withoutStop := append(append([]string(nil), valid[:5]...), valid[6:]...)
+	if _, err := compactInitialBootArgv(&exec.Cmd{Path: qemu, Args: withoutStop}, id, policy); err == nil {
+		t.Fatal("accepted original Compact Guest with no prelaunch stop")
+	}
 	for _, extra := range [][]string{
+		{"-S"},
+		{"-S=on"},
 		{"-m", "size=1024M,slots=1,maxmem=1024M"},
 		{"-m=size=1024M"},
 		{"-numa", "node"},
@@ -50,6 +60,41 @@ func TestCompactOriginalFixedQEMUArguments(t *testing.T) {
 		if _, err := compactInitialBootArgv(changed, id, policy); err == nil {
 			t.Fatalf("accepted alternative Compact resource input: %v", extra)
 		}
+	}
+}
+
+func TestCompactGuestResumeRequiresPrelaunchAndNeverReplays(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		loseReply    bool
+		want         []string
+		failed       bool
+	}{
+		{"prelaunch", `{"status":"prelaunch","running":false}`, false, []string{"query-status", "cont"}, false},
+		{"already-running", `{"status":"running","running":true}`, false, []string{"query-status"}, true},
+		{"ambiguous", `{"status":"prelaunch"}`, false, []string{"query-status"}, true},
+		{"not-original-prelaunch", `{"status":"paused","running":false}`, false, []string{"query-status"}, true},
+		{"lost-resume-ack", `{"status":"prelaunch","running":false}`, true, []string{"query-status", "cont"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := &nativeQMP{timeout: time.Second}
+			var calls []string
+			fake := &initialQMPBoundaryConn{replyFor: func(command string) json.RawMessage {
+				calls = append(calls, command)
+				if command == "query-status" {
+					return json.RawMessage(tc.status)
+				}
+				if tc.loseReply {
+					return nil
+				}
+				return json.RawMessage(`{}`)
+			}}
+			ctx := withInitialQMPIO(context.Background(), q)
+			err := compactGuestResume(ctx, q, initialQMPBoundaryConnection(fake))
+			if (err != nil) != tc.failed || !reflect.DeepEqual(calls, tc.want) {
+				t.Fatalf("QMP calls %v, error %v", calls, err)
+			}
+		})
 	}
 }
 

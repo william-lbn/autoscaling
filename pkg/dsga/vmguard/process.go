@@ -301,6 +301,9 @@ func (r *Runner) RunQEMU(ctx context.Context, cmd *exec.Cmd) error {
 	if initialRun != nil {
 		initialErr = errors.Join(initialErr, initialRun.stopAndWait())
 	}
+	if waitErr == nil && errors.Is(initialErr, context.Canceled) && r.birth.InitialMode != nil && r.birth.InitialMode.FixedMemory {
+		initialErr = fmt.Errorf("original compact QEMU exited with status 0 before startup completed: %w", initialErr)
+	}
 	waitErr = errors.Join(waitErr, initialErr)
 	if cmd.ProcessState == nil || cmd.ProcessState.Pid() != cmd.Process.Pid || cmd.Process.Pid <= 0 || uint64(cmd.Process.Pid) > math.MaxUint32 {
 		return errors.Join(waitErr, fmt.Errorf("original QEMU child has no authoritative wait result"))
