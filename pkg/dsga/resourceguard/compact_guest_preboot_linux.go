@@ -223,30 +223,39 @@ func compactGuestRootBootstrap(ctx context.Context, g *Guard, kernel *linuxKerne
 }
 
 func readOriginalCompactPhysicalWitness(state *lockedState, runtime []byte, guest CompactGuestStartup) (bootprotocol.CompactGuestPhysicalReceipt, error) {
+	receipt, facts, err := readCommittedCompactPhysicalWitness(state, runtime, guest.Identity, guest.ObservedNotesSHA256)
+	if err != nil {
+		return receipt, err
+	}
+	projected, err := compactGuestPhysicalProjection(guest)
+	if err != nil || !bytes.Equal(facts, projected) {
+		return bootprotocol.CompactGuestPhysicalReceipt{}, fmt.Errorf("%w: compact original Guest physical source changed", ErrUnknown)
+	}
+	return receipt, nil
+}
+
+func readCommittedCompactPhysicalWitness(state *lockedState, runtime []byte, id Identity,
+	kernelNotesSHA string) (bootprotocol.CompactGuestPhysicalReceipt, json.RawMessage, error) {
 	var zero bootprotocol.CompactGuestPhysicalReceipt
 	raw, present, err := state.readPhysicalFile(compactGuestPhysicalStateName)
 	if err != nil || !present {
-		return zero, fmt.Errorf("%w: original compact Guest physical witness unavailable", ErrUnknown)
+		return zero, nil, fmt.Errorf("%w: original compact Guest physical witness unavailable", ErrUnknown)
 	}
 	var witness struct {
 		Receipt bootprotocol.CompactGuestPhysicalReceipt `json:"receipt"`
 		Facts   json.RawMessage                          `json:"facts"`
 	}
 	if control.UnmarshalObject(raw, &witness) != nil || witness.Receipt.Challenge.RuntimeSHA256 != physicalDigest(runtime) ||
-		witness.Receipt.GuestBootID != guest.Identity.GuestBootID || witness.Receipt.KernelNotesSHA256 != guest.ObservedNotesSHA256 ||
-		physicalDigest(witness.Facts) != witness.Receipt.PhysicalSHA256 {
-		return zero, fmt.Errorf("%w: original compact Guest physical witness differs", ErrUnknown)
-	}
-	projected, err := compactGuestPhysicalProjection(guest)
-	if err != nil || !bytes.Equal(witness.Facts, projected) {
-		return zero, fmt.Errorf("%w: compact original Guest physical source changed", ErrUnknown)
+		witness.Receipt.Challenge.Identity.VMUID != id.VMUID || witness.Receipt.GuestBootID != id.GuestBootID ||
+		witness.Receipt.KernelNotesSHA256 != kernelNotesSHA || physicalDigest(witness.Facts) != witness.Receipt.PhysicalSHA256 {
+		return zero, nil, fmt.Errorf("%w: original compact Guest physical witness differs", ErrUnknown)
 	}
 	raw, present, err = state.readPhysicalFile(compactGuestPhysicalCommitName)
 	var commit bootprotocol.CompactHostPhysicalCommit
 	if err != nil || !present || json.Unmarshal(raw, &commit) != nil || commit.MatchReceipt(witness.Receipt) != nil {
-		return zero, fmt.Errorf("%w: original compact Host confirmation unavailable", ErrUnknown)
+		return zero, nil, fmt.Errorf("%w: original compact Host confirmation unavailable", ErrUnknown)
 	}
-	return witness.Receipt, nil
+	return witness.Receipt, witness.Facts, nil
 }
 
 func readOriginalCompactRootBootstrap(state *lockedState, original BootstrapCommand,

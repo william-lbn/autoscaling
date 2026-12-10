@@ -223,6 +223,22 @@ func readOriginalCompactRoleCgroups(state *lockedState, k normalSplitKernel, run
 	return current, nil
 }
 
+func readCompactArraySplitLayout(state *lockedState, k normalSplitKernel, source SourceConfig,
+	runtime []byte, id Identity) (NormalSplitTopologySnapshot, error) {
+	var zero NormalSplitTopologySnapshot
+	if id.VMUID != source.Config.VMUID || id.ComputeInstanceID != source.Config.ComputeInstanceID {
+		return zero, fmt.Errorf("compact array split current VM differs")
+	}
+	receipt, _, err := readCommittedCompactPhysicalWitness(state, runtime, id, compactFixedKernelBuild().KernelNotesSHA256)
+	if err != nil {
+		return zero, err
+	}
+	if err := compactGuestPhysicalChallenge(source, runtime, receipt.Challenge); err != nil {
+		return zero, err
+	}
+	return readOriginalCompactRoleCgroups(state, k, runtime, id, receipt.PhysicalSHA256, source.Limits)
+}
+
 func compactRoleNode(snapshot NormalSplitTopologySnapshot, name string) *normalSplitNode {
 	if name == "private" {
 		return snapshot.Private

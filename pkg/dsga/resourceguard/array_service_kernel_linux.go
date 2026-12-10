@@ -41,8 +41,12 @@ func arraySplitKernelLayout(config Config) (NormalSplitTopologySnapshot, error) 
 		return zero, e
 	}
 	policyRaw := assets["dsga-normal-split.json"]
-	var policy NormalSplitTopologyPolicy
-	if json.Unmarshal(policyRaw, &policy) != nil {
+	var doc RuntimeDocument
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return zero, err
+	}
+	policy, e := runtimeSplitTopologyPolicy(policyRaw, raw, doc, source)
+	if e != nil {
 		return zero, fmt.Errorf("array split fixed policy invalid")
 	}
 	f, e := rootFile(FixedNormalSplitTopologyPolicyPath, false)
@@ -60,7 +64,28 @@ func arraySplitKernelLayout(config Config) (NormalSplitTopologySnapshot, error) 
 		return zero, fmt.Errorf("array split actual policy differs from original renderer")
 	}
 	cmdline, e := kernelText("/proc/cmdline")
-	if e != nil || normalSplitBootMarkerForPolicy(cmdline, policy) != nil {
+	if e != nil {
+		return zero, fmt.Errorf("array split original boot selection missing")
+	}
+	if source.CompactBoot != nil {
+		if e := source.CompactBoot.ValidateKernelCommandLine(cmdline); e != nil {
+			return zero, fmt.Errorf("compact array split original boot selection: %w", e)
+		}
+		k := &linuxKernel{config: config}
+		id, e := k.Identity()
+		if e != nil {
+			return zero, e
+		}
+		dir, e := openPrivateResourceStateDirectory(config.StateDir)
+		if e != nil {
+			return zero, e
+		}
+		defer dir.Close()
+		// Read the completed write-once role records while reusing the caller's
+		// resource lock. Provisioning has not written the main journal yet.
+		return readCompactArraySplitLayout(&lockedState{dir: dir}, k, source, raw, id)
+	}
+	if normalSplitBootMarkerForPolicy(cmdline, policy) != nil {
 		return zero, fmt.Errorf("array split original boot selection missing")
 	}
 	read := func(name string) ([]byte, error) {
