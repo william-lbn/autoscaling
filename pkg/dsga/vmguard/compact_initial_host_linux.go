@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
 	"golang.org/x/sys/unix"
@@ -93,6 +94,10 @@ func (l *linuxInitialLifecycle) readCompactHostQMP(ctx context.Context, source i
 		}
 		*call.dest = raw
 	}
+	out.CPUs, err = compactCPUInventory(out.CPUs)
+	if err != nil {
+		return compactInitialHostObservation{}, err
+	}
 	before, err := process.observeCompactCPUGroup(ctx, l.r, source)
 	if err != nil {
 		return compactInitialHostObservation{}, fmt.Errorf("read original compact QEMU CPU quota: %w", err)
@@ -116,6 +121,15 @@ func (l *linuxInitialLifecycle) readCompactHostQMP(ctx context.Context, source i
 		return compactInitialHostObservation{}, fmt.Errorf("recheck original compact QMP peer: %w", err)
 	}
 	return out, nil
+}
+
+// The original Host WAL embeds the CPU reply as JSON. Hash the same JSON
+// encoding on the initial read and on the live read after Guest startup.
+func compactCPUInventory(wire json.RawMessage) (json.RawMessage, error) {
+	if control.ValidateJSON(wire, qmpFrameLimit, 4096) != nil {
+		return nil, fmt.Errorf("invalid original compact QMP CPU inventory")
+	}
+	return json.Marshal(wire)
 }
 
 func compactInitialBootArgv(cmd *exec.Cmd, id Identity, policy bootprotocol.CompactBoot) (string, error) {

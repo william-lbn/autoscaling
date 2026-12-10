@@ -46,11 +46,15 @@ func validateCompactBootstrapPublication(birth Birth, ref budget.ObjectRef, proo
 		return compactInitialHostObservation{}, fmt.Errorf("original compact Guest Root acknowledgement differs")
 	}
 	build, err := resourceguard.LookupPhysicalKernelBuild(resourceguard.CompactFixedV1PhysicalKernelProfileID)
-	if err != nil || proof.Compact.Physical.KernelNotesSHA256 != build.KernelNotesSHA256 ||
-		observed.Hardware.MaximumVCPUs != 1 || observed.Hardware.SMPArgument != source.SMPArgument ||
-		observed.Hardware.CPUInventorySHA256 != initialBootSHA(observed.CPUs) ||
-		!digestValid(observed.Hardware.PeripheralInventorySHA256) || !digestValid(observed.Hardware.UnattachedInventorySHA256) {
-		return compactInitialHostObservation{}, fmt.Errorf("original compact kernel or Host CPU inventory differs")
+	if err != nil || proof.Compact.Physical.KernelNotesSHA256 != build.KernelNotesSHA256 {
+		return compactInitialHostObservation{}, fmt.Errorf("original compact Guest kernel notes differ")
+	}
+	if observed.Hardware.MaximumVCPUs != 1 || observed.Hardware.SMPArgument != source.SMPArgument ||
+		observed.Hardware.CPUInventorySHA256 != initialBootSHA(observed.CPUs) {
+		return compactInitialHostObservation{}, fmt.Errorf("original compact Host CPU inventory differs from the persisted QMP reply")
+	}
+	if !digestValid(observed.Hardware.PeripheralInventorySHA256) || !digestValid(observed.Hardware.UnattachedInventorySHA256) {
+		return compactInitialHostObservation{}, fmt.Errorf("original compact peripheral inventory digest missing or invalid")
 	}
 	if _, err := compactCgroupPath("0::" + observed.CgroupPath); err != nil {
 		return compactInitialHostObservation{}, err

@@ -98,6 +98,29 @@ func TestCompactGuestResumeRequiresPrelaunchAndNeverReplays(t *testing.T) {
 	}
 }
 
+func TestCompactHostCPUInventoryDigestSurvivesOriginalWAL(t *testing.T) {
+	const wire = `[{"props": {"core-id": 0, "thread-id": 0, "socket-id": 0}, "vcpus-count": 1, "qom-path": "/machine/unattached/device[0]", "type": "max-x86_64-cpu"}]`
+	stable, err := compactCPUInventory(json.RawMessage(wire))
+	if err != nil || initialBootSHA(stable) == initialBootSHA([]byte(wire)) {
+		t.Fatalf("fixture should model QMP whitespace in a live reply: %v", err)
+	}
+	before := compactInitialHostObservation{CPUs: stable, Hardware: initialBootHardware{CPUInventorySHA256: initialBootSHA(stable)}}
+	var restored compactInitialHostObservation
+	if err := json.Unmarshal(initialBootCanonicalEvidence(before), &restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored.Hardware.CPUInventorySHA256 != initialBootSHA(restored.CPUs) {
+		t.Fatal("CPU inventory digest changed after Host WAL serialization")
+	}
+	changed, err := compactCPUInventory(json.RawMessage(strings.Replace(wire, `"vcpus-count": 1`, `"vcpus-count": 2`, 1)))
+	if err != nil || initialBootSHA(changed) == restored.Hardware.CPUInventorySHA256 {
+		t.Fatal("a changed CPU inventory shared the original digest")
+	}
+	if _, err := compactCPUInventory(json.RawMessage(`[{"duplicate":1,"duplicate":2}]`)); err == nil {
+		t.Fatal("ambiguous CPU reply was normalized")
+	}
+}
+
 func TestCompactOriginalCPUCgroupInputs(t *testing.T) {
 	if got, err := compactCgroupPath("0::/kubepods/runner\n"); got != "/kubepods/runner" || err != nil {
 		t.Fatalf("original cgroup: %q %v", got, err)
