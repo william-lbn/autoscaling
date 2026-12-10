@@ -31,7 +31,7 @@ func TestNativeArrayProviderGuestCgroupRealKernel(t *testing.T) {
 	require.NoError(t, unix.Mount("sysfs", "/sys", "sysfs", 0, ""))
 	require.NoError(t, os.MkdirAll("/sys/fs/cgroup", 0755))
 	require.NoError(t, unix.Mount("none", "/sys/fs/cgroup", "cgroup2", 0, ""))
-	require.NoError(t, hugeArraySetController("/sys/fs/cgroup"))
+	require.NoError(t, hugeArrayEnableAggregateController())
 	require.NoError(t, os.Mkdir(pgCgroup, 0755))
 	require.NoError(t, os.Mkdir(arrayPopulateCgroup, 0755))
 	// Both the ordinary split and HugeTLB providers share this PG domain.
