@@ -31,15 +31,39 @@ type PrewarmHeldPlacement struct {
 }
 
 type PrewarmOverlap struct {
-	OperationDigest string
-	Source          PrewarmHeldPlacement
-	Target          PrewarmHeldPlacement
+	OperationDigest       string
+	ProviderAuthorization control.PrewarmProviderAuthorization
+	Source                PrewarmHeldPlacement
+	Target                PrewarmHeldPlacement
 }
 
 type overlapReadback struct {
 	held       PrewarmHeldPlacement
 	podVersion string
 	vmVersion  string
+	authorized control.PrewarmProviderAuthorization
+}
+
+type originalPrewarmOverlap struct {
+	intent     control.PrewarmIntent
+	planDigest string
+}
+
+func (s originalPrewarmOverlap) authorize(checkpoint *control.PrewarmCheckpoint) (control.PrewarmProviderAuthorization, bool) {
+	var none control.PrewarmProviderAuthorization
+	if checkpoint == nil || checkpoint.Validate() != nil || checkpoint.Intent != s.intent {
+		return none, false
+	}
+	switch checkpoint.Phase {
+	case "dispatch_pending":
+		return none, true
+	case control.PrewarmProviderDispatchPending:
+		provider := checkpoint.ProviderAuthorization()
+		if provider.PlanSHA256 == s.planDigest {
+			return provider, true
+		}
+	}
+	return none, false
 }
 
 func (p PrewarmPlacementRef) validate() error {
@@ -73,7 +97,7 @@ func (s *Service) VerifyPrewarmOverlap(
 	if err != nil {
 		return PrewarmOverlap{}, err
 	}
-	next, err := s.readPrewarmPlacement(ctx, target, &intent)
+	next, err := s.readPrewarmPlacement(ctx, target, &originalPrewarmOverlap{intent: intent, planDigest: plan.OperationDigest})
 	if err != nil {
 		return PrewarmOverlap{}, err
 	}
@@ -84,7 +108,10 @@ func (s *Service) VerifyPrewarmOverlap(
 	if err := confirmPrewarmOverlapSource(first, last); err != nil {
 		return PrewarmOverlap{}, err
 	}
-	return PrewarmOverlap{OperationDigest: plan.OperationDigest, Source: last.held, Target: next.held}, nil
+	return PrewarmOverlap{
+		OperationDigest: plan.OperationDigest, ProviderAuthorization: next.authorized,
+		Source: last.held, Target: next.held,
+	}, nil
 }
 
 func validatePrewarmOverlapRefs(originalVM string, source, target PrewarmPlacementRef) error {
@@ -105,7 +132,7 @@ func confirmPrewarmOverlapSource(first, last overlapReadback) error {
 	return nil
 }
 
-func (s *Service) readPrewarmPlacement(ctx context.Context, ref PrewarmPlacementRef, intent *control.PrewarmIntent) (overlapReadback, error) {
+func (s *Service) readPrewarmPlacement(ctx context.Context, ref PrewarmPlacementRef, prewarm *originalPrewarmOverlap) (overlapReadback, error) {
 	var zero overlapReadback
 	d, ok := s.domains[ref.NodeName]
 	if !ok || string(d.config.Binding.NodeUID) != ref.NodeUID || string(d.config.Binding.LeaseUID) != ref.LeaseUID {
@@ -126,7 +153,8 @@ func (s *Service) readPrewarmPlacement(ctx context.Context, ref PrewarmPlacement
 		vm.Status.PodName != pod.Name || vm.Status.Node != ref.NodeName || pod.Status.Phase != core.PodRunning {
 		return zero, fmt.Errorf("original prewarm VM did not retain this Runner")
 	}
-	if intent != nil {
+	var authorized control.PrewarmProviderAuthorization
+	if prewarm != nil {
 		b := journal.Binding{Namespace: vm.Namespace, Name: vm.Name, VMUID: vm.UID, Incarnation: expected.Incarnation}
 		wal, err := s.models.Inspect(vm, b)
 		if err != nil {
@@ -134,8 +162,10 @@ func (s *Service) readPrewarmPlacement(ctx context.Context, ref PrewarmPlacement
 		}
 		state := wal.State()
 		checkpoint, err := wal.Prewarm()
-		if err != nil || checkpoint == nil || checkpoint.Phase != "dispatch_pending" || checkpoint.Intent != *intent ||
-			state.Owner.Epoch != intent.Key.IssuerEpoch || state.ServiceClosure != nil || state.Active != nil || state.MigrationBlocksResources() ||
+		var valid bool
+		authorized, valid = prewarm.authorize(checkpoint)
+		if err != nil || !valid ||
+			state.Owner.Epoch != prewarm.intent.Key.IssuerEpoch || state.ServiceClosure != nil || state.Active != nil || state.MigrationBlocksResources() ||
 			state.InitialHeld == nil && state.BudgetHeld == nil && state.CapacityHeld == nil {
 			return zero, fmt.Errorf("original prewarm owner checkpoint changed")
 		}
@@ -157,7 +187,7 @@ func (s *Service) readPrewarmPlacement(ctx context.Context, ref PrewarmPlacement
 	}
 	return overlapReadback{
 		held:       PrewarmHeldPlacement{Reference: ref, NodeSequence: ledger.Sequence, Placement: held},
-		podVersion: pod.ResourceVersion, vmVersion: vm.ResourceVersion,
+		podVersion: pod.ResourceVersion, vmVersion: vm.ResourceVersion, authorized: authorized,
 	}, nil
 }
 
