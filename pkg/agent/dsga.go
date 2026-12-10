@@ -41,6 +41,8 @@ type DSGAConfig struct {
 	// 可选的受信本地管理UDS；专用目录仅Agent服务UID/root可访问。调用者
 	// 仍须选择完整实例和当前owner，不能把此路径挂给Guest或普通租户。
 	ControlSocketPath string `json:"controlSocketPath,omitempty"`
+	// Separately trusted Worker signer for original scoped prewarm selection.
+	PrewarmOwnerPublicKey string `json:"prewarmOwnerPublicKey,omitempty"`
 	// 独立平台资格发布器只能挂此资源读取UDS，不共享完整管理端点目录。
 	ResourceReadSocketPath string `json:"resourceReadSocketPath,omitempty"`
 	// 仅可信配置可按VM UID选择原平台资格。跨Pod/boot不会自动收养新资格；
@@ -249,14 +251,27 @@ func (r *Runner) runDSGA(ctx context.Context, logger *zap.Logger, updated util.C
 		r.dsgaState(ownerCtx, DSGARunnerState{Phase: phase, IssuerEpoch: epoch, Instance: instance})
 		logger.Info("DSGA owner PG reconciliation started", zap.String("phase", phase))
 		var endpoint *owner.ControlEndpoint
-		if config.ControlSocketPath != "" || config.ResourceReadSocketPath != "" {
-			stage = "control_register"
+		socketControl := config.ControlSocketPath != "" || config.ResourceReadSocketPath != ""
+		if socketControl || config.PrewarmOwnerPublicKey != "" {
 			endpoint = worker.NewControlEndpoint()
+		}
+		if socketControl {
+			stage = "control_register"
 			unregister, err := r.global.dsgaControls.Register(endpoint)
 			if err != nil {
 				return err
 			}
 			defer unregister()
+		}
+		if config.PrewarmOwnerPublicKey != "" {
+			stage = "prewarm_owner_mailbox"
+			public, err := decodePrewarmOwnerPublicKey(config.PrewarmOwnerPublicKey)
+			if err != nil {
+				return err
+			}
+			stop := startPrewarmOwnerMailbox(ownerCtx, store, session, endpoint, public,
+				time.Duration(config.PollIntervalSeconds)*time.Second, time.Duration(config.RequestTimeoutSeconds)*time.Second)
+			defer stop()
 		}
 		// 同一worker推进PG、最终预算结算和带原持有来源的恢复准入，先持久原门禁意图，
 		// 丢回复后只读对账。预算生产者/Guest/VM尚未确认的步骤仍保持ExternalStep；
