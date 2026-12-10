@@ -68,6 +68,9 @@ type SourceConfig struct {
 	Limits             Limits                    `json:"limits"`
 	ControlPublicKey   string                    `json:"control_public_key"`
 	CompactBoot        *bootprotocol.CompactBoot `json:"compact_boot,omitempty"`
+	// Runtime4 Source v2 freezes the authorized hstate ceilings separately
+	// from the exact pool that the Guest must establish at birth.
+	HugePoolCeiling []HugePool `json:"huge_pool_ceiling,omitempty"`
 }
 
 // RuntimeDocument由可信Controller/Runner从原UID的immutable配置生成，在只读
@@ -86,13 +89,16 @@ type RuntimeDocument struct {
 }
 
 func (s SourceConfig) Validate() error {
-	if !validExecutionModel(s.Config.ExecutionModel) || s.ProtocolVersion != 1 || s.IssuerEpoch != 1 || s.Config.StateDir != FixedStateDir || control.ValidateID(s.Config.VMUID, "VM UID") != nil || control.ValidateID(s.Config.ComputeInstanceID, "Compute instance") != nil || control.ValidateID(s.BudgetCommitmentID, "bootstrap commitment") != nil {
+	if !validExecutionModel(s.Config.ExecutionModel) || s.IssuerEpoch != 1 || s.Config.StateDir != FixedStateDir || control.ValidateID(s.Config.VMUID, "VM UID") != nil || control.ValidateID(s.Config.ComputeInstanceID, "Compute instance") != nil || control.ValidateID(s.BudgetCommitmentID, "bootstrap commitment") != nil {
 		return fmt.Errorf("invalid original resource source")
 	}
 	if s.Config.ExecutionModel == TrustedControllerExecutionModel && !s.Config.SystemCgroup {
 		return fmt.Errorf("trusted-controller requires fixed System cgroup")
 	}
 	if err := s.Limits.Validate(); err != nil {
+		return err
+	}
+	if err := s.validateHugePoolCeiling(); err != nil {
 		return err
 	}
 	if err := s.validateCompactBootPolicy(); err != nil {
@@ -137,6 +143,9 @@ func (d RuntimeDocument) Source() (SourceConfig, error) {
 	if err := s.Validate(); err != nil {
 		return s, err
 	}
+	if s.ProtocolVersion == 2 && d.ProtocolVersion != 4 {
+		return s, fmt.Errorf("a distinct Guest pool ceiling requires Runtime4")
+	}
 	return s, validateRuntimeComputeStartup(d, s)
 }
 
@@ -155,13 +164,16 @@ func (v *SourceConfig) UnmarshalJSON(data []byte) error {
 	if err := control.UnmarshalObject(data, &next); err != nil {
 		return err
 	}
-	if next.CompactBoot == nil {
+	if next.CompactBoot == nil || next.HugePoolCeiling == nil {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(data, &fields); err != nil {
 			return err
 		}
-		if _, ok := fields["compact_boot"]; ok {
+		if _, ok := fields["compact_boot"]; ok && next.CompactBoot == nil {
 			return fmt.Errorf("compact boot requires an explicit frozen policy")
+		}
+		if _, ok := fields["huge_pool_ceiling"]; ok && next.HugePoolCeiling == nil {
+			return fmt.Errorf("Guest pool ceiling requires an explicit hstate vector")
 		}
 	}
 	*v = SourceConfig(next)
