@@ -53,7 +53,11 @@ func hugeArrayControlName(kb uint64) (string, error) {
 	}
 	return "", fmt.Errorf("unsupported HugeTLB controller name")
 }
-func hugeArraySetController(path string) error {
+
+// Only the parent delegates hugetlb. The PG aggregate owns the hard caps;
+// its subtree control must keep the original normal memory/pids split.
+func hugeArrayEnableAggregateController() error {
+	path := filepath.Dir(pgCgroup)
 	available, e := kernelText(filepath.Join(path, "cgroup.controllers"))
 	if e != nil {
 		return e
@@ -328,7 +332,7 @@ func (g *Guard) installHugeArrayCgroupMode(ctx context.Context, source nativeBir
 			// The aggregate hugetlb limits and readbacks belong to pgCgroup.
 			// Its parent delegates hugetlb to it. Descendants inherit this
 			// charge without changing the original memory/pids split topology.
-			if e = hugeArraySetController(filepath.Dir(pgCgroup)); e != nil {
+			if e = hugeArrayEnableAggregateController(); e != nil {
 				return e
 			}
 			actual, e := readNumber("/proc/sys/vm/hugetlb_shm_group", false)

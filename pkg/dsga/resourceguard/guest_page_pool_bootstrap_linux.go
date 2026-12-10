@@ -92,10 +92,7 @@ func (k *linuxKernel) guestPagePoolApplyFinal(l Limits, source nativeBirthSource
 	if e != nil || empty != "" {
 		return errors.Join(e, fmt.Errorf("original pool activation must precede PG birth"))
 	}
-	if e = hugeArraySetController("/sys/fs/cgroup"); e != nil {
-		return e
-	}
-	if e = hugeArraySetController(pgCgroup); e != nil {
+	if e = hugeArrayEnableAggregateController(); e != nil {
 		return e
 	}
 	gid := uint64(source.Policy.ArrayProvider.HugetlbShmGroupGID)
