@@ -131,7 +131,7 @@ def main() -> int:
     # HEAD 相同仍不允许编译被工具改写的 tracked 源码；未跟踪的本次日志不在此检查内。
     subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], check=True)
     report = {
-        "schema_version": 2,
+        "schema_version": 3,
         "source_repository": "william-lbn/autoscaling",
         "source_commit": source,
         "architecture": subprocess.check_output(["go", "env", "GOARCH"], text=True).strip(),
@@ -166,8 +166,14 @@ def main() -> int:
             plans.append((ordinary, ""))
         for package in sorted(HEAVY_PACKAGES):
             if package in selected:
-                pattern = "^(" + "|".join(re.escape(name) for name in selected[package]) + ")$"
-                plans.append(([package], pattern))
+                names = selected[package]
+                # A single owner shard can consume the full Go package timeout.
+                # Keep every independent top-level scenario and its subtests together.
+                size = 6 if package.endswith("/dsga/owner") else len(names)
+                for start in range(0, len(names), size):
+                    group = names[start:start + size]
+                    pattern = "^(" + "|".join(re.escape(name) for name in group) + ")$"
+                    plans.append(([package], pattern))
         code = 0
         for packages, pattern in plans:
             command = GO_TEST + (["-run", pattern] if pattern else []) + packages

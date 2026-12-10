@@ -91,20 +91,27 @@ def select_tests(inventory: dict[str, list[str]], index: int) -> dict[str, list[
     return selected
 
 
-def expected_commands(selection: dict[str, list[str]]) -> list[dict]:
+def groups_for(package: str, names: list[str], grouped_owner: bool) -> list[list[str]]:
+    if grouped_owner and package == f"{MODULE}/pkg/dsga/owner" and names:
+        return [names[start:start + 6] for start in range(0, len(names), 6)]
+    return [names]
+
+
+def expected_commands(selection: dict[str, list[str]], grouped_owner: bool = False) -> list[dict]:
     commands = []
     ordinary = sorted(package for package in selection if package not in HEAVY_PACKAGES)
     if ordinary:
         commands.append({"packages": ordinary, "run_pattern": "", "exit_code": 0})
     for package in sorted(HEAVY_PACKAGES & selection.keys()):
-        pattern = "^(" + "|".join(re.escape(name) for name in selection[package]) + ")$"
-        commands.append({"packages": [package], "run_pattern": pattern, "exit_code": 0})
+        for group in groups_for(package, selection[package], grouped_owner):
+            pattern = "^(" + "|".join(re.escape(name) for name in group) + ")$"
+            commands.append({"packages": [package], "run_pattern": pattern, "exit_code": 0})
     return commands
 
 
-def validate_commands(commands: object, selection: dict[str, list[str]], label: str) -> None:
+def validate_commands(commands: object, selection: dict[str, list[str]], label: str, grouped_owner: bool = False) -> None:
     require(isinstance(commands, list), f"{label}: commands must be an array")
-    expected = expected_commands(selection)
+    expected = expected_commands(selection, grouped_owner)
     actual = []
     for command in commands:
         require(isinstance(command, dict), f"{label}: invalid command record")
@@ -136,10 +143,11 @@ def reason_lines(output: list[str]) -> str:
     return "\n".join(useful)
 
 
-def inspect_events(path: Path, expected: dict[str, list[str]], *, listing: bool) -> dict:
+def inspect_events(path: Path, expected: dict[str, list[str]], *, listing: bool, grouped_owner: bool = False) -> dict:
     """只从独立执行日志算 run/terminal；枚举日志绝不算执行成功。"""
     label = str(path)
-    packages = {package: {"started": False, "terminal": None, "output": []} for package in expected}
+    groups = {package: groups_for(package, names, grouped_owner and not listing) for package, names in expected.items()}
+    packages = {package: {"started": False, "group": -1, "terminal": None, "output": []} for package in expected}
     listed = {package: [] for package in expected}
     tests = {}
     skipped = []
@@ -164,7 +172,7 @@ def inspect_events(path: Path, expected: dict[str, list[str]], *, listing: bool)
             require(state["started"] and state["terminal"] is None,
                     f"{label}: test event outside package execution: {package}/{name}")
             top = name.split("/", 1)[0]
-            require(top in expected[package], f"{label}: unexpected top-level test: {package}/{top}")
+            require(top in groups[package][state["group"]], f"{label}: unexpected top-level test: {package}/{top}")
             key = (package, name)
             test = tests.setdefault(key, {"started": False, "terminal": None, "output": []})
             if action == "run":
@@ -192,7 +200,10 @@ def inspect_events(path: Path, expected: dict[str, list[str]], *, listing: bool)
                 raise CoverageError(f"{label}: unexpected test action: {action}")
             continue
         if action == "start":
-            require(not state["started"], f"{label}: duplicate package start: {package}")
+            require((not state["started"] or state["terminal"] == "pass") and state["group"] + 1 < len(groups[package]),
+                    f"{label}: duplicate package start: {package}")
+            state["group"] += 1
+            state["terminal"] = None
             state["started"] = True
         elif action in {"pass", "skip"}:
             require(state["started"] and state["terminal"] is None,
@@ -216,7 +227,7 @@ def inspect_events(path: Path, expected: dict[str, list[str]], *, listing: bool)
         else:
             raise CoverageError(f"{label}: unexpected package action: {action}")
     for package, state in packages.items():
-        require(state["started"] and state["terminal"] in {"pass", "skip"},
+        require(state["started"] and state["terminal"] in {"pass", "skip"} and state["group"] == len(groups[package]) - 1,
                 f"{label}: incomplete package terminal: {package}")
     if listing:
         require({package: sorted(names) for package, names in listed.items()} == expected,
@@ -263,7 +274,7 @@ def collect(input_dir: Path, source_commit: str, arch: str, execution: dict) -> 
             require(item.is_file() and not item.is_symlink() and item.resolve().is_relative_to(root),
                     f"missing or unsafe evidence file: {item}")
         report = decode_json(path.read_text(encoding="utf-8"), str(path))
-        require(type(report.get("schema_version")) is int and report["schema_version"] == 2,
+        require(type(report.get("schema_version")) is int and report["schema_version"] in (2, 3),
                 f"{path}: unsupported report schema")
         require(report.get("source_repository") == SOURCE_REPOSITORY and
                 report.get("source_commit") == source_commit and
@@ -302,9 +313,10 @@ def collect(input_dir: Path, source_commit: str, arch: str, execution: dict) -> 
         require(current_inventory == inventory, f"{path}: shard inventory mismatch")
         selection = validate_names(report.get("selection"), "selection")
         require(selection == select_tests(inventory, index), f"{path}: incorrect stable shard selection")
-        validate_commands(report.get("commands"), selection, str(path))
+        grouped_owner = report["schema_version"] == 3
+        validate_commands(report.get("commands"), selection, str(path), grouped_owner)
         inspect_events(path.parent / "list-events.jsonl", inventory, listing=True)
-        actual = inspect_events(path.parent / "go-events.jsonl", selection, listing=False)
+        actual = inspect_events(path.parent / "go-events.jsonl", selection, listing=False, grouped_owner=grouped_owner)
         total.update(actual["counts"])
         skipped.extend({"shard_index": index, **item} for item in actual["skipped"])
         summaries.append({

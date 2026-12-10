@@ -230,6 +230,23 @@ class CoverageContractTest(unittest.TestCase):
                 with self.assertRaises(coverage.CoverageError):
                     self.collect()
 
+    def test_owner_batches_require_each_test_in_its_original_group(self):
+        names = [f"TestOwnerBatch{i:02}" for i in range(13)]
+        selection = {OWNER: names}
+        groups = [names[:6], names[6:12], names[12:]]
+        commands = [self.commands({OWNER: group})[0] for group in groups]
+        coverage.validate_commands(commands, selection, "test", grouped_owner=True)
+        with self.assertRaises(coverage.CoverageError):
+            coverage.validate_commands(commands[:-1], selection, "test", grouped_owner=True)
+        path = self.root / "groups.jsonl"
+        def check(parts):
+            self.write_jsonl(path, [e for part in parts for e in self.make_events({OWNER: part})])
+            return coverage.inspect_events(path, selection, listing=False, grouped_owner=True)
+        self.assertEqual(check(groups)["counts"]["top_level_pass"], len(names))
+        for invalid in (groups[:-1], groups[::-1], [groups[0], *groups], [names]):
+            with self.subTest(invalid=invalid), self.assertRaises(coverage.CoverageError):
+                check(invalid)
+
     def test_source_architecture_caller_run_and_attempt_must_match(self):
         original = self.read_report(3)
         changes = {
