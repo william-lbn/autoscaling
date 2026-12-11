@@ -43,6 +43,11 @@ type DSGAConfig struct {
 	ControlSocketPath string `json:"controlSocketPath,omitempty"`
 	// Separately trusted Worker signer for original scoped prewarm selection.
 	PrewarmOwnerPublicKey string `json:"prewarmOwnerPublicKey,omitempty"`
+	// When sites are configured, only the explicitly named legacy namespace
+	// uses the global route. Each additional site binds the original runner
+	// ServiceAccount UID to a private Gateway, CA and Worker signer.
+	LegacySiteNamespace string                    `json:"legacySiteNamespace,omitempty"`
+	TenantSites         map[string]DSGATenantSite `json:"tenantSites,omitempty"`
 	// 独立平台资格发布器只能挂此资源读取UDS，不共享完整管理端点目录。
 	ResourceReadSocketPath string `json:"resourceReadSocketPath,omitempty"`
 	// 仅可信配置可按VM UID选择原平台资格。跨Pod/boot不会自动收养新资格；
@@ -110,6 +115,12 @@ func (r *Runner) runDSGA(ctx context.Context, logger *zap.Logger, updated util.C
 	pod, err := r.initialDSGAPod(ctx, vm, r.dsgaPodUID)
 	if err != nil {
 		return true, err
+	}
+	if len(config.TenantSites) != 0 {
+		config, err = config.configForRunner(ctx, r.global.kubeClient.CoreV1(), pod)
+		if err != nil {
+			return true, err
+		}
 	}
 	originalPodUID := string(pod.UID)
 	store, err := journal.NewStore(r.global.vmClient.NeonvmV1().VirtualMachines(r.vmName.Namespace), journal.Binding{Namespace: r.vmName.Namespace, Name: r.vmName.Name, VMUID: r.vmUID, Incarnation: vm.Annotations[control.ModeAnnotation][2:]})
