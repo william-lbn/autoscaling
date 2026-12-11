@@ -48,6 +48,7 @@ func TestPodProtectionReportsPermissionFailureWhenOriginalRemainsUnprotected(t *
 			}
 			require.Nil(t, actual)
 			require.ErrorContains(t, err, "scheduler lacks permission to persist Pod protection")
+			require.ErrorContains(t, err, `patch pods in namespace "test" (Pod "cache-fixture")`)
 			require.NotContains(t, err.Error(), "private Kubernetes authorization detail")
 		})
 	}

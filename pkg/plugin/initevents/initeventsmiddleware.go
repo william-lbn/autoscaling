@@ -25,7 +25,14 @@ type InitEventsMiddleware struct {
 
 	mu         sync.Mutex
 	doneAdding bool
-	remaining  map[reconcile.Key]struct{}
+	remaining  map[reconcile.Key]PendingObject
+}
+
+// PendingObject identifies a specific incomplete initial event without retaining its Pod or Node.
+type PendingObject struct {
+	reconcile.Key
+	Namespace string
+	Name      string
 }
 
 func NewInitEventsMiddleware() *InitEventsMiddleware {
@@ -34,7 +41,7 @@ func NewInitEventsMiddleware() *InitEventsMiddleware {
 		notifyDone: make(chan struct{}),
 		mu:         sync.Mutex{},
 		doneAdding: false,
-		remaining:  make(map[reconcile.Key]struct{}),
+		remaining:  make(map[reconcile.Key]PendingObject),
 	}
 }
 
@@ -69,7 +76,7 @@ func (m *InitEventsMiddleware) AddRequired(obj reconcile.Object) {
 		GVK: obj.GetObjectKind().GroupVersionKind(),
 		UID: obj.GetUID(),
 	}
-	m.remaining[k] = struct{}{}
+	m.remaining[k] = PendingObject{Key: k, Namespace: obj.GetNamespace(), Name: obj.GetName()}
 }
 
 // Done returns a channel that will be closed when all of the required objects have been
@@ -94,6 +101,18 @@ func (m *InitEventsMiddleware) Remaining() []reconcile.Key {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+// PendingObjects provides the identities for a startup timeout diagnostic.
+func (m *InitEventsMiddleware) PendingObjects() []PendingObject {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	objects := make([]PendingObject, 0, len(m.remaining))
+	for _, obj := range m.remaining {
+		objects = append(objects, obj)
+	}
+	return objects
 }
 
 // helper function for when reconciling is successful
