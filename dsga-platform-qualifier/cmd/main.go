@@ -160,8 +160,16 @@ func runCollectMode(ctx context.Context, configPath, kubeconfigPath string, publ
 func collectQualification(ctx context.Context, collect func(context.Context) (qualificationissuer.Collection, error), automatic bool, timeout time.Duration) (qualificationissuer.Collection, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	var lastStage, lastReason string
 	for {
 		result, err := collect(ctx)
+		if automatic && err != nil {
+			stage, reason := qualificationissuer.CollectionStage(err), qualificationReason(err)
+			if stage != lastStage || reason != lastReason {
+				fmt.Fprintf(os.Stderr, "qualification collection attempt failed stage=%s reason=%s\n", stage, reason)
+				lastStage, lastReason = stage, reason
+			}
+		}
 		// Exact physical bounds are evaluated only after the original Guest artifact
 		// is verified. The frozen limits cannot change by repeating this read.
 		if err == nil || !automatic || ctx.Err() != nil || apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) ||
@@ -242,30 +250,38 @@ func main() {
 		if errors.As(err, &failed) {
 			stage = failed.stage
 		}
-		reason := "unconfirmed"
-		switch {
-		case errors.Is(err, qualificationissuer.ErrOutsideBudgetBelowProof):
-			reason = "outside_budget_below_proof"
-		case errors.Is(err, qualificationissuer.ErrTargetBudgetAboveUsableMemory):
-			reason = "target_budget_above_usable_memory"
-		case errors.Is(err, qualificationissuer.ErrGuestHugeHostSourceRequired):
-			reason = "guest_huge_host_source_required"
-		case errors.Is(err, qualificationissuer.ErrGuestHugePhysicalSourceRequired):
-			reason = "guest_huge_physical_source_required"
-		case errors.Is(err, context.DeadlineExceeded):
-			reason = "deadline"
-		case errors.Is(err, context.Canceled):
-			reason = "canceled"
-		case apierrors.IsForbidden(err):
-			reason = "forbidden"
-		case apierrors.IsUnauthorized(err):
-			reason = "unauthorized"
-		case apierrors.IsNotFound(err):
-			reason = "not_found"
-		}
+		reason := qualificationReason(err)
 		fmt.Fprintf(os.Stderr, "qualification not issued stage=%s reason=%s; preserve original input and any unconfirmed protected object\n", stage, reason)
 		os.Exit(1)
 	}
+}
+
+func qualificationReason(err error) string {
+	if reason := qualificationissuer.RootReadReason(err); reason != "" {
+		return reason
+	}
+	reason := "unconfirmed"
+	switch {
+	case errors.Is(err, qualificationissuer.ErrOutsideBudgetBelowProof):
+		reason = "outside_budget_below_proof"
+	case errors.Is(err, qualificationissuer.ErrTargetBudgetAboveUsableMemory):
+		reason = "target_budget_above_usable_memory"
+	case errors.Is(err, qualificationissuer.ErrGuestHugeHostSourceRequired):
+		reason = "guest_huge_host_source_required"
+	case errors.Is(err, qualificationissuer.ErrGuestHugePhysicalSourceRequired):
+		reason = "guest_huge_physical_source_required"
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "deadline"
+	case errors.Is(err, context.Canceled):
+		reason = "canceled"
+	case apierrors.IsForbidden(err):
+		reason = "forbidden"
+	case apierrors.IsUnauthorized(err):
+		reason = "unauthorized"
+	case apierrors.IsNotFound(err):
+		reason = "not_found"
+	}
+	return reason
 }
 
 func oneMode(paths ...string) bool {
