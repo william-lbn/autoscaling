@@ -73,8 +73,9 @@ func boundRuntime(vm *vmv1.VirtualMachine, secret *corev1.Secret, initial bool) 
 			} `json:"dynamic_shared_buffers"`
 		} `json:"spec"`
 		Control struct {
-			TLS  json.RawMessage `json:"tls"`
-			JWKS struct {
+			TLS            json.RawMessage                    `json:"tls"`
+			PrivatePrewarm *resourceguard.RuntimePrewarmTrust `json:"private_prewarm_tls"`
+			JWKS           struct {
 				Keys []struct {
 					KeyID     string   `json:"kid"`
 					Use       string   `json:"use"`
@@ -110,10 +111,10 @@ func boundRuntime(vm *vmv1.VirtualMachine, secret *corev1.Secret, initial bool) 
 	// 仅新发行显式选择通用启动。逻辑名称来自原VM metadata，不能把物理
 	// ComputeInstanceID当作名称；完整配置仍走原认证configure，不进入ISO/argv。
 	if selection, present := secret.Data[resourceguard.ComputeStartupSecretKey]; present {
-		// 当前通用发行采用已验收Gateway/Proxy TLS边界，Guest只启动原生
-		// JWT管理口。拒绝与实际未挂载Guest证书不一致的配置，不能悄悄忽略。
+		// 通用 Guest 的普通 PostgreSQL TLS 仍由现有 Gateway 提供。
+		// 专项预热仅开启固定目录和单独入口，走独立的站点信任。
 		if len(native.Control.TLS) != 0 && !bytes.Equal(bytes.TrimSpace(native.Control.TLS), []byte("null")) {
-			return d, fmt.Errorf("generic Compute runtime does not mount Guest TLS material")
+			return d, fmt.Errorf("generic Compute runtime cannot select ordinary Guest SQL TLS")
 		}
 		var selected resourceguard.ComputeStartupSelection
 		if len(selection) > 1024 || json.Unmarshal(selection, &selected) != nil || selected.Validate() != nil || d.ProtocolVersion != 3 && d.ProtocolVersion != 4 {
@@ -121,9 +122,20 @@ func boundRuntime(vm *vmv1.VirtualMachine, secret *corev1.Secret, initial bool) 
 		}
 		sum := sha256.Sum256(config)
 		d.ComputeStartup = &resourceguard.RuntimeComputeStartup{ProtocolVersion: 1, WorkloadName: vm.Name, NativeConfigSHA256: hex.EncodeToString(sum[:]), ControlKeyID: keys[0].KeyID}
+		if trust := native.Control.PrivatePrewarm; trust != nil {
+			if trust.Namespace != vm.Namespace {
+				return d, fmt.Errorf("prewarm trust differs from original VM namespace")
+			}
+			d.ComputeStartup.PrivatePrewarm = trust
+			if err := checkPrewarmVMSpec(&vm.Spec, d.ComputeStartup); err != nil {
+				return d, err
+			}
+		}
 		if _, err := d.Source(); err != nil {
 			return d, err
 		}
+	} else if native.Control.PrivatePrewarm != nil {
+		return d, fmt.Errorf("prewarm requires the original generic Compute startup selection")
 	}
 	if _, err := d.Source(); err != nil {
 		return d, err
@@ -186,7 +198,38 @@ func DecodeRuntime(spec *vmv1.VirtualMachineSpec, encoded string) ([]byte, error
 	if d.Incarnation != b.Incarnation || d.ConfigSecretUID != b.ConfigSecretUID || s.Config.VMUID != b.VMUID || s.Config.ComputeInstanceID != b.ComputeInstanceID {
 		return nil, fmt.Errorf("runtime resource source differs from ready VM")
 	}
+	if err := checkPrewarmVMSpec(spec, d.ComputeStartup); err != nil {
+		return nil, err
+	}
 	return raw, nil
+}
+
+func checkPrewarmVMSpec(spec *vmv1.VirtualMachineSpec, startup *resourceguard.RuntimeComputeStartup) error {
+	if startup == nil || startup.PrivatePrewarm == nil {
+		return nil
+	}
+	trust := startup.PrivatePrewarm
+	server, err := trust.ServerName(startup.WorkloadName)
+	tls := spec.TLS
+	if err != nil || tls == nil || tls.MountPath != resourceguard.FixedManagementTLSPath ||
+		tls.ServerName != server || tls.CertificateIssuer != trust.CertificateIssuer ||
+		tls.RenewBefore.Duration <= 0 || tls.ExpireAfter.Duration <= tls.RenewBefore.Duration {
+		return fmt.Errorf("prewarm certificate differs from original VM startup")
+	}
+	found := false
+	for _, port := range spec.Guest.Ports {
+		if port.Name != resourceguard.RuntimePrewarmPortName && port.Port != int(trust.Port) {
+			continue
+		}
+		if found || port.Name != resourceguard.RuntimePrewarmPortName || port.Port != int(trust.Port) || port.Protocol != vmv1.ProtocolTCP {
+			return fmt.Errorf("prewarm port differs from original VM startup")
+		}
+		found = true
+	}
+	if !found {
+		return fmt.Errorf("prewarm port is absent from original VM startup")
+	}
+	return nil
 }
 
 // DecodeRuntimeAssets沿用旧解压上限与ReadyVM绑定，然后增加非授权的ISO策略资产。

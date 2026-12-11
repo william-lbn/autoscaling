@@ -325,10 +325,10 @@ func (g *Guard) installHugeArrayCgroupMode(ctx context.Context, source nativeBir
 			if e != nil || empty != "" {
 				return errors.Join(ErrUnknown, e, fmt.Errorf("original PG parent must remain empty"))
 			}
-			if e = hugeArraySetController("/sys/fs/cgroup"); e != nil {
-				return e
-			}
-			if e = hugeArraySetController(pgCgroup); e != nil {
+			// The aggregate hugetlb limits and readbacks belong to pgCgroup.
+			// Its parent delegates hugetlb to it. Descendants inherit this
+			// charge without changing the original memory/pids split topology.
+			if e = hugeArraySetController(filepath.Dir(pgCgroup)); e != nil {
 				return e
 			}
 			actual, e := readNumber("/proc/sys/vm/hugetlb_shm_group", false)

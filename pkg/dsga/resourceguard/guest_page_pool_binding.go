@@ -58,6 +58,40 @@ func (o *guestPagePoolHstateObservation) UnmarshalJSON(raw []byte) error {
 
 // 不增加另一预算权威。新页池轴只给原全量Source内的hstate上限，不能改变原任务/
 // System/AS。normal、Guest WholePool、Host backing保持独立；旧normal零池原门仍在。
+func (s SourceConfig) validateHugePoolCeiling() error {
+	switch s.ProtocolVersion {
+	case 1:
+		if s.HugePoolCeiling != nil {
+			return fmt.Errorf("historical resource source cannot declare a second hstate vector")
+		}
+		return nil
+	case 2:
+		if s.Config.ExecutionModel != TrustedControllerExecutionModel || s.CompactBoot != nil ||
+			len(s.HugePoolCeiling) != len(s.Limits.HugePools) {
+			return fmt.Errorf("separate hstate ceilings require a complete trusted Guest pool source")
+		}
+	default:
+		return fmt.Errorf("unsupported resource source protocol %d", s.ProtocolVersion)
+	}
+	envelope := s.Limits
+	envelope.HugePools = s.HugePoolCeiling
+	if err := envelope.Validate(); err != nil {
+		return err
+	}
+	var positive bool
+	for i, boot := range s.Limits.HugePools {
+		maximum := s.HugePoolCeiling[i]
+		if boot.PageSizeKB != maximum.PageSizeKB || boot.Pages > maximum.Pages {
+			return fmt.Errorf("boot hstate exceeds the frozen ceiling or changes its page size")
+		}
+		positive = positive || boot.Pages != 0
+	}
+	if !positive {
+		return fmt.Errorf("Guest HugeTLB birth requires a positive startup pool")
+	}
+	return nil
+}
+
 func guestPagePoolImmutableTarget(plan RuntimeBootRequirements, source SourceConfig, target Limits) error {
 	if !plan.guestPagePool.enabled() || plan.version != 2 || plan.profile != plan.build.ProfileID || plan.memoryOriginProtocol != 2 || plan.kernelPreparationProtocol != 2 || plan.initialWALFamily != "initial8-kernel-prep-userns-v2" || !plan.build.ControlMetadataGuard() || source.Validate() != nil || plan.sourceSHA != plan.guestPagePool.ResourceSourceSHA256 || plan.runtimeSHA != plan.guestPagePool.RuntimeDocumentSHA256 {
 		return fmt.Errorf("original Guest page-pool runtime plan incomplete")
@@ -65,11 +99,15 @@ func guestPagePoolImmutableTarget(plan RuntimeBootRequirements, source SourceCon
 	if _, e := plan.guestPagePool.sha(); e != nil {
 		return e
 	}
-	if target.Validate() != nil || len(target.HugePools) != len(source.Limits.HugePools) {
+	upper := source.Limits.HugePools
+	if source.ProtocolVersion == 2 {
+		upper = source.HugePoolCeiling
+	}
+	if target.Validate() != nil || len(target.HugePools) != len(upper) {
 		return fmt.Errorf("Guest page-pool omits original full hstates")
 	}
 	positive := false
-	for i, u := range source.Limits.HugePools {
+	for i, u := range upper {
 		p := target.HugePools[i]
 		if u.Pages != 0 {
 			positive = true

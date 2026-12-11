@@ -22,7 +22,19 @@ func validatedRuntimeISOAssets(assets map[string][]byte) ([]runtimeISOAsset, err
 	if len(assets) == 0 {
 		return nil, nil
 	}
-	if len(assets) > 7 {
+	names := [...]string{
+		runtimeResourceAsset,
+		resourceguard.RuntimeComputePublicAssetName,
+		resourceguard.RuntimePrewarmListenerAssetName,
+		resourceguard.RuntimePrewarmGatewayCAAssetName,
+		resourceguard.RuntimePrewarmPageserverCAAssetName,
+		"dsga-physical-kernel.json",
+		"dsga-kernel-bootstrap.json",
+		"dsga-prebootstrap-system.json",
+		"dsga-normal-split.json",
+		"dsga-native-birth.json",
+	}
+	if len(assets) > len(names) {
 		return nil, fmt.Errorf("too many runtime policy assets")
 	}
 	raw, ok := assets[runtimeResourceAsset]
@@ -36,15 +48,6 @@ func validatedRuntimeISOAssets(assets map[string][]byte) ([]runtimeISOAsset, err
 	expected[runtimeResourceAsset] = raw
 	if len(assets) != len(expected) {
 		return nil, fmt.Errorf("runtime policy asset set differs from original document")
-	}
-	names := [...]string{
-		runtimeResourceAsset,
-		resourceguard.RuntimeComputePublicAssetName,
-		"dsga-physical-kernel.json",
-		"dsga-kernel-bootstrap.json",
-		"dsga-prebootstrap-system.json",
-		"dsga-normal-split.json",
-		"dsga-native-birth.json",
 	}
 	result := make([]runtimeISOAsset, 0, len(expected))
 	seenISO := map[string]bool{}

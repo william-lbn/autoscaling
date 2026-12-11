@@ -220,12 +220,17 @@ func (worker *PGWorker) executeControl(ctx context.Context, command control.Coor
 	callCtx = worker.scopeServiceRecoveryLease(callCtx, command, safetySnapshot)
 	var err error
 	switch command.Action {
+	case control.CoordinationFreezeScopedPrewarm:
+		result.Prewarm, err = worker.controlFreezeScopedPrewarm(callCtx, safetySnapshot, *command.Key, *command.PrewarmProvider)
+		if err == nil {
+			result.Progress = pgexec.Reconciled
+		}
 	case control.CoordinationPrewarmProviderPlan:
 		result.PrewarmPlan, err = worker.controlPrewarmProviderPlan(callCtx, safetySnapshot, *command.Key)
 		if err == nil {
 			result.Progress = pgexec.Reconciled
 		}
-	case control.CoordinationStartPrewarm, control.CoordinationStatusPrewarm, control.CoordinationCancelPrewarm:
+	case control.CoordinationStartPrewarm, control.CoordinationStatusPrewarm, control.CoordinationCancelPrewarm, control.CoordinationPrepareScopedPrewarm:
 		result.Prewarm, err = worker.controlPrewarm(callCtx, safetySnapshot, command.Action, *command.Key)
 		if err == nil {
 			result.Progress = pgexec.Reconciled

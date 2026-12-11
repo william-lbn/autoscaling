@@ -7,6 +7,7 @@ import (
 
 	"github.com/neondatabase/autoscaling/pkg/dsga/initialexec"
 	"github.com/neondatabase/autoscaling/pkg/dsga/pgexec"
+	"github.com/neondatabase/autoscaling/pkg/dsga/policy"
 	"github.com/neondatabase/autoscaling/pkg/dsga/prepareexec"
 	"github.com/neondatabase/autoscaling/pkg/dsga/runtimeselection"
 )
@@ -52,7 +53,7 @@ func (w *PGWorker) refreshRuntimeSelection(ctx context.Context) bool {
 		w.runtimeStatus.State = "applied"
 		return true
 	}
-	if w.automatic != nil && w.automatic.pending != nil {
+	if w.automatic != nil && w.automatic.pending != nil || w.pendingAutomaticCache() {
 		w.runtimeStatus.State = "waiting_for_original_operation"
 		return false
 	}
@@ -142,6 +143,16 @@ func (w *PGWorker) refreshRuntimeSelection(ctx context.Context) bool {
 	}
 	// 这里只换可丢弃的采样窗口。SDK、Journal、原资格、待决命令均不重建。
 	w.automatic = automatic
+	w.cacheAutomatic = nil
+	if selected.CacheAutomatic != nil && selected.SuspensionOperation == "" {
+		config := *selected.CacheAutomatic
+		engine, err := policy.NewCache(config.Policy)
+		if err != nil {
+			w.runtimeStatus.State = "invalid_automatic_cache_policy"
+			return false
+		}
+		w.cacheAutomatic = &automaticCache{config: config, engine: engine}
+	}
 	w.runtimeStatus.AppliedGeneration, w.runtimeStatus.AppliedSHA256 = selected.Generation, digest
 	w.runtimeStatus.State = "applied"
 	return true

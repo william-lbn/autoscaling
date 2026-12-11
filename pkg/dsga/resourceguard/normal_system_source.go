@@ -172,7 +172,7 @@ func normalSystemAllowedVersionFile(version uint32, p, kind string) bool {
 }
 func (m NormalSystemSourceManifest) Validate() error {
 	ref, e := LookupPhysicalKernelBuild(NormalSplitV1PhysicalKernelProfileID)
-	if m.ProtocolVersion == 3 && (m.Kernel.ControlMetadataGuard() || m.Kernel == compactFixedKernelBuild()) {
+	if m.ProtocolVersion == 3 && (m.Kernel.ControlMetadataGuard() || m.Kernel.isFixedCompact()) {
 		// Only exact reviewed metadata-family artifacts can select this inventory.
 		ref, e = LookupPhysicalKernelBuild(m.Kernel.ProfileID)
 	}

@@ -30,7 +30,7 @@ func privateRegular(fd int, mode uint32) error {
 	return nil
 }
 
-func lockState(ctx context.Context, path string) (*lockedState, error) {
+func openPrivateResourceStateDirectory(path string) (*os.File, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, fmt.Errorf("resource state directory must be absolute and clean")
 	}
@@ -45,7 +45,15 @@ func lockState(ctx context.Context, path string) (*lockedState, error) {
 		dir.Close()
 		return nil, err
 	}
-	lockfd, err := unix.Openat(fd, "lock", unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
+	return dir, nil
+}
+
+func lockState(ctx context.Context, path string) (*lockedState, error) {
+	dir, err := openPrivateResourceStateDirectory(path)
+	if err != nil {
+		return nil, err
+	}
+	lockfd, err := unix.Openat(int(dir.Fd()), "lock", unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
 	if err != nil {
 		dir.Close()
 		return nil, err

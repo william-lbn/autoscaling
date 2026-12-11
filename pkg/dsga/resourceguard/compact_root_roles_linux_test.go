@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -54,7 +56,11 @@ func TestCompactRolesPersistExactAuthorizedCgroups(t *testing.T) {
 	source := compactBindingSource(t)
 	runtime := compactRoleRuntimeFixture(t, source)
 	ctx := context.Background()
-	state, err := lockState(ctx, t.TempDir())
+	journalDir := filepath.Join(t.TempDir(), "guard-journal")
+	if err := os.Mkdir(journalDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	state, err := lockState(ctx, journalDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +79,25 @@ func TestCompactRolesPersistExactAuthorizedCgroups(t *testing.T) {
 	guest := CompactGuestStartup{Identity: id, PossibleCPUs: 1, PageBytes: 4096, ManagedNonmovable: 47000, ManagedMovable: 204563,
 		Physical: CompactPhysicalBounds{NonmovablePresentPages: 50000, MovablePresentPages: 207000,
 			PIDHardLimit: 301, PageListHighFraction: 64, MinFreeKiB: 1024, WatermarkScale: 10}}
-	receipt := bootprotocol.CompactGuestPhysicalReceipt{PhysicalSHA256: strings.Repeat("ab", 32)}
+	var doc RuntimeDocument
+	if err := json.Unmarshal(runtime, &doc); err != nil {
+		t.Fatal(err)
+	}
+	facts := json.RawMessage(`{"test":"original solid physical evidence"}`)
+	digest := strings.Repeat("ab", 32)
+	boot := source.CompactBoot
+	challenge := bootprotocol.InitialPrebootChallenge{ProtocolVersion: 1, Scope: bootprotocol.InitialPrebootScope,
+		SourceSHA256: digest, Nonce: digest, HostStageSHA256: digest,
+		RuntimeSHA256: physicalDigest(runtime), ResourceSHA256: doc.SourceSHA256, ConfigSecretUID: doc.ConfigSecretUID,
+		KernelBuildSHA256: boot.KernelSHA256, OriginalBase: boot.MemoryBytes, BusinessMinimum: boot.MemoryBytes, Maximum: boot.MemoryBytes,
+		Identity: bootprotocol.RunnerIdentity{VMUID: id.VMUID, Incarnation: doc.Incarnation, RunnerPodUID: "runner-one",
+			RunnerBootID: strings.Repeat("cd", 16), NodeUID: "node-one", MinimumBytes: boot.MemoryBytes, MaximumBytes: boot.MemoryBytes, BlockBytes: 8 << 20}}
+	receipt := bootprotocol.CompactGuestPhysicalReceipt{ProtocolVersion: 1, Scope: bootprotocol.CompactGuestPhysicalScope,
+		Challenge: challenge, GuestBootID: id.GuestBootID, KernelNotesSHA256: compactFixedKernelBuild().KernelNotesSHA256,
+		PhysicalSHA256: physicalDigest(facts), GuestUsableBytes: boot.MemoryBytes}
+	if receipt.Validate() != nil {
+		t.Fatal("test fixture needs a valid Compact physical source")
+	}
 	small := source.Limits
 	small.OutsideUpperBytes = 480 << 20
 	undersized := source
@@ -95,7 +119,44 @@ func TestCompactRolesPersistExactAuthorizedCgroups(t *testing.T) {
 	if err := prepareCompactRoleCgroups(ctx, state, k, runtime, source.Limits, guest, receipt, true); err != nil || len(k.writes) != before {
 		t.Fatalf("verified replay retried role state changes: %v, writes=%v", err, k.writes)
 	}
+	if _, err := readCompactArraySplitLayout(state, k, source, runtime, id); err == nil {
+		t.Fatal("array reader accepted role records with no original Host physical confirmation")
+	}
+	seal := func(name string, value any) {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = state.createPhysicalFile(name, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sha, err := receipt.SHA256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seal(compactGuestPhysicalStateName, map[string]any{"receipt": receipt, "facts": facts})
+	if _, err = readCompactArraySplitLayout(state, k, source, runtime, id); err == nil {
+		t.Fatal("array reader accepted Guest physical evidence without the Host commit")
+	}
+	seal(compactGuestPhysicalCommitName, bootprotocol.CompactHostPhysicalCommit{ProtocolVersion: 1,
+		Scope: bootprotocol.CompactHostPhysicalCommitScope, ReceiptSHA256: sha})
+	if r, err := state.load(); err != nil || r != nil {
+		t.Fatalf("the Array layout is loaded before the primary journal is created: %v", err)
+	}
+	if got, err := readCompactArraySplitLayout(state, k, source, runtime, id); err != nil || got.Arrays == nil || *got.Arrays != *snap.Arrays {
+		t.Fatalf("array reader did not reopen the original Compact topology before Root bootstrap: %v", err)
+	}
+	foreign := id
+	foreign.GuestBootID = "12345678-1234-1234-1234-123456789abd"
+	if _, err := readCompactArraySplitLayout(state, k, source, runtime, foreign); err == nil {
+		t.Fatal("another Guest adopted the original Array role topology")
+	}
 	k.snapshot.Arrays.Inode++
+	if _, err := readCompactArraySplitLayout(state, k, source, runtime, id); err == nil {
+		t.Fatal("array reader accepted a replacement array cgroup")
+	}
 	if _, err := readOriginalCompactRoleCgroups(state, k, runtime, id, receipt.PhysicalSHA256, source.Limits); err == nil {
 		t.Fatal("replacement array cgroup acquired original role identity")
 	}

@@ -41,10 +41,11 @@ func (s ComputeStartupSelection) Validate() error {
 }
 
 type RuntimeComputeStartup struct {
-	ProtocolVersion    uint32 `json:"protocol_version"`
-	WorkloadName       string `json:"workload_name"`
-	NativeConfigSHA256 string `json:"native_config_sha256"`
-	ControlKeyID       string `json:"control_key_id"`
+	ProtocolVersion    uint32               `json:"protocol_version"`
+	WorkloadName       string               `json:"workload_name"`
+	NativeConfigSHA256 string               `json:"native_config_sha256"`
+	ControlKeyID       string               `json:"control_key_id"`
+	PrivatePrewarm     *RuntimePrewarmTrust `json:"private_prewarm,omitempty"`
 }
 
 func (s *RuntimeComputeStartup) UnmarshalJSON(raw []byte) error {
@@ -65,6 +66,13 @@ func (s RuntimeComputeStartup) validate() error {
 	if s.ProtocolVersion != 1 || len(s.WorkloadName) > 63 || !runtimeWorkloadName.MatchString(s.WorkloadName) ||
 		err != nil || len(digest) != sha256.Size || hex.EncodeToString(digest) != s.NativeConfigSHA256 || !runtimeKeyID.MatchString(s.ControlKeyID) {
 		return fmt.Errorf("invalid original Compute startup binding")
+	}
+	if s.PrivatePrewarm != nil {
+		if err := s.PrivatePrewarm.Validate(); err != nil {
+			return err
+		}
+		_, err := s.PrivatePrewarm.ServerName(s.WorkloadName)
+		return err
 	}
 	return nil
 }

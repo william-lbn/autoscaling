@@ -112,7 +112,7 @@ func TestCompactRunnerUsesFrozenStaticArguments(t *testing.T) {
 	spec.Guest.MemorySlots.Min, spec.Guest.MemorySlots.Use, spec.Guest.MemorySlots.Max = 128, 128, 128
 	spec.Guest.CPUs.Min, spec.Guest.CPUs.Use, spec.Guest.CPUs.Max = 500, 500, 500
 	got, err := initialBootMemoryArguments(initial, spec)
-	if err != nil || !reflect.DeepEqual(got, []string{"-m", "size=1024M"}) || validateFixedRuntimeVMSpec(initial, spec) != nil {
+	if err != nil || !reflect.DeepEqual(got, []string{"-m", "size=1024M", "-S"}) || validateFixedRuntimeVMSpec(initial, spec) != nil {
 		t.Fatalf("frozen static Runner arguments: %v %v", got, err)
 	}
 	line := makeKernelCmdline(initial, nil, spec, &vmv1.VirtualMachineStatus{}, "")
