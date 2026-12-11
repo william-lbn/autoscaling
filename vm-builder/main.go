@@ -200,7 +200,7 @@ type inittabCommand struct {
 // separate ABI2 contract.
 func normalExplicitKernelHelper(profile string, abi uint) bool {
 	switch profile {
-	case resourceguard.CompactFixedV1PhysicalKernelProfileID:
+	case resourceguard.CompactFixedV1PhysicalKernelProfileID, resourceguard.CompactFixedV2PhysicalKernelProfileID:
 		return abi == 0
 	case resourceguard.GuestHugePhysicalKernelProfileID:
 		return abi == 2
@@ -305,7 +305,7 @@ func main() {
 					log.Fatal(err)
 				}
 			}
-			if *normalPhysicalKernelProfile == resourceguard.CompactFixedV1PhysicalKernelProfileID {
+			if resourceguard.IsCompactKernelProfile(*normalPhysicalKernelProfile) {
 				if e := prepareCompactStartup(*normalManifestRoot, plan); e != nil {
 					log.Fatal(e)
 				}

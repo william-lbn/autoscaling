@@ -29,13 +29,12 @@ type CompactGuestQualification struct {
 }
 
 func (a CompactGuestQualification) validate() error {
-	ref := compactFixedKernelBuild()
 	g := a.Guest
 	if a.ProtocolVersion != 1 || a.Scope != compactGuestQualificationScope ||
 		control.ValidateIncarnation(a.Incarnation) != nil || control.ValidateID(a.ConfigSecretUID, "compact config Secret") != nil ||
 		!physicalDigestValid(a.RuntimeSHA256) || !physicalDigestValid(a.ResourceSourceSHA256) || !physicalDigestValid(a.RootStateSHA256) ||
-		a.Bootstrap.Validate() != nil || g.Identity.Validate() != nil || g.Identity.SystemCgroupInode == 0 || g.Kernel != ref ||
-		g.ObservedNotesSHA256 != ref.KernelNotesSHA256 || g.PrivateMemoryBytes == 0 || g.ArraysMemoryBytes == 0 {
+		a.Bootstrap.Validate() != nil || g.Identity.Validate() != nil || g.Identity.SystemCgroupInode == 0 || !g.Kernel.isFixedCompact() ||
+		g.ObservedNotesSHA256 != g.Kernel.KernelNotesSHA256 || g.PrivateMemoryBytes == 0 || g.ArraysMemoryBytes == 0 {
 		return fmt.Errorf("original compact Guest qualification source is incomplete")
 	}
 	total, err := g.ConfirmedLimits.TotalUpperBytes()

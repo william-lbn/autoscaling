@@ -350,7 +350,7 @@ func arrayPopulateKernelBuild(c arrayPopulateContext, source SourceConfig, raw [
 		return zero, ErrUnknown
 	}
 	if source.CompactBoot != nil {
-		ref := compactFixedKernelBuild()
+		ref := CompactKernelForPolicy(source.CompactBoot)
 		if d.ProtocolVersion != 3 || source.CompactBoot.KernelSHA256 != ref.KernelArtifactSHA256 {
 			return zero, fmt.Errorf("original Compact array metadata source differs")
 		}

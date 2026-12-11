@@ -389,6 +389,7 @@ def inspect_guest_oci(archive_path, image_digest, arch, disk_sha256, kernel_sha2
 
 
 COMPACT_KERNEL_PROFILE = "neon-linux-6.12.26-dsga-compact-fixed-v1"
+COMPACT_KERNEL_PROFILES = (COMPACT_KERNEL_PROFILE, "neon-linux-6.12.26-dsga-compact-fixed-v2")
 
 
 def readback_guest_root(disk, scratch, builder, plan, base_sha, major, postgres_sha, *, physical_kernel_profile=None):
@@ -427,7 +428,7 @@ def verify_normal_guest_oci(archive, image_digest, disk_sha, kernel_sha, builder
         raise ValueError("Normal Guest verification requires PG17 or PG18 and immutable build checksums")
     if sha256(builder) != builder_sha or sha256(plan) != plan_sha:
         raise ValueError("Builder or plan differs from the independent build input")
-    if physical_kernel_profile is not None and (physical_kernel_profile != COMPACT_KERNEL_PROFILE or runtime_elf_sha256 is None):
+    if physical_kernel_profile is not None and (physical_kernel_profile not in COMPACT_KERNEL_PROFILES or runtime_elf_sha256 is None):
         raise ValueError("Explicit Compact kernel requires exact profile and independent ELF inputs")
     if runtime_elf_sha256 is not None:
         # 旧收据可继续检查原闭包。发行模式显式提供三份独立 ELF 摘要，
@@ -487,7 +488,7 @@ def main():
     for name in ("builder", "builder-sha256", "plan", "plan-sha256", "base-sha256", "postgres-sha256"):
         normal.add_argument("--" + name, required=True)
     normal.add_argument("--postgres-major", required=True, type=int, choices=[17, 18])
-    normal.add_argument("--physical-kernel-profile", choices=[COMPACT_KERNEL_PROFILE])
+    normal.add_argument("--physical-kernel-profile", choices=COMPACT_KERNEL_PROFILES)
     normal.add_argument("--runtime-elf-sha256", type=pathlib.Path,
                         help="JSON with independently built compute_ctl, neonvmd and dsga_resource_guard digests")
     for command in [verify, inspect, aggregate]:

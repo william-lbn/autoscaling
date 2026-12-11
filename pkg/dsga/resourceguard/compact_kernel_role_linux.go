@@ -52,7 +52,7 @@ func prepareCompactKernelRoles(ctx context.Context, state *lockedState, source S
 		return err
 	}
 	notes, err := physicalKernelNotes()
-	ref := compactFixedKernelBuild()
+	ref := CompactKernelForPolicy(source.CompactBoot)
 	if err != nil || release != ref.KernelRelease || physicalDigest(notes) != ref.KernelNotesSHA256 {
 		return fmt.Errorf("compact role preparation requires exact live metadata guard kernel")
 	}

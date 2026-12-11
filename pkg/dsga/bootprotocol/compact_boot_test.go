@@ -38,6 +38,28 @@ func TestCompactHostBinding(t *testing.T) {
 	}
 }
 
+func TestCompactTaskBudgetProtocol(t *testing.T) {
+	c, _ := fixedGeometryFixture()
+	p := CompactBoot{ProtocolVersion: 2, KernelSHA256: c.KernelBuildSHA256, MemoryBytes: 1 << 30,
+		CPUMillicores: 500, KernelCoreKiB: 192 << 10, PIDHardLimit: 4096, ConcurrentTaskLimit: 300}
+	if p.Validate() != nil || p.ValidateKernelCommandLine("kernelcore=196608K neonvm.pid_max_limit=4096 "+CompactMemoryAccountingArg) != nil {
+		t.Fatal("fixed v2 source rejected")
+	}
+	for _, change := range []func(*CompactBoot){
+		func(p *CompactBoot) { p.ProtocolVersion = 1 },
+		func(p *CompactBoot) { p.PIDHardLimit = 301 },
+		func(p *CompactBoot) { p.ConcurrentTaskLimit = 0 },
+		func(p *CompactBoot) { p.ConcurrentTaskLimit = 299 },
+		func(p *CompactBoot) { p.ConcurrentTaskLimit = 301 },
+	} {
+		mixed := p
+		change(&mixed)
+		if mixed.Validate() == nil {
+			t.Fatalf("mixed or unqualified policy accepted: %+v", mixed)
+		}
+	}
+}
+
 func TestCompactGuestZoneBinding(t *testing.T) {
 	const release = "6.12.26-neon-dsga-compact-fixed-v1"
 	challenge, _ := fixedGeometryFixture()

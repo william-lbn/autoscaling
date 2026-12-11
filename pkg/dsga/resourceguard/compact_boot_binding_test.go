@@ -83,6 +83,21 @@ func TestCompactFrozenSourceRequiresOriginalAdmission(t *testing.T) {
 
 func TestCompactStartupRequiresSameOriginalRunnerAndRoot(t *testing.T) {
 	source := compactBindingSource(t)
+	t.Run("historical v1", func(t *testing.T) { checkOriginalCompactBinding(t, source) })
+	source.CompactBoot = &bootprotocol.CompactBoot{
+		ProtocolVersion: 2, MemoryBytes: 1 << 30, CPUMillicores: 500, KernelCoreKiB: 192 << 10,
+		KernelSHA256: compactFixedV2KernelBuild().KernelArtifactSHA256, PIDHardLimit: 4096, ConcurrentTaskLimit: 300,
+	}
+	t.Run("independent task budget v2", func(t *testing.T) { checkOriginalCompactBinding(t, source) })
+}
+
+func checkOriginalCompactBinding(t *testing.T, source SourceConfig) {
+	t.Helper()
+	ref := CompactKernelForPolicy(source.CompactBoot)
+	args, err := source.CompactBoot.KernelArguments()
+	if err != nil {
+		t.Fatal(err)
+	}
 	runtime, raw := compactBindingRuntime(t, source)
 	h := strings.Repeat("ab", 32)
 	challenge := bootprotocol.InitialPrebootChallenge{
@@ -103,12 +118,12 @@ func TestCompactStartupRequiresSameOriginalRunnerAndRoot(t *testing.T) {
 	guest := CompactGuestStartup{
 		Identity: Identity{VMUID: source.Config.VMUID, ComputeInstanceID: source.Config.ComputeInstanceID,
 			GuestBootID: "12345678-1234-1234-1234-123456789abc", CgroupDevice: 2, CgroupInode: 100, SystemCgroupDevice: 2, SystemCgroupInode: 101},
-		Kernel: compactFixedKernelBuild(), ObservedNotesSHA256: compactFixedKernelBuild().KernelNotesSHA256,
-		KernelCommandLine: "console=ttyS0 kernelcore=196608K neonvm.pid_max_limit=301 " + bootprotocol.CompactMemoryAccountingArg, PageBytes: 4096, ManagedNonmovable: 47000, ManagedMovable: 204563,
+		Kernel: ref, ObservedNotesSHA256: ref.KernelNotesSHA256,
+		KernelCommandLine: "console=ttyS0 " + strings.Join(args, " "), PageBytes: 4096, ManagedNonmovable: 47000, ManagedMovable: 204563,
 		UsableMemoryBytes: 1030402048, PossibleCPUs: 1, PrivateMemoryBytes: 32 << 20, ArraysMemoryBytes: 32 << 20,
 		ConfirmedLimits: source.Limits,
 		Physical: CompactPhysicalBounds{NonmovablePresentPages: 50000, MovablePresentPages: 207000,
-			PIDHardLimit: 301, PageListHighFraction: 64, MinFreeKiB: 1024, WatermarkScale: 10},
+			PIDHardLimit: source.CompactBoot.PIDHardLimit, ConcurrentTaskLimit: source.CompactBoot.ConcurrentTaskLimit, PageListHighFraction: 64, MinFreeKiB: 1024, WatermarkScale: 10},
 	}
 	physical, err := compactGuestPhysicalProjection(guest)
 	if err != nil {
@@ -135,6 +150,8 @@ func TestCompactStartupRequiresSameOriginalRunnerAndRoot(t *testing.T) {
 		"reported notes only":    func(s *CompactGuestStartup) { s.ObservedNotesSHA256 = h },
 		"two possible CPUs":      func(s *CompactGuestStartup) { s.PossibleCPUs = 2 },
 		"changed admitted limit": func(s *CompactGuestStartup) { s.ConfirmedLimits.PidsMaxTasks++ },
+		"changed task budget":    func(s *CompactGuestStartup) { s.Physical.ConcurrentTaskLimit++ },
+		"changed PID bound":      func(s *CompactGuestStartup) { s.Physical.PIDHardLimit++ },
 		"Normal envelope EOM":    func(s *CompactGuestStartup) { s.ArraysMemoryBytes = 160 << 20 },
 		"present below managed":  func(s *CompactGuestStartup) { s.Physical.NonmovablePresentPages = 42000 },
 		"present exceeds VM":     func(s *CompactGuestStartup) { s.Physical.MovablePresentPages = 250000 },

@@ -229,7 +229,7 @@ func readCompactArraySplitLayout(state *lockedState, k normalSplitKernel, source
 	if id.VMUID != source.Config.VMUID || id.ComputeInstanceID != source.Config.ComputeInstanceID {
 		return zero, fmt.Errorf("compact array split current VM differs")
 	}
-	receipt, _, err := readCommittedCompactPhysicalWitness(state, runtime, id, compactFixedKernelBuild().KernelNotesSHA256)
+	receipt, _, err := readCommittedCompactPhysicalWitness(state, runtime, id, CompactKernelForPolicy(source.CompactBoot).KernelNotesSHA256)
 	if err != nil {
 		return zero, err
 	}
