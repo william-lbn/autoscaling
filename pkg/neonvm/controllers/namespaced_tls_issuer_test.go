@@ -1,0 +1,110 @@
+package controllers
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"math/big"
+	"testing"
+	"time"
+
+	certv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
+	vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
+	core "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+)
+
+func TestPrivateIssuerUsesVMNamespaceAndOriginalAuthority(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "site"}, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, ca, ca, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := "private-neon"
+	site := NamespacedTLSIssuer{Namespace: ns, Issuer: "local-ca", IssuerUID: "original-issuer", ClusterDomain: "cluster.local", CAPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))}
+	data, err := json.Marshal([]NamespacedTLSIssuer{site})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites, err := ParseNamespacedTLSIssuers(string(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := &vmv1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "cp-0123456789abcdef", UID: "original-vm"}}
+	vm.Spec.DSGABootstrap = &vmv1.DSGABootstrap{}
+	vm.Spec.TLS = &vmv1.TLSProvisioning{CertificateIssuer: site.Issuer, ServerName: vm.Name + "-prewarm-private." + ns + ".svc.cluster.local", ExpireAfter: metav1.Duration{Duration: time.Hour}, RenewBefore: metav1.Duration{Duration: time.Minute}}
+	vm.Status.TLSSecretName = "vm-tls"
+	issuer := &certv1.Issuer{ObjectMeta: metav1.ObjectMeta{Name: site.Issuer, Namespace: ns, UID: site.IssuerUID}}
+	issuer.Spec.CA = &certv1.CAIssuer{SecretName: "private-root"}
+	s := runtime.NewScheme()
+	for _, install := range []func(*runtime.Scheme) error{vmv1.AddToScheme, core.AddToScheme, certv1.AddToScheme} {
+		if err := install(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := fake.NewClientBuilder().WithScheme(s).WithObjects(issuer, vm).Build()
+	r := &VMReconciler{Client: client, APIReader: client, Scheme: s, Config: &ReconcilerConfig{NamespacedTLSIssuers: sites}}
+	if _, err = r.reconcileCertificateSecret(ctx, vm); err != nil {
+		t.Fatal(err)
+	}
+	var req certv1.CertificateRequest
+	if err = client.Get(ctx, types.NamespacedName{Name: vm.Name, Namespace: ns}, &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Spec.IssuerRef != site.issuerRef() || len(req.Spec.Usages) != 2 || req.Spec.Usages[1] != certv1.UsageServerAuth || !metav1.IsControlledBy(&req, vm) {
+		t.Fatal("wrong original certificate request")
+	}
+	block, _ := pem.Decode(req.Spec.Request)
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), DNSNames: csr.DNSNames, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}
+	raw, err := x509.CreateCertificate(rand.Reader, leaf, ca, csr.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tmp core.Secret
+	if err = client.Get(ctx, types.NamespacedName{Name: "vm-tls-tmp", Namespace: ns}, &tmp); err != nil {
+		t.Fatal(err)
+	}
+	bound := sites[ns]
+	key := tmp.Data[core.TLSPrivateKeyKey]
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw})
+	if err = bound.checkPair(vm, cert, key); err != nil {
+		t.Fatal(err)
+	}
+	foreignVM := vm.DeepCopy()
+	foreignVM.Spec.TLS.ServerName = "other." + ns + ".svc"
+	if _, err = r.privateTLSIssuer(ctx, foreignVM); err == nil || bound.checkPair(foreignVM, cert, key) == nil {
+		t.Fatal("foreign SAN accepted")
+	}
+	bad := site
+	bad.IssuerUID = "replaced"
+	r.Config.NamespacedTLSIssuers = map[string]NamespacedTLSIssuer{ns: bad}
+	if _, err = r.privateTLSIssuer(ctx, vm); err == nil {
+		t.Fatal("different issuer UID accepted")
+	}
+	r.Config.NamespacedTLSIssuers = nil
+	if b, err := r.privateTLSIssuer(ctx, vm); err != nil || b != nil {
+		t.Fatal("unconfigured namespace changed")
+	}
+	unscoped, err := certReqSpec(vm, caKey)
+	if err != nil || unscoped.Spec.IssuerRef.Kind != "ClusterIssuer" {
+		t.Fatal("existing ClusterIssuer path changed")
+	}
+}

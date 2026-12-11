@@ -134,8 +134,14 @@ func main() {
 	}
 
 	reconcilerMetrics := controllers.MakeReconcilerMetrics()
+	issuerSites, err := controllers.ParseNamespacedTLSIssuers(os.Getenv("NEONVM_NAMESPACED_TLS_ISSUERS"))
+	if err != nil {
+		setupLog.Error(err, "invalid namespaced TLS issuer configuration")
+		os.Exit(1)
+	}
 
 	rc := &controllers.ReconcilerConfig{
+		NamespacedTLSIssuers:    issuerSites,
 		DisableRunnerCgroup:     cli.disableRunnerCgroup,
 		MaxConcurrentReconciles: cli.concurrencyLimit,
 		SkipUpdateValidationFor: cli.skipUpdateValidationFor,

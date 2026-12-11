@@ -29,11 +29,15 @@ import (
 
 func (r *VMReconciler) reconcileCertificateSecret(ctx context.Context, vm *vmv1.VirtualMachine) (*corev1.Secret, error) {
 	log := log.FromContext(ctx)
+	site, err := r.privateTLSIssuer(ctx, vm)
+	if err != nil {
+		return nil, err
+	}
 
 	certSecret := &corev1.Secret{}
 
 	// Check if the TLS secret exists, if not start the creation routine.
-	err := r.Get(ctx, types.NamespacedName{Name: vm.Status.TLSSecretName, Namespace: vm.Namespace}, certSecret)
+	err = r.Get(ctx, types.NamespacedName{Name: vm.Status.TLSSecretName, Namespace: vm.Namespace}, certSecret)
 	if err != nil && !apierrors.IsNotFound(err) {
 		log.Error(err, "Failed to get vm TLS secret")
 		return nil, err
@@ -44,6 +48,9 @@ func (r *VMReconciler) reconcileCertificateSecret(ctx context.Context, vm *vmv1.
 		log.Info("VirtualMachine TLS secret not found", "Secret.Namespace", vm.Namespace, "Secret.Name", vm.Status.TLSSecretName)
 		certNotFound = true
 	} else {
+		if site != nil && !metav1.IsControlledBy(certSecret, vm) {
+			return nil, errPrivateTLS
+		}
 		// check the certificate expiration
 		certs, err := pki.DecodeX509CertificateChainBytes(certSecret.Data[corev1.TLSCertKey])
 		if err != nil {
@@ -54,6 +61,11 @@ func (r *VMReconciler) reconcileCertificateSecret(ctx context.Context, vm *vmv1.
 
 		// if not yet due for renewal
 		if time.Now().Before(renewAt) {
+			if site != nil {
+				if err := site.checkPair(vm, certSecret.Data[corev1.TLSCertKey], certSecret.Data[corev1.TLSPrivateKeyKey]); err != nil {
+					return nil, err
+				}
+			}
 			// just in case they were left around due to a transient issue.
 			if err := r.cleanupTmpSecrets(ctx, vm); err != nil {
 				return nil, err
@@ -79,6 +91,9 @@ func (r *VMReconciler) reconcileCertificateSecret(ctx context.Context, vm *vmv1.
 	}
 
 	key, err := pki.DecodePrivateKeyBytes(tmpKeySecret.Data[corev1.TLSPrivateKeyKey])
+	if site != nil && !metav1.IsControlledBy(tmpKeySecret, vm) {
+		return nil, errPrivateTLS
+	}
 	if err != nil {
 		log.Error(err, "Failed to decode TLS private key")
 		return nil, err
@@ -91,12 +106,15 @@ func (r *VMReconciler) reconcileCertificateSecret(ctx context.Context, vm *vmv1.
 		log.Error(err, "Failed to get vm CertificateRequest")
 		return nil, err
 	} else if err != nil /* not found */ {
-		certificateReq, err = r.createCertificateRequest(ctx, vm, key)
+		certificateReq, err = r.createCertificateRequest(ctx, vm, key, site)
 		if err != nil {
 			return nil, err
 		}
 	}
 
+	if site != nil && (!metav1.IsControlledBy(certificateReq, vm) || certificateReq.Spec.IssuerRef != site.issuerRef()) {
+		return nil, errPrivateTLS
+	}
 	if len(certificateReq.Status.Certificate) == 0 {
 		// we cannot yet update the cert secret.
 		// return it untouched.
@@ -104,6 +122,11 @@ func (r *VMReconciler) reconcileCertificateSecret(ctx context.Context, vm *vmv1.
 	}
 
 	// we have a certificate and the corresponding private key
+	if site != nil {
+		if err := site.checkPair(vm, certificateReq.Status.Certificate, tmpKeySecret.Data[corev1.TLSPrivateKeyKey]); err != nil {
+			return nil, err
+		}
+	}
 	// create/update the proper TLS secret and delete the tmp secret
 	if certNotFound {
 		if err := r.createTlsSecret(ctx, vm, key, certificateReq); err != nil {
@@ -130,6 +153,9 @@ func (r *VMReconciler) cleanupTmpSecrets(ctx context.Context, vm *vmv1.VirtualMa
 		log.Error(err, "Failed to get vm TLS secret")
 		return err
 	} else if err == nil /* found */ {
+		if r.hasPrivateTLSIssuer(vm.Namespace) && !metav1.IsControlledBy(tmpKeySecret, vm) {
+			return errPrivateTLS
+		}
 		if err := r.deleteTmpSecret(ctx, tmpKeySecret); err != nil {
 			return err
 		}
@@ -142,6 +168,9 @@ func (r *VMReconciler) cleanupTmpSecrets(ctx context.Context, vm *vmv1.VirtualMa
 		log.Error(err, "Failed to get vm CertificateRequest")
 		return err
 	} else if err == nil /* found */ {
+		if r.hasPrivateTLSIssuer(vm.Namespace) && !metav1.IsControlledBy(certificateReq, vm) {
+			return errPrivateTLS
+		}
 		if err := r.deleteCertRequest(ctx, certificateReq); err != nil {
 			return err
 		}
@@ -176,7 +205,7 @@ func (r *VMReconciler) createTlsTmpSecret(ctx context.Context, vm *vmv1.VirtualM
 	return tmpKeySecret, nil
 }
 
-func (r *VMReconciler) createCertificateRequest(ctx context.Context, vm *vmv1.VirtualMachine, key crypto.Signer) (*certv1.CertificateRequest, error) {
+func (r *VMReconciler) createCertificateRequest(ctx context.Context, vm *vmv1.VirtualMachine, key crypto.Signer, site *NamespacedTLSIssuer) (*certv1.CertificateRequest, error) {
 	log := log.FromContext(ctx)
 
 	// Define a new cert req
@@ -187,6 +216,10 @@ func (r *VMReconciler) createCertificateRequest(ctx context.Context, vm *vmv1.Vi
 	}
 
 	log.Info("Creating a new CertificateRequest", "CertificateRequest.Namespace", certificateReq.Namespace, "CertificateRequest.Name", certificateReq.Name)
+	if site != nil {
+		certificateReq.Spec.IssuerRef = site.issuerRef()
+		certificateReq.Spec.Usages = []certv1.KeyUsage{certv1.UsageDigitalSignature, certv1.UsageServerAuth}
+	}
 	if err = r.Create(ctx, certificateReq); err != nil {
 		log.Error(err, "Failed to create new Certificate", "CertificateRequest.Namespace", certificateReq.Namespace, "CertificateRequest.Name", certificateReq.Name)
 		return nil, err
