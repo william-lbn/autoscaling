@@ -44,8 +44,8 @@ type DSGAConfig struct {
 	// Separately trusted Worker signer for original scoped prewarm selection.
 	PrewarmOwnerPublicKey string `json:"prewarmOwnerPublicKey,omitempty"`
 	// When sites are configured, only the explicitly named legacy namespace
-	// uses the global route. Each additional site binds the original runner
-	// ServiceAccount UID to a private Gateway, CA and Worker signer.
+	// uses the global route. Each additional site binds its namespace UID
+	// and original VM-owned runner account to its private credentials.
 	LegacySiteNamespace string                    `json:"legacySiteNamespace,omitempty"`
 	TenantSites         map[string]DSGATenantSite `json:"tenantSites,omitempty"`
 	// 独立平台资格发布器只能挂此资源读取UDS，不共享完整管理端点目录。
@@ -117,7 +117,7 @@ func (r *Runner) runDSGA(ctx context.Context, logger *zap.Logger, updated util.C
 		return true, err
 	}
 	if len(config.TenantSites) != 0 {
-		config, err = config.configForRunner(ctx, r.global.kubeClient.CoreV1(), pod)
+		config, err = config.configForRunner(ctx, r.global.kubeClient.CoreV1(), vm, pod)
 		if err != nil {
 			return true, err
 		}
