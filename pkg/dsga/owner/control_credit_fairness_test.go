@@ -145,10 +145,11 @@ func runControlCreditSchedule(t *testing.T, mode string, count int) {
 						tokenReadHook()
 					}
 					if mode == "lease-changed" {
-						api.mu.Lock()
-						holder := "another-holder"
-						api.lease.Spec.HolderIdentity = &holder
-						api.mu.Unlock()
+						if err := transferFairnessTestLease(c, coord); err != nil {
+							t.Errorf("fixture Lease handoff: %v", err)
+							stop()
+							return
+						}
 					}
 					if mode == "root-floor-changed" {
 						root.mu.Lock()

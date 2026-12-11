@@ -12,7 +12,33 @@ import (
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/pgexec"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	coordclient "k8s.io/client-go/kubernetes/typed/coordination/v1"
+	"k8s.io/client-go/util/retry"
 )
+
+// A holder handoff is an API update. Advancing the resource version makes
+// any renewal prepared by the previous holder conflict at the API boundary.
+func transferFairnessTestLease(ctx context.Context, coord coordclient.CoordinationV1Interface) error {
+	b := binding()
+	leases := coord.Leases(b.Namespace)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		lease, err := leases.Get(ctx, LeaseName(b), metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		holder := "another-holder"
+		lease.Spec.HolderIdentity = &holder
+		updated, err := leases.Update(ctx, lease, metav1.UpdateOptions{})
+		if err != nil {
+			return err
+		}
+		if updated.UID != lease.UID || updated.ResourceVersion == lease.ResourceVersion {
+			return errors.New("fixture Lease handoff did not advance the original Lease")
+		}
+		return nil
+	})
+}
 
 // 复用真实Elector、UID/RV Store和TLS Root/PG客户端；不冒充物理PG或平台资格。
 // barrier同步放入有界read槽，Observe在下一audit完成的原goroutine检查顺序，
@@ -133,10 +159,11 @@ func runResourceReadSchedule(t *testing.T, mode string, count int) {
 					reads = append(reads, call)
 					endpoint.readCalls <- call // 容量1，屏障内确定已排队。
 					if mode == "lease-changed" {
-						api.mu.Lock()
-						holder := "another-holder"
-						api.lease.Spec.HolderIdentity = &holder
-						api.mu.Unlock()
+						if err := transferFairnessTestLease(c, coord); err != nil {
+							t.Errorf("fixture Lease handoff: %v", err)
+							stop()
+							return
+						}
 					}
 					if mode == "root-floor-changed" {
 						root.mu.Lock()
