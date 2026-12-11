@@ -85,7 +85,24 @@ func readPhysicalKernelRuntimeCapabilities() (PhysicalKernelRuntimeCapabilities,
 // 准确PID patch的hard源是__ro_after_init且sysctl0444；文件可写/不在procfs即拒。
 // 这里的范围只支持已核early hard=301..4096；legacy noarg=0不能变成硬来源。
 func readPhysicalKernelPIDHardLimit(cmdline string) (uint32, error) {
-	f, err := rootFile("/proc/sys/kernel/neonvm_pid_max_limit", false)
+	hard, err := readReadonlyKernelPIDHardLimit()
+	if err != nil {
+		return 0, err
+	}
+	if err := physicalPIDCappedBootPolicy(cmdline, hard); err != nil {
+		return 0, err
+	}
+	return hard, nil
+}
+
+// Both the dynamic and Compact boot contracts use this read-only procfs fact.
+// The caller still has to match it to the boot mode and immutable policy.
+func readReadonlyKernelPIDHardLimit() (uint32, error) {
+	return readReadonlyKernelBound("/proc/sys/kernel/neonvm_pid_max_limit", 301, 4096)
+}
+
+func readReadonlyKernelBound(path string, minimum, maximum uint64) (uint32, error) {
+	f, err := rootFile(path, false)
 	if err != nil {
 		return 0, err
 	}
@@ -109,11 +126,8 @@ func readPhysicalKernelPIDHardLimit(cmdline string) (uint32, error) {
 		return 0, fmt.Errorf("PID hard source exceeds integer bound")
 	}
 	n, err := physicalUint(strings.TrimSpace(string(raw)))
-	if err != nil || n < 301 || n > 4096 {
-		return 0, fmt.Errorf("original PID hard limit not enabled or invalid")
-	}
-	if err := physicalPIDCappedBootPolicy(cmdline, uint32(n)); err != nil {
-		return 0, err
+	if err != nil || n < minimum || n > maximum {
+		return 0, fmt.Errorf("original kernel bound missing or invalid: %s", path)
 	}
 	return uint32(n), nil
 }

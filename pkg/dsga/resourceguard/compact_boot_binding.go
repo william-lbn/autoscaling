@@ -11,6 +11,30 @@ import (
 )
 
 const CompactFixedV1PhysicalKernelProfileID = "neon-linux-6.12.26-dsga-compact-fixed-v1"
+const CompactFixedV2PhysicalKernelProfileID = "neon-linux-6.12.26-dsga-compact-fixed-v2"
+
+func IsCompactKernelProfile(profile string) bool {
+	return profile == CompactFixedV1PhysicalKernelProfileID || profile == CompactFixedV2PhysicalKernelProfileID
+}
+
+// 只接受原协议绑定的精确内核。零值不匹配任何已登记的构建。
+func CompactKernelForPolicy(policy *bootprotocol.CompactBoot) PhysicalKernelBuildReference {
+	if policy == nil || policy.Validate() != nil {
+		return PhysicalKernelBuildReference{}
+	}
+	ref := compactFixedKernelBuild()
+	if policy.ProtocolVersion == 2 {
+		ref = compactFixedV2KernelBuild()
+	}
+	if policy.KernelSHA256 != ref.KernelArtifactSHA256 {
+		return PhysicalKernelBuildReference{}
+	}
+	return ref
+}
+
+func (ref PhysicalKernelBuildReference) isFixedCompact() bool {
+	return ref == compactFixedKernelBuild() || ref == compactFixedV2KernelBuild()
+}
 
 var ErrCompactBootNeedsOriginalAdmission = errors.New("compact startup requires the original static Runner, Host lease and Guest Root admission")
 
@@ -24,15 +48,27 @@ func compactFixedKernelBuild() PhysicalKernelBuildReference {
 	}
 }
 
+// 独立 R17 构建。notes 取自 ELF 的 .notes 原字节，与 Guest sysfs 同源。
+func compactFixedV2KernelBuild() PhysicalKernelBuildReference {
+	return PhysicalKernelBuildReference{
+		ProfileID:            CompactFixedV2PhysicalKernelProfileID,
+		KernelRelease:        "6.12.26-neon-dsga-compact-fixed-v2",
+		KernelArtifactSHA256: "4a3496ac953d98468a94514d501eebe09cc84ca0bb6be5f7eda3f3a6ac74791b",
+		KernelConfigSHA256:   "d12cd409aadabc777ad343bada44ec5fc970f0df4c09eddacfc7ee15353391e7",
+		KernelNotesSHA256:    "05ed87887cf147c59f81595f8710d41f780e5bf87ddad220e100890ce43033a0",
+	}
+}
+
 func (s SourceConfig) validateCompactBootPolicy() error {
 	if s.CompactBoot == nil {
 		return nil
 	}
 	fixed := s.CompactBoot
-	ref := compactFixedKernelBuild()
+	ref := CompactKernelForPolicy(fixed)
 	if fixed.Validate() != nil || fixed.KernelSHA256 != ref.KernelArtifactSHA256 ||
 		s.Config.ExecutionModel != TrustedControllerExecutionModel || !s.Config.SystemCgroup ||
-		s.Limits.PidsMaxTasks == 0 || s.Limits.PidsMaxTasks > control.Uint64(fixed.PIDHardLimit) || s.Limits.AddressSpaceMaxBytes == 0 {
+		s.Limits.PidsMaxTasks == 0 || s.Limits.PidsMaxTasks > control.Uint64(fixed.PIDHardLimit) ||
+		(fixed.ProtocolVersion == 2 && s.Limits.PidsMaxTasks > control.Uint64(fixed.ConcurrentTaskLimit)) || s.Limits.AddressSpaceMaxBytes == 0 {
 		return fmt.Errorf("compact boot requires the frozen kernel and trusted Controller system cgroup")
 	}
 	for _, pool := range s.Limits.HugePools {
@@ -86,13 +122,14 @@ func CheckCompactStartupBinding(runtimeJSON []byte, challenge bootprotocol.Initi
 	if err := source.CompactBoot.MatchHost(challenge, memory, cpuTopology, cpuMax); err != nil {
 		return err
 	}
-	ref := compactFixedKernelBuild()
+	ref := CompactKernelForPolicy(source.CompactBoot)
 	if receipt.MatchChallenge(challenge) != nil || guest.Identity.GuestBootID != receipt.GuestBootID ||
 		receipt.KernelNotesSHA256 != guest.ObservedNotesSHA256 || uint64(receipt.GuestUsableBytes) != guest.UsableMemoryBytes ||
 		guest.Identity.Validate() != nil || guest.Identity.SystemCgroupInode == 0 ||
 		guest.Identity.VMUID != source.Config.VMUID || guest.Identity.ComputeInstanceID != source.Config.ComputeInstanceID ||
 		guest.Kernel != ref || guest.ObservedNotesSHA256 != ref.KernelNotesSHA256 || guest.PossibleCPUs != 1 ||
 		guest.Physical.PIDHardLimit != source.CompactBoot.PIDHardLimit ||
+		guest.Physical.ConcurrentTaskLimit != source.CompactBoot.ConcurrentTaskLimit ||
 		!reflect.DeepEqual(guest.ConfirmedLimits, source.Limits) {
 		return fmt.Errorf("compact original Guest Root, exact kernel or CPU identity differs")
 	}

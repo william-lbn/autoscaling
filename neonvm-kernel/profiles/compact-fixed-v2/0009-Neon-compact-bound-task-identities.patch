@@ -1,0 +1,115 @@
+diff --git a/include/linux/pid.h b/include/linux/pid.h
+index 6a528a0..b7a4c2a 100644
+--- a/include/linux/pid.h
++++ b/include/linux/pid.h
+@@ -110,6 +110,8 @@ extern int pid_max;
+ extern int pid_max_min, pid_max_max;
+ /* 原启动可选硬源，初始化后只读；0 表示未启用，不能从普通 pid_max 推断已启用。 */
+ extern int neonvm_pid_max_limit;
++extern int neonvm_task_limit;
++extern atomic_t neonvm_task_slots, neonvm_task_denials;
+ 
+ /*
+  * look up a PID in the hash table. Must be called with the tasklist_lock
+diff --git a/kernel/pid.c b/kernel/pid.c
+index 2950082..f66265a 100644
+--- a/kernel/pid.c
++++ b/kernel/pid.c
+@@ -75,6 +75,13 @@ int pid_max_max __ro_after_init = PID_MAX_LIMIT;
+  */
+ int neonvm_pid_max_limit __ro_after_init;
+ 
++/* Compact v2 专用构建。每个非零任务在所有嵌套 namespace 共用一个名额；
++ * PID0 的单 vCPU idle 由资格预算另计。数值编号沿用原分配器。
++ */
++int neonvm_task_limit __ro_after_init = 300;
++atomic_t neonvm_task_slots = ATOMIC_INIT(0);
++atomic_t neonvm_task_denials = ATOMIC_INIT(0);
++
+ static int __init neonvm_setup_pid_max_limit(char *str)
+ {
+ 	const char *cursor;
+@@ -206,6 +213,7 @@ void free_pid(struct pid *pid)
+ 
+ 		idr_remove(&ns->idr, upid->nr);
+ 	}
++	atomic_dec(&neonvm_task_slots);
+ 	spin_unlock_irqrestore(&pidmap_lock, flags);
+ 
+ 	call_rcu(&pid->rcu, delayed_put_pid);
+@@ -232,9 +240,16 @@ struct pid *alloc_pid(struct pid_namespace *ns, pid_t *set_tid,
+ 	if (set_tid_size > ns->level + 1)
+ 		return ERR_PTR(-EINVAL);
+ 
++	/* 在任何身份或 IDR 占位分配之前计数。所有显式及自动编号走同一入口。 */
++	if (!atomic_add_unless(&neonvm_task_slots, 1, neonvm_task_limit)) {
++		atomic_add_unless(&neonvm_task_denials, 1, INT_MAX);
++		return ERR_PTR(-EAGAIN);
++	}
+ 	pid = kmem_cache_alloc(ns->pid_cachep, GFP_KERNEL);
+-	if (!pid)
++	if (!pid) {
++		atomic_dec(&neonvm_task_slots);
+ 		return ERR_PTR(retval);
++	}
+ 
+ 	tmp = ns;
+ 	pid->level = ns->level;
+@@ -353,6 +368,7 @@ out_free:
+ 	spin_unlock_irq(&pidmap_lock);
+ 
+ 	kmem_cache_free(ns->pid_cachep, pid);
++	atomic_dec(&neonvm_task_slots);
+ 	return ERR_PTR(retval);
+ }
+ 
+diff --git a/kernel/sysctl.c b/kernel/sysctl.c
+index 7d3c687..9ffe1da 100644
+--- a/kernel/sysctl.c
++++ b/kernel/sysctl.c
+@@ -1621,6 +1621,17 @@ static int proc_neonvm_pid_max_limit(const struct ctl_table *table, int write,
+ 	return proc_dointvec(table, write, buffer, lenp, ppos);
+ }
+ 
++/* 使用快照读取原子计数，不把 atomic_t 的存储作为可写 int 导出。 */
++static int proc_neonvm_task_counter(const struct ctl_table *table, int write,
++				    void *buffer, size_t *lenp, loff_t *ppos)
++{
++	struct ctl_table snapshot = *table;
++	int value = atomic_read((atomic_t *)table->data);
++
++	snapshot.data = &value;
++	return proc_neonvm_pid_max_limit(&snapshot, write, buffer, lenp, ppos);
++}
++
+ static struct ctl_table kern_table[] = {
+ 	{
+ 		.procname	= "panic",
+@@ -1822,6 +1833,27 @@ static struct ctl_table kern_table[] = {
+ 		.mode		= 0444,
+ 		.proc_handler	= proc_neonvm_pid_max_limit,
+ 	},
++	{
++		.procname	= "neonvm_task_limit",
++		.data		= &neonvm_task_limit,
++		.maxlen		= sizeof(int),
++		.mode		= 0444,
++		.proc_handler	= proc_neonvm_pid_max_limit,
++	},
++	{
++		.procname	= "neonvm_task_slots",
++		.data		= &neonvm_task_slots,
++		.maxlen		= sizeof(int),
++		.mode		= 0444,
++		.proc_handler	= proc_neonvm_task_counter,
++	},
++	{
++		.procname	= "neonvm_task_denials",
++		.data		= &neonvm_task_denials,
++		.maxlen		= sizeof(int),
++		.mode		= 0444,
++		.proc_handler	= proc_neonvm_task_counter,
++	},
+ 	{
+ 		.procname	= "pid_max",
+ 		.data		= &pid_max,

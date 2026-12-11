@@ -19,7 +19,12 @@ func initialBootMemoryArguments(cfg *Config, spec *vmv1.VirtualMachineSpec) ([]s
 		return nil, fmt.Errorf("original Runner inputs missing")
 	}
 	if cfg.compactBoot != nil {
-		return cfg.compactBoot.memoryArguments(cfg, spec)
+		args, err := cfg.compactBoot.memoryArguments(cfg, spec)
+		if err != nil {
+			return nil, err
+		}
+		// Keep the original Guest at QEMU prelaunch until the Host has persisted its initial proof.
+		return append(args, "-S"), nil
 	}
 	enabled := cfg.runtimeBoot != nil && cfg.runtimeBoot.Enabled()
 	if !enabled {

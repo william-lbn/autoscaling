@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
 	"golang.org/x/sys/unix"
@@ -65,15 +66,11 @@ func (l *linuxInitialLifecycle) readCompactHostQMP(ctx context.Context, source i
 	var out compactInitialHostObservation
 	connection, err := l.q.connect(ctx)
 	if err != nil {
-		return out, err
+		return out, fmt.Errorf("open original compact QMP: %w", err)
 	}
 	defer connection.close()
 	if err := process.checkPeer(connection, source); err != nil {
-		return out, err
-	}
-	before, err := process.compactCgroup()
-	if err != nil {
-		return out, err
+		return out, fmt.Errorf("verify original compact QMP peer: %w", err)
 	}
 	calls := []struct {
 		name string
@@ -93,34 +90,46 @@ func (l *linuxInitialLifecycle) readCompactHostQMP(ctx context.Context, source i
 	for _, call := range calls {
 		raw, err := initialQMPCommand(ctx, l.q, connection, call.name, call.args)
 		if err != nil {
-			return compactInitialHostObservation{}, err
+			return compactInitialHostObservation{}, fmt.Errorf("read original compact QMP %s: %w", call.name, err)
 		}
 		*call.dest = raw
 	}
-	out.CgroupPath = before
-	out.CPUQuota, err = readCompactCPUHierarchy(before, source.CompactBoot.CPUMillicores)
+	out.CPUs, err = compactCPUInventory(out.CPUs)
 	if err != nil {
 		return compactInitialHostObservation{}, err
 	}
+	before, err := process.observeCompactCPUGroup(ctx, l.r, source)
+	if err != nil {
+		return compactInitialHostObservation{}, fmt.Errorf("read original compact QEMU CPU quota: %w", err)
+	}
+	out.CgroupPath, out.CPUQuota = before.leaf, before.quota
 	if err := source.CompactBoot.MatchHost(challenge, out.Memory, out.CPUs, out.CPUQuota); err != nil {
 		return compactInitialHostObservation{}, err
 	}
 	out.Hardware, err = readInitialBootHardwareCurrent(ctx, l.q, connection, process, source, out.CPUs)
 	if err != nil {
-		return compactInitialHostObservation{}, err
+		return compactInitialHostObservation{}, fmt.Errorf("read original compact QEMU hardware: %w", err)
 	}
-	actual, err := process.compactCgroup()
-	if err != nil || actual != before {
-		return compactInitialHostObservation{}, fmt.Errorf("original compact QEMU cgroup changed")
+	after, err := process.observeCompactCPUGroup(ctx, l.r, source)
+	if err != nil {
+		return compactInitialHostObservation{}, fmt.Errorf("recheck original compact QEMU CPU quota: %w", err)
 	}
-	again, err := readCompactCPUHierarchy(before, source.CompactBoot.CPUMillicores)
-	if err != nil || again != out.CPUQuota {
-		return compactInitialHostObservation{}, fmt.Errorf("original compact QEMU CPU quota changed")
+	if after != before {
+		return compactInitialHostObservation{}, fmt.Errorf("original compact QEMU CPU group or quota changed")
 	}
 	if err := process.checkPeer(connection, source); err != nil {
-		return compactInitialHostObservation{}, err
+		return compactInitialHostObservation{}, fmt.Errorf("recheck original compact QMP peer: %w", err)
 	}
 	return out, nil
+}
+
+// The original Host WAL embeds the CPU reply as JSON. Hash the same JSON
+// encoding on the initial read and on the live read after Guest startup.
+func compactCPUInventory(wire json.RawMessage) (json.RawMessage, error) {
+	if control.ValidateJSON(wire, qmpFrameLimit, 4096) != nil {
+		return nil, fmt.Errorf("invalid original compact QMP CPU inventory")
+	}
+	return json.Marshal(wire)
 }
 
 func compactInitialBootArgv(cmd *exec.Cmd, id Identity, policy bootprotocol.CompactBoot) (string, error) {
@@ -143,9 +152,16 @@ func compactInitialBootArgv(cmd *exec.Cmd, id Identity, policy bootprotocol.Comp
 	if err != nil {
 		return "", err
 	}
-	seenMemory, seenKernel := false, false
+	seenMemory, seenKernel, seenPrelaunch := false, false, false
 	for i := 0; i < len(args); i++ {
 		key, v, assigned := strings.Cut(args[i], "=")
+		if key == "-S" {
+			if assigned || seenPrelaunch {
+				return "", fmt.Errorf("original compact QEMU requires one prelaunch stop")
+			}
+			seenPrelaunch = true
+			continue
+		}
 		if assigned && slices.Contains([]string{"-m", "-append", "-object", "-numa", "-device", "-smp"}, key) {
 			return "", fmt.Errorf("compact launch requires separate arguments")
 		}
@@ -181,8 +197,8 @@ func compactInitialBootArgv(cmd *exec.Cmd, id Identity, policy bootprotocol.Comp
 		}
 	}
 	cpus, _, err := initialBootSMPFromCommand(cmd, true)
-	if !seenMemory || !seenKernel || err != nil || cpus != 1 {
-		return "", fmt.Errorf("original compact QEMU requires explicit memory, kernel partition and one vCPU")
+	if !seenMemory || !seenKernel || !seenPrelaunch || err != nil || cpus != 1 {
+		return "", fmt.Errorf("original compact QEMU requires explicit memory, kernel partition, prelaunch stop and one vCPU")
 	}
 	return executable, nil
 }
@@ -200,11 +216,14 @@ func (l *linuxInitialLifecycle) freezeCompactHostObservation(ctx context.Context
 		BusinessMinimum: source.Identity.MinimumBytes, Maximum: source.Identity.MaximumBytes}
 	observed, err := l.observeCompactInitialHost(ctx, source, process, challenge)
 	if err != nil {
-		return err
+		return fmt.Errorf("observe original compact Host before Guest boot: %w", err)
 	}
 	ref, err = initialBootAppend(s, ref, initialBootCanonicalEvidence(observed))
 	if err != nil {
-		return err
+		return fmt.Errorf("persist original compact Host base observation: %w", err)
+	}
+	if err = l.resumeCompactInitialGuest(ctx, source, process); err != nil {
+		return fmt.Errorf("release original compact Guest after Host observation: %w", err)
 	}
 	guestChallenge, err := initialBootChallenge(source, ref)
 	if err != nil {
@@ -219,8 +238,8 @@ func (l *linuxInitialLifecycle) freezeCompactHostObservation(ctx context.Context
 	if err != nil {
 		return err
 	}
-	refBuild, err := resourceguard.LookupPhysicalKernelBuild(resourceguard.CompactFixedV1PhysicalKernelProfileID)
-	if err != nil || receipt.KernelNotesSHA256 != refBuild.KernelNotesSHA256 {
+	refBuild := resourceguard.CompactKernelForPolicy(source.CompactBoot)
+	if refBuild.KernelNotesSHA256 == "" || receipt.KernelNotesSHA256 != refBuild.KernelNotesSHA256 {
 		return fmt.Errorf("compact original Guest physical kernel notes differ")
 	}
 	if err := l.recheckInitialAuthority(ctx, source); err != nil {
@@ -264,6 +283,46 @@ func (l *linuxInitialLifecycle) freezeCompactHostObservation(ctx context.Context
 	l.ready = proof
 	l.mu.Unlock()
 	return nil
+}
+
+// resumeCompactInitialGuest is called once after base_observed is durable. The
+// original launch worker owns the only permitted transition from QEMU prelaunch.
+// On an unknown write or reply outcome, the worker closes the same original process.
+func (l *linuxInitialLifecycle) resumeCompactInitialGuest(ctx context.Context, source initialBootSource, process *initialBootProcess) error {
+	if !initialQMPIOEnabled(ctx, l.q) {
+		return fmt.Errorf("compact Guest release needs original initial QMP authority")
+	}
+	connection, err := l.q.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer connection.close()
+	if err = process.checkPeer(connection, source); err != nil {
+		return err
+	}
+	if err = l.recheckInitialAuthority(ctx, source); err != nil {
+		return err
+	}
+	if err = process.checkPeer(connection, source); err != nil {
+		return err
+	}
+	return compactGuestResume(ctx, l.q, connection)
+}
+
+func compactGuestResume(ctx context.Context, q *nativeQMP, connection *qmpConnection) error {
+	raw, err := initialQMPCommand(ctx, q, connection, "query-status", nil)
+	if err != nil {
+		return err
+	}
+	var status struct {
+		State   string `json:"status"`
+		Running *bool  `json:"running"`
+	}
+	if json.Unmarshal(raw, &status) != nil || status.State != "prelaunch" || status.Running == nil || *status.Running {
+		return fmt.Errorf("original compact QEMU is not in prelaunch")
+	}
+	_, err = initialQMPCommand(ctx, q, connection, "cont", nil)
+	return err
 }
 
 func (c *initialBootChannel) prepareCompactPhysical(ctx context.Context, want bootprotocol.InitialPrebootChallenge) (bootprotocol.CompactGuestPhysicalReceipt, error) {
@@ -375,30 +434,25 @@ func compactCgroupPath(raw string) (string, error) {
 	return value, nil
 }
 
-func readCompactCPUHierarchy(leaf string, milli uint32) (string, error) {
-	root, err := unix.Open("/sys/fs/cgroup", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
-	if err != nil {
-		return "", err
-	}
-	defer unix.Close(root)
-	var fs unix.Statfs_t
-	if err := unix.Fstatfs(root, &fs); err != nil || fs.Type != unix.CGROUP2_SUPER_MAGIC {
-		return "", fmt.Errorf("compact CPU original cgroup v2 mount unavailable")
-	}
-	if candidate, err := compactCgroupPath("0::" + leaf); err != nil || candidate != leaf {
-		return "", fmt.Errorf("compact CPU original cgroup path differs")
-	}
+func readCompactCPUHierarchy(root, leafFD int, leaf string, milli uint32) (string, error) {
 	var actual string
 	for group := leaf; ; group = path.Dir(group) {
-		name := strings.TrimPrefix(path.Join(group, "cpu.max"), "/")
-		fd, err := unix.Openat2(root, name, &unix.OpenHow{
+		directory, name := root, strings.TrimPrefix(path.Join(group, "cpu.max"), "/")
+		if group == leaf {
+			directory, name = leafFD, "cpu.max"
+		}
+		fd, err := unix.Openat2(directory, name, &unix.OpenHow{
 			Flags: unix.O_RDONLY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV,
 		})
 		if errors.Is(err, unix.ENOENT) && group == "/" && group != leaf {
 			break // The real hierarchy root may not expose its own quota.
 		}
 		if err != nil {
-			return "", err
+			kind := "ancestor"
+			if group == leaf {
+				kind = "leaf"
+			}
+			return "", fmt.Errorf("open compact %s cpu.max: %w", kind, err)
 		}
 		f := os.NewFile(uintptr(fd), "original-qemu-cpu.max")
 		raw, readErr := io.ReadAll(io.LimitReader(f, 129))

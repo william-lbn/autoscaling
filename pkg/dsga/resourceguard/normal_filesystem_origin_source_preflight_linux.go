@@ -49,7 +49,7 @@ func normalFilesystemPreflightSameSuperblockState(config Config) error {
 		}
 	} else {
 		var original RuntimeDocument
-		ref := compactFixedKernelBuild()
+		ref := CompactKernelForPolicy(source.CompactBoot)
 		notes, err := physicalKernelNotes()
 		if json.Unmarshal(runtimeRaw, &original) != nil || original.ProtocolVersion != 3 || err != nil ||
 			physicalDigest(notes) != ref.KernelNotesSHA256 || source.CompactBoot.KernelSHA256 != ref.KernelArtifactSHA256 {
@@ -101,7 +101,7 @@ func normalFilesystemPreflightSameSuperblockState(config Config) error {
 		return fmt.Errorf("same-superblock state requires original System v2/v3")
 	}
 	if source.CompactBoot != nil {
-		if manifest.ProtocolVersion != 3 || manifest.Kernel != compactFixedKernelBuild() {
+		if manifest.ProtocolVersion != 3 || manifest.Kernel != CompactKernelForPolicy(source.CompactBoot) {
 			return fmt.Errorf("Compact state requires original fixed-kernel System3 inventory")
 		}
 	} else if requirements.KernelBuildReference().ControlMetadataGuard() && (manifest.ProtocolVersion != 3 || manifest.Kernel != requirements.KernelBuildReference()) {

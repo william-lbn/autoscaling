@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
+	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 )
 
 // CompactPhysicalBounds is derived from the original Guest's fixed x86
@@ -15,17 +16,34 @@ type CompactPhysicalBounds struct {
 	PageListHighFraction   uint32 `json:"page_list_high_fraction"`
 	MinFreeKiB             uint64 `json:"min_free_kib"`
 	WatermarkScale         uint32 `json:"watermark_scale"`
+	ConcurrentTaskLimit    uint32 `json:"concurrent_task_limit,omitempty"`
+}
+
+func (b CompactPhysicalBounds) taskContexts(profile string, postgres uint64) (uint64, error) {
+	if profile == CompactFixedV2PhysicalKernelProfileID {
+		if b.ConcurrentTaskLimit != bootprotocol.CompactV2TaskLimit || b.PIDHardLimit != bootprotocol.CompactV2PIDNumberLimit || postgres > uint64(b.ConcurrentTaskLimit) {
+			return 0, fmt.Errorf("compact v2 original task or PID budget differs")
+		}
+		// 单 vCPU 的 idle 不占用非零身份。新旧资格的最坏上下文均为 301。
+		return uint64(b.ConcurrentTaskLimit) + 1, nil
+	}
+	if b.ConcurrentTaskLimit != 0 || b.PIDHardLimit < 301 || uint64(b.PIDHardLimit) > normalInflightHardTasks || postgres > uint64(b.PIDHardLimit) {
+		return 0, fmt.Errorf("compact v1 original PID budget differs")
+	}
+	return uint64(b.PIDHardLimit), nil
 }
 
 func compactGuardBudget(limits Limits, guest CompactGuestStartup) (uint64, GuestQualificationOutside, error) {
 	var out GuestQualificationOutside
 	b := guest.Physical
 	page := guest.PageBytes
+	j, err := b.taskContexts(guest.Kernel.ProfileID, uint64(limits.PidsMaxTasks))
+	if err != nil {
+		return 0, out, err
+	}
 	if page != normalInflightBasePage || guest.PossibleCPUs != 1 ||
 		b.NonmovablePresentPages < guest.ManagedNonmovable || b.NonmovablePresentPages > uint64(limits.MemoryMaxBytes)/page ||
 		b.MovablePresentPages < guest.ManagedMovable ||
-		b.PIDHardLimit < 301 || uint64(b.PIDHardLimit) > normalInflightHardTasks ||
-		uint64(limits.PidsMaxTasks) > uint64(b.PIDHardLimit) ||
 		b.PageListHighFraction < 8 || b.MinFreeKiB == 0 || b.WatermarkScale == 0 || b.WatermarkScale > 3000 ||
 		guest.ManagedNonmovable == 0 || guest.ManagedMovable == 0 {
 		return 0, out, fmt.Errorf("compact original kernel capacity, PID or allocator controls differ")
@@ -42,7 +60,6 @@ func compactGuardBudget(limits Limits, guest CompactGuestStartup) (uint64, Guest
 
 	stacks := normalInflightIRQStackBytes + normalInflightExceptionStackBytes
 	irqContexts := (stacks+normalInflightPTRegsBytes-1)/normalInflightPTRegsBytes + 3
-	j := uint64(b.PIDHardLimit)
 	contextPages := irqContexts*(normalInflightPagevec+4) + j*(normalInflightPagevec+4) + kernel/normalInflightKernelStack
 	occupied, err := normalInflightMultiply(contextPages, page)
 	if err != nil {

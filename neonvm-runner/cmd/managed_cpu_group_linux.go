@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -11,10 +10,12 @@ import (
 	"strings"
 
 	"github.com/neondatabase/autoscaling/pkg/api/runnercpu"
+	"github.com/neondatabase/autoscaling/pkg/dsga/vmguard"
 	"golang.org/x/sys/unix"
 )
 
-// 不扫描宿主树。仅私有 cgroup namespace 报 / 时，使用原 Pod/容器/QoS 两种规范路径。
+// When a private cgroup namespace reports /, use the verified Pod and
+// container to derive its bounded paths in the mounted host hierarchy.
 func cpuGroupCandidates(source string, id *runnercpu.Identity, container, qos string) ([]string, error) {
 	paths := []string{source}
 	if source != "/" || id == nil {
@@ -23,43 +24,11 @@ func cpuGroupCandidates(source string, id *runnercpu.Identity, container, qos st
 	if id.Validate() != nil {
 		return nil, fmt.Errorf("original CPU container identity unavailable")
 	}
-	uid := id.RunnerPodUID
-	if len(uid) != 36 || uid[8] != '-' || uid[13] != '-' || uid[18] != '-' || uid[23] != '-' {
-		return nil, fmt.Errorf("original CPU Pod UID is not canonical")
+	leaves, err := vmguard.OriginalRunnerCPUHostLeaves(id.RunnerPodUID, container, qos)
+	if err != nil {
+		return nil, err
 	}
-	compact := strings.ReplaceAll(uid, "-", "")
-	decoded, err := hex.DecodeString(compact)
-	if err != nil || len(decoded) != 16 || compact != strings.ToLower(compact) {
-		return nil, fmt.Errorf("original CPU Pod UID is invalid")
-	}
-	prefix := "containerd://"
-	if !strings.HasPrefix(container, prefix) {
-		return nil, fmt.Errorf("CPU HostPath profile supports original containerd only")
-	}
-	cid := strings.TrimPrefix(container, prefix)
-	decoded, err = hex.DecodeString(cid)
-	if err != nil || len(decoded) != 32 || cid != strings.ToLower(cid) {
-		return nil, fmt.Errorf("original CPU container ID is invalid")
-	}
-	qosPath := ""
-	switch qos {
-	case "Guaranteed":
-	case "Burstable":
-		qosPath = "burstable"
-	case "BestEffort":
-		qosPath = "besteffort"
-	default:
-		return nil, fmt.Errorf("original CPU Pod QoS unavailable")
-	}
-	systemdUID := strings.ReplaceAll(uid, "-", "_")
-	if qosPath == "" {
-		paths = append(paths, "/kubepods.slice/kubepods-pod"+systemdUID+".slice/cri-containerd-"+cid+".scope",
-			"/kubepods/pod"+uid+"/"+cid)
-	} else {
-		paths = append(paths, "/kubepods.slice/kubepods-"+qosPath+".slice/kubepods-"+qosPath+"-pod"+systemdUID+".slice/cri-containerd-"+cid+".scope",
-			"/kubepods/"+qosPath+"/pod"+uid+"/"+cid)
-	}
-	return paths, nil
+	return append(paths, leaves...), nil
 }
 
 func cpuGroupContains(fd int, pid int) error {
