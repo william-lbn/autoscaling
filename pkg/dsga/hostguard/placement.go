@@ -127,6 +127,12 @@ func (p Placement) sameOriginal(q Placement) bool {
 	return reflect.DeepEqual(p, q)
 }
 
+// The Node row and the unstarted Pod's retirement evidence are decoded
+// independently. Require every recorded value, including the full Host vector.
+func (p Placement) sameUnpublishedAllocation(q Placement) bool {
+	return reflect.DeepEqual(p, q)
+}
+
 func (m Model) validatePlacements() error {
 	if m.Placements != nil {
 		for _, p := range *m.Placements {

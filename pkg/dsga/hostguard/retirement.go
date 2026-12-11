@@ -303,7 +303,7 @@ func (s *Store) Retire(ctx context.Context, snapshot *Snapshot, r Retirement) (*
 		}
 		return snapshot, nil
 	}
-	if r.UnpublishedBootOnly() && row != r.Placement {
+	if r.UnpublishedBootOnly() && !row.sameUnpublishedAllocation(r.Placement) {
 		return nil, fmt.Errorf("pre-birth allocation changed from original unused placement")
 	}
 	if !row.sameOriginal(r.Placement) || snapshot.model.Sequence == control.Uint64(math.MaxUint64) {

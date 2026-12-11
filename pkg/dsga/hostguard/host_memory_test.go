@@ -18,6 +18,25 @@ func hostMemoryProfile() Profile {
 	p.HostMemoryAccountingVersion = HostMemoryAccountingVersion
 	return p
 }
+
+func TestUnpublishedRetirementMatchesPersistedHostAllocation(t *testing.T) {
+	for _, huge := range []bool{false, true} {
+		_, original := hostMemoryPod("retiring", huge)
+		raw, err := json.Marshal(original)
+		require.NoError(t, err)
+		var restored Placement
+		require.NoError(t, json.Unmarshal(raw, &restored))
+		require.NotSame(t, original.HostMemory, restored.HostMemory)
+		require.True(t, original.sameUnpublishedAllocation(restored))
+		if huge {
+			restored.HostMemory.HugePools[0].Bytes -= restored.HostMemory.HugePools[0].PageSizeBytes
+			require.False(t, original.sameUnpublishedAllocation(restored))
+			restored.HostMemory.HugePools[0].Bytes += restored.HostMemory.HugePools[0].PageSizeBytes
+		}
+		restored.MemoryBytes++
+		require.False(t, original.sameUnpublishedAllocation(restored))
+	}
+}
 func setMemoryNode(f *nodeAPI) {
 	setCPUNodeCapacity(f, "8")
 	f.mu.Lock()
