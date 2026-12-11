@@ -435,7 +435,7 @@ func (s *Store) readNodeStop(ctx context.Context, snapshot *Snapshot, pod *core.
 	}
 	if source.Scope != scope || source.Binding != s.binding || source.Origin != snapshot.model.Origin ||
 		!source.Placement.sameOriginal(placement) || source.After.SpecSHA256 != ref.SpecSHA256 ||
-		(managedNodeStopScope(scope) && source.Placement != placement) {
+		(managedNodeStopScope(scope) && !source.Placement.sameUnpublishedAllocation(placement)) {
 		return none, fmt.Errorf("ordinary stop source changed original Host allocation")
 	}
 	if err := s.inspectConfiguredNodeStop(source, snapshot, pod); err != nil {
