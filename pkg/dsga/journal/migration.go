@@ -70,6 +70,9 @@ type MigrationTargetIntent struct {
 }
 
 func (t MigrationTargetIntent) ValidateFor(s MigrationSource) error {
+	if t.Node.Name == s.Node.Name || t.HostOrigin == s.HostOrigin {
+		return fmt.Errorf("migration target must have a separate Node name and Host ledger origin")
+	}
 	if t.ProtocolVersion != 1 || t.Node.Validate() != nil || t.Node.UID == s.Node.UID || control.ValidateID(t.PodName, "migration target Pod") != nil || control.ValidateIncarnation(t.HostOrigin) != nil || t.QualifiedProfileSHA256 != s.QualifiedProfileSHA256 || t.QEMUABISHA256 != s.QEMUABISHA256 || !lifecycleDigest(t.FixedResourceSHA256) {
 		return fmt.Errorf("target must retain same qualified profile/ABI and independent original Host")
 	}

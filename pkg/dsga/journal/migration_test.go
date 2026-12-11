@@ -180,3 +180,29 @@ func TestMigrationTargetHoldPrecedesPausedBirthAndCannotBeReplaced(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, complete.Migration.Target, actual.Migration.Target)
 }
+
+func TestMigrationTargetRequiresIndependentNodeAndLedger(t *testing.T) {
+	accepted := acceptedMigration(t)
+	op := accepted.Migration
+	valid := *pausedMigration(t).Migration.TargetIntent
+	for _, tc := range []struct {
+		name   string
+		change func(*MigrationTargetIntent)
+	}{
+		{"reregistered source node", func(v *MigrationTargetIntent) { v.Node.Name = op.Source.Node.Name }},
+		{"aliased source node UID", func(v *MigrationTargetIntent) { v.Node.UID = op.Source.Node.UID }},
+		{"reused source ledger", func(v *MigrationTargetIntent) { v.HostOrigin = op.Source.HostOrigin }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			intent := valid
+			tc.change(&intent)
+			after, err := accepted.PlanMigrationTarget(accepted.Owner, op.Migration.UID, intent)
+			require.Error(t, err)
+			require.Equal(t, accepted, after)
+
+			restored := accepted.Clone()
+			restored.Migration.TargetIntent = &intent
+			require.Error(t, restored.Validate())
+		})
+	}
+}
