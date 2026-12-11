@@ -305,6 +305,11 @@ func main() {
 					log.Fatal(err)
 				}
 			}
+			if *normalPhysicalKernelProfile == resourceguard.CompactFixedV1PhysicalKernelProfileID {
+				if e := prepareCompactStartup(*normalManifestRoot, plan); e != nil {
+					log.Fatal(e)
+				}
+			}
 			if *normalOrdinaryControls == 2 {
 				if _, e := prepareNormalSystemStockUdevAssets(*normalManifestRoot, packageLock, plan.ComputeUID, plan.ComputeGID, 2); e != nil {
 					log.Fatal(e)
