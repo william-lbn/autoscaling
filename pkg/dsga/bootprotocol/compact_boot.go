@@ -18,17 +18,40 @@ const CompactMemoryAccountingArg = "cgroup.memory=nokmem,nosocket,nobpf"
 // bandwidth is a product entitlement and is independent of the one vCPU
 // used to prove the compact kernel's IRQ and memory limits.
 type CompactBoot struct {
-	ProtocolVersion uint32         `json:"protocol_version"`
-	MemoryBytes     control.Uint64 `json:"memory_bytes"`
-	CPUMillicores   uint32         `json:"cpu_millicores"`
-	KernelCoreKiB   control.Uint64 `json:"kernel_core_kib"`
-	KernelSHA256    string         `json:"kernel_sha256"`
-	PIDHardLimit    uint32         `json:"pid_hard_limit"`
+	ProtocolVersion     uint32         `json:"protocol_version"`
+	MemoryBytes         control.Uint64 `json:"memory_bytes"`
+	CPUMillicores       uint32         `json:"cpu_millicores"`
+	KernelCoreKiB       control.Uint64 `json:"kernel_core_kib"`
+	KernelSHA256        string         `json:"kernel_sha256"`
+	PIDHardLimit        uint32         `json:"pid_hard_limit"`
+	ConcurrentTaskLimit uint32         `json:"concurrent_task_limit,omitempty"`
+}
+
+// v2 固定全 Guest 非零任务身份数。PID 编号按原 Linux 轮回，编号上限单独验证。
+const CompactV2TaskLimit = 300
+const CompactV2PIDNumberLimit = 4096
+
+func (p CompactBoot) KernelRelease() string {
+	if p.ProtocolVersion == 2 {
+		return "6.12.26-neon-dsga-compact-fixed-v2"
+	}
+	return "6.12.26-neon-dsga-compact-fixed-v1"
 }
 
 func (p CompactBoot) Validate() error {
-	if p.ProtocolVersion != 1 || !digest(p.KernelSHA256) || p.CPUMillicores == 0 || p.CPUMillicores > 1000 ||
-		p.PIDHardLimit < 301 || p.PIDHardLimit > 512 ||
+	switch p.ProtocolVersion {
+	case 1:
+		if p.PIDHardLimit < 301 || p.PIDHardLimit > 512 || p.ConcurrentTaskLimit != 0 {
+			return fmt.Errorf("invalid compact v1 PID bound")
+		}
+	case 2:
+		if p.PIDHardLimit != CompactV2PIDNumberLimit || p.ConcurrentTaskLimit != CompactV2TaskLimit {
+			return fmt.Errorf("invalid compact v2 task or PID bound")
+		}
+	default:
+		return fmt.Errorf("unsupported compact boot protocol")
+	}
+	if !digest(p.KernelSHA256) || p.CPUMillicores == 0 || p.CPUMillicores > 1000 ||
 		p.KernelCoreKiB == 0 || p.KernelCoreKiB%4 != 0 || p.KernelCoreKiB >= p.MemoryBytes/1024 {
 		return fmt.Errorf("invalid original compact kernel, CPU or zone policy")
 	}
@@ -88,7 +111,7 @@ func (p CompactBoot) MatchHost(c InitialPrebootChallenge, memory FixedMemoryQMPI
 // This proves a measured partition. The full Guard Outside budget still
 // requires its separate terms, journal identity, and admission transaction.
 func (p CompactBoot) MatchGuestZones(kernelRelease, kernelSHA, cmdline string, pageBytes, managedNonmovable, managedMovable, usableMemoryBytes uint64) error {
-	if p.Validate() != nil || kernelRelease != "6.12.26-neon-dsga-compact-fixed-v1" ||
+	if p.Validate() != nil || kernelRelease != p.KernelRelease() ||
 		kernelSHA != p.KernelSHA256 || pageBytes != 4096 ||
 		usableMemoryBytes == 0 || usableMemoryBytes > uint64(p.MemoryBytes) ||
 		managedNonmovable == 0 || managedMovable == 0 ||

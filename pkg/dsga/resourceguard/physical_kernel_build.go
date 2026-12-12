@@ -82,6 +82,8 @@ func LookupPhysicalKernelBuild(profileID string) (PhysicalKernelBuildReference, 
 		}, nil
 	case CompactFixedV1PhysicalKernelProfileID:
 		return compactFixedKernelBuild(), nil
+	case CompactFixedV2PhysicalKernelProfileID:
+		return compactFixedV2KernelBuild(), nil
 	case NormalSplitMetadataV1PhysicalKernelProfileID:
 		// 原6+7缓存基线及独立8patch；58603b实际编译、304d4f隔离KVM元数据机制。
 		return PhysicalKernelBuildReference{

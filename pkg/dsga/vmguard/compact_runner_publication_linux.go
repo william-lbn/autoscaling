@@ -45,8 +45,8 @@ func validateCompactBootstrapPublication(birth Birth, ref budget.ObjectRef, proo
 		challenge.OriginalBase != source.OriginalBase || proof.Compact.Root.MatchPhysical(proof.Compact.Physical) != nil {
 		return compactInitialHostObservation{}, fmt.Errorf("original compact Guest Root acknowledgement differs")
 	}
-	build, err := resourceguard.LookupPhysicalKernelBuild(resourceguard.CompactFixedV1PhysicalKernelProfileID)
-	if err != nil || proof.Compact.Physical.KernelNotesSHA256 != build.KernelNotesSHA256 {
+	build := resourceguard.CompactKernelForPolicy(source.CompactBoot)
+	if build.KernelNotesSHA256 == "" || proof.Compact.Physical.KernelNotesSHA256 != build.KernelNotesSHA256 {
 		return compactInitialHostObservation{}, fmt.Errorf("original compact Guest kernel notes differ")
 	}
 	if observed.Hardware.MaximumVCPUs != 1 || observed.Hardware.SMPArgument != source.SMPArgument ||

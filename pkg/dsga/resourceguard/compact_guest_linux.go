@@ -146,7 +146,7 @@ func readCompactGuestPhysical(id Identity, policy bootprotocol.CompactBoot, memT
 			return guest, err
 		}
 	}
-	ref := compactFixedKernelBuild()
+	ref := CompactKernelForPolicy(&policy)
 	notes, err := physicalKernelNotes()
 	if err != nil {
 		return guest, err
@@ -188,6 +188,12 @@ func readCompactGuestPhysical(id Identity, policy bootprotocol.CompactBoot, memT
 	if err != nil {
 		return guest, err
 	}
+	if policy.ProtocolVersion == 2 {
+		alloc.ConcurrentTaskLimit, err = readReadonlyKernelBound("/proc/sys/kernel/neonvm_task_limit", bootprotocol.CompactV2TaskLimit, bootprotocol.CompactV2TaskLimit)
+		if err != nil {
+			return guest, err
+		}
+	}
 	return CompactGuestStartup{
 		Identity: id, Kernel: ref, ObservedNotesSHA256: noteSHA, KernelCommandLine: values[2],
 		PageBytes: 4096, ManagedNonmovable: low, ManagedMovable: movable, UsableMemoryBytes: memTotal,
@@ -223,7 +229,8 @@ func readCompactAllocator(present, presentMovable uint64, hard uint32) (CompactP
 	if err != nil || boost != 0 {
 		return zero, fmt.Errorf("compact kernel requires allocator watermark boost disabled")
 	}
-	return CompactPhysicalBounds{present, presentMovable, hard, uint32(pcp), free, uint32(scale)}, nil
+	return CompactPhysicalBounds{NonmovablePresentPages: present, MovablePresentPages: presentMovable,
+		PIDHardLimit: hard, PageListHighFraction: uint32(pcp), MinFreeKiB: free, WatermarkScale: uint32(scale)}, nil
 }
 
 func compactZoneAccounting(raw string) (present, presentMovable, low, movable uint64, err error) {

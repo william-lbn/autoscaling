@@ -238,8 +238,8 @@ func (l *linuxInitialLifecycle) freezeCompactHostObservation(ctx context.Context
 	if err != nil {
 		return err
 	}
-	refBuild, err := resourceguard.LookupPhysicalKernelBuild(resourceguard.CompactFixedV1PhysicalKernelProfileID)
-	if err != nil || receipt.KernelNotesSHA256 != refBuild.KernelNotesSHA256 {
+	refBuild := resourceguard.CompactKernelForPolicy(source.CompactBoot)
+	if refBuild.KernelNotesSHA256 == "" || receipt.KernelNotesSHA256 != refBuild.KernelNotesSHA256 {
 		return fmt.Errorf("compact original Guest physical kernel notes differ")
 	}
 	if err := l.recheckInitialAuthority(ctx, source); err != nil {

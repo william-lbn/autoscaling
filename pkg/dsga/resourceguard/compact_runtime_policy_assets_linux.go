@@ -26,7 +26,7 @@ func compactPhysicalTemplate(raw []byte, runtime []byte, source SourceConfig) er
 	if err := compactGuestTemplateReference(raw, policy.GuestPagePoolProtocolVersion, policy.GuestPagePoolPolicySHA256); err != nil {
 		return err
 	}
-	ref := compactFixedKernelBuild()
+	ref := CompactKernelForPolicy(source.CompactBoot)
 	if source.CompactBoot == nil || source.validateCompactBootPolicy() != nil || policy.ProtocolVersion != 1 ||
 		policy.ProfileID != ref.ProfileID || policy.KernelRelease != ref.KernelRelease ||
 		policy.KernelArtifactSHA256 != ref.KernelArtifactSHA256 || policy.KernelConfigSHA256 != ref.KernelConfigSHA256 ||
@@ -45,7 +45,7 @@ func compactKernelTemplate(raw, physical, runtime []byte, source SourceConfig) (
 	if err := compactGuestTemplateReference(raw, p.GuestPagePoolProtocolVersion, p.GuestPagePoolPolicySHA256); err != nil {
 		return NormalV2KernelBootstrapPolicy{}, err
 	}
-	if source.CompactBoot == nil || p.ProtocolVersion != 2 || p.ProfileID != CompactFixedV1PhysicalKernelProfileID ||
+	if source.CompactBoot == nil || p.ProtocolVersion != 2 || p.ProfileID == "" || p.ProfileID != CompactKernelForPolicy(source.CompactBoot).ProfileID ||
 		p.RuntimeDocumentSHA256 != physicalDigest(runtime) || p.PhysicalOriginPolicySHA256 != physicalDigest(physical) ||
 		p.MaxUserNamespaces == nil || *p.MaxUserNamespaces != 0 || p.ModulesDisabled != 1 || p.NUMABalancing != 0 ||
 		p.DemotionEnabled || p.Controls.PIDMax != source.CompactBoot.PIDHardLimit || p.Controls.Validate() != nil {
@@ -63,7 +63,7 @@ func compactSystemTemplate(raw, runtime []byte, source SourceConfig) error {
 	if err := compactGuestTemplateReference(raw, p.GuestPagePoolProtocolVersion, p.GuestPagePoolPolicySHA256); err != nil {
 		return err
 	}
-	if p.Scope != preSystemScope || p.ProtocolVersion != 3 || p.PhysicalProfileID != CompactFixedV1PhysicalKernelProfileID ||
+	if p.Scope != preSystemScope || p.ProtocolVersion != 3 || p.PhysicalProfileID == "" || p.PhysicalProfileID != CompactKernelForPolicy(source.CompactBoot).ProfileID ||
 		p.RuntimeDocumentSHA256 != physicalDigest(runtime) || !physicalDigestValid(p.FilesystemProfileSHA256) ||
 		!source.Config.SystemCgroup || p.BootMemoryUpperBytes == 0 || p.BootMemoryUpperBytes != source.Limits.SystemMemoryMaxBytes ||
 		uint64(p.BootMemoryUpperBytes)%(64<<10) != 0 {
@@ -87,7 +87,7 @@ func runtimeSplitTopologyPolicy(raw, runtime []byte, document RuntimeDocument, s
 		return NormalSplitTopologyPolicy{}, err
 	}
 	if p.ProtocolVersion != 4 || p.MemoryOriginProtocolVersion != 2 || p.Scope != normalSplitScope ||
-		p.PhysicalProfileID != CompactFixedV1PhysicalKernelProfileID || p.RuntimeDocumentSHA256 != physicalDigest(runtime) ||
+		p.PhysicalProfileID == "" || p.PhysicalProfileID != CompactKernelForPolicy(source.CompactBoot).ProfileID || p.RuntimeDocumentSHA256 != physicalDigest(runtime) ||
 		p.ResourceSourceSHA256 != document.SourceSHA256 || p.PrivateBaseFloorBytes != 0 ||
 		p.PrivateMemoryMaxBytes == 0 || p.InitialArraysMemoryMaxBytes == 0 || p.PrivatePidsMaxTasks == 0 ||
 		p.PrivatePidsMaxTasks >= source.Limits.PidsMaxTasks || uint64(p.PrivateMemoryMaxBytes)%(64<<10) != 0 ||
