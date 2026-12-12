@@ -4,6 +4,8 @@ package vmguard
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -198,11 +200,20 @@ func (p *initialBootProcess) checkPeer(c *qmpConnection, source initialBootSourc
 	if unix.Fstat(fd, &st) != nil || uint64(st.Dev) != source.QEMUDevice || st.Ino != source.QEMUInode || st.Size <= 0 || st.Size > 256<<20 {
 		return fmt.Errorf("original QEMU executable changed")
 	}
-	b, e := io.ReadAll(io.LimitReader(f, 256<<20+1))
-	if e != nil || int64(len(b)) != st.Size || initialBootSHA(b) != source.QEMUSHA256 {
+	if !matchesQEMUExecutable(f, st.Size, source.QEMUSHA256) {
 		return fmt.Errorf("original QEMU executable bytes changed")
 	}
 	return p.alive()
+}
+
+// Re-read every byte for each peer check. The extra byte detects growth since fstat.
+func matchesQEMUExecutable(r io.Reader, size int64, expected string) bool {
+	if size <= 0 || size > 256<<20 {
+		return false
+	}
+	sum := sha256.New()
+	n, err := io.Copy(sum, io.LimitReader(r, size+1))
+	return err == nil && n == size && hex.EncodeToString(sum.Sum(nil)) == expected
 }
 
 // immutable构造后不热替换engine.native。本组件Read/Set始终拒绝普通协议；
