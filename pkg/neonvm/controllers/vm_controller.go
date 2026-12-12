@@ -1197,8 +1197,9 @@ func sshSecretSpec(vm *vmv1.VirtualMachine) (*corev1.Secret, error) {
 func (r *VMReconciler) certReqForVirtualMachine(
 	vm *vmv1.VirtualMachine,
 	key crypto.Signer,
+	site *NamespacedTLSIssuer,
 ) (*certv1.CertificateRequest, error) {
-	cert, err := certReqSpec(vm, key)
+	cert, err := certReqSpec(site, vm, key)
 	if err != nil {
 		return nil, err
 	}

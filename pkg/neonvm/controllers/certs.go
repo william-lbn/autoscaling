@@ -209,17 +209,13 @@ func (r *VMReconciler) createCertificateRequest(ctx context.Context, vm *vmv1.Vi
 	log := log.FromContext(ctx)
 
 	// Define a new cert req
-	certificateReq, err := r.certReqForVirtualMachine(vm, key)
+	certificateReq, err := r.certReqForVirtualMachine(vm, key, site)
 	if err != nil {
 		log.Error(err, "Failed to define new Certificate resource for VirtualMachine")
 		return nil, err
 	}
 
 	log.Info("Creating a new CertificateRequest", "CertificateRequest.Namespace", certificateReq.Namespace, "CertificateRequest.Name", certificateReq.Name)
-	if site != nil {
-		certificateReq.Spec.IssuerRef = site.issuerRef()
-		certificateReq.Spec.Usages = []certv1.KeyUsage{certv1.UsageDigitalSignature, certv1.UsageServerAuth}
-	}
 	if err = r.Create(ctx, certificateReq); err != nil {
 		log.Error(err, "Failed to create new Certificate", "CertificateRequest.Namespace", certificateReq.Namespace, "CertificateRequest.Name", certificateReq.Name)
 		return nil, err
@@ -290,9 +286,9 @@ func (r *VMReconciler) deleteCertRequest(ctx context.Context, certificateReq *ce
 	return nil
 }
 
-func certSpecCSR(vm *vmv1.VirtualMachine) (*x509.CertificateRequest, error) {
+func certSpecCSR(vm *vmv1.VirtualMachine, commonName string, usages []certv1.KeyUsage) (*x509.CertificateRequest, error) {
 	certSpec := certv1.CertificateSpec{
-		CommonName: vm.Spec.TLS.ServerName,
+		CommonName: commonName,
 		DNSNames:   []string{vm.Spec.TLS.ServerName},
 		PrivateKey: &certv1.CertificatePrivateKey{
 			Algorithm:      certv1.ECDSAKeyAlgorithm,
@@ -300,7 +296,7 @@ func certSpecCSR(vm *vmv1.VirtualMachine) (*x509.CertificateRequest, error) {
 			RotationPolicy: certv1.RotationPolicyAlways,
 			Size:           256,
 		},
-		Usages:      certv1.DefaultKeyUsages(),
+		Usages:      usages,
 		IsCA:        false,
 		Duration:    &metav1.Duration{Duration: vm.Spec.TLS.ExpireAfter.Duration},
 		RenewBefore: &metav1.Duration{Duration: vm.Spec.TLS.RenewBefore.Duration},
@@ -359,6 +355,7 @@ func certSecretSpec(
 }
 
 func certReqSpec(
+	site *NamespacedTLSIssuer,
 	vm *vmv1.VirtualMachine,
 	key crypto.Signer,
 ) (*certv1.CertificateRequest, error) {
@@ -368,7 +365,14 @@ func certReqSpec(
 		Group: certmanager.GroupName,
 	}
 
-	cr, err := certSpecCSR(vm)
+	commonName, usages := vm.Spec.TLS.ServerName, certv1.DefaultKeyUsages()
+	if site != nil {
+		issuer = site.issuerRef()
+		// Private service names may exceed the common name limit. Keep the full DNS SAN.
+		commonName = ""
+		usages = []certv1.KeyUsage{certv1.UsageDigitalSignature, certv1.UsageServerAuth}
+	}
+	cr, err := certSpecCSR(vm, commonName, usages)
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +393,7 @@ func certReqSpec(
 		IssuerRef: issuer,
 		Request:   csrPEM.Bytes(),
 		IsCA:      false,
-		Usages:    certv1.DefaultKeyUsages(),
+		Usages:    usages,
 	}
 
 	return &certv1.CertificateRequest{

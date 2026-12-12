@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"github.com/cert-manager/cert-manager/pkg/util/pki"
 	"math/big"
 	"testing"
 	"time"
@@ -73,6 +74,27 @@ func TestPrivateIssuerUsesVMNamespaceAndOriginalAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(vm.Spec.TLS.ServerName) <= 64 || csr.Subject.CommonName != "" || len(csr.DNSNames) != 1 || csr.DNSNames[0] != vm.Spec.TLS.ServerName || csr.CheckSignature() != nil {
+		t.Fatal("invalid private service CSR")
+	}
+	ku, eku, err := pki.KeyUsagesForCertificateOrCertificateRequest(req.Spec.Usages, req.Spec.IsCA)
+	if err != nil || ku != x509.KeyUsageDigitalSignature || len(eku) != 1 || eku[0] != x509.ExtKeyUsageServerAuth {
+		t.Fatal("wrong request usages")
+	}
+	var keyOK, extOK bool
+	for _, ext := range csr.Extensions {
+		switch ext.Id.String() {
+		case "2.5.29.15":
+			got, err := pki.UnmarshalKeyUsage(ext.Value)
+			keyOK = err == nil && got == ku
+		case "2.5.29.37":
+			got, unknown, err := pki.UnmarshalExtKeyUsage(ext.Value)
+			extOK = err == nil && len(unknown) == 0 && len(got) == 1 && got[0] == eku[0]
+		}
+	}
+	if !keyOK || !extOK {
+		t.Fatal("CSR usages differ from CertificateRequest")
+	}
 	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), DNSNames: csr.DNSNames, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}
 	raw, err := x509.CreateCertificate(rand.Reader, leaf, ca, csr.PublicKey, caKey)
 	if err != nil {
@@ -103,7 +125,7 @@ func TestPrivateIssuerUsesVMNamespaceAndOriginalAuthority(t *testing.T) {
 	if b, err := r.privateTLSIssuer(ctx, vm); err != nil || b != nil {
 		t.Fatal("unconfigured namespace changed")
 	}
-	unscoped, err := certReqSpec(vm, caKey)
+	unscoped, err := certReqSpec(nil, vm, caKey)
 	if err != nil || unscoped.Spec.IssuerRef.Kind != "ClusterIssuer" {
 		t.Fatal("existing ClusterIssuer path changed")
 	}
