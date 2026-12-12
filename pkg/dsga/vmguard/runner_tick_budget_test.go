@@ -121,6 +121,17 @@ func runnerBudgetRESTFixture(t *testing.T) (*runnerFixture, *memoryFixture, *ato
 	return f, native, count
 }
 
+func TestCompactObservationInterval(t *testing.T) {
+	b := Birth{ProtocolVersion: 2}
+	require.Equal(t, time.Second, runnerObservationInterval(b))
+	b.InitialMode = &InitialBootstrapMode{}
+	require.Equal(t, time.Second, runnerObservationInterval(b))
+	b.InitialMode.FixedMemory = true
+	require.Equal(t, 4*time.Second, runnerObservationInterval(b))
+	b.ProtocolVersion = 1
+	require.Equal(t, time.Second, runnerObservationInterval(b))
+}
+
 func TestRunnerRateBudgetFirstDispatchAndPublication(t *testing.T) {
 	f, native, calls := runnerBudgetRESTFixture(t)
 	err := f.runner.Tick(context.Background())

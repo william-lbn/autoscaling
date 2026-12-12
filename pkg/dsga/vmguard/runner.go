@@ -311,8 +311,18 @@ func (r *Runner) Tick(ctx context.Context) error {
 	return errors.Join(err, r.publish(publishCtx))
 }
 
+func runnerObservationInterval(b Birth) time.Duration {
+	// Compact has no resize path. At 500m, a full publication every second
+	// consumed ~200m checking fixed geometry. Keep the first tick immediate
+	// and budget one full observation per four seconds (~50m).
+	if b.ProtocolVersion == 2 && b.InitialMode != nil && b.InitialMode.FixedMemory {
+		return 4 * time.Second
+	}
+	return time.Second
+}
+
 func (r *Runner) Run(ctx context.Context, report func(error)) {
-	timer := time.NewTicker(time.Second)
+	timer := time.NewTicker(runnerObservationInterval(r.birth))
 	defer timer.Stop()
 	for {
 		handled, err := r.advanceMigrationSource(ctx)
