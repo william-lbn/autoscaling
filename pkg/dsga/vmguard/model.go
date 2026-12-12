@@ -306,9 +306,15 @@ func (v *receipt) UnmarshalJSON(data []byte) error {
 }
 
 func (r *record) UnmarshalJSON(data []byte) error {
+	return r.decodeBounded(data, 4096)
+}
+
+// The strict decoder requires a plain alias, never a json.Unmarshaler.
+// Observers keep their smaller value limit and share all record invariants.
+func (r *record) decodeBounded(data []byte, maxValues int) error {
 	type plain record
 	var p plain
-	if err := strictDecode(data, &p); err != nil {
+	if err := control.UnmarshalObjectBounded(data, &p, 64*1024, maxValues); err != nil {
 		return err
 	}
 	next := record(p)

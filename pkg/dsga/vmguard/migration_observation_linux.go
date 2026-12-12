@@ -88,10 +88,7 @@ func migrationObservationRecord(s *lockedState) (*record, []byte, error) {
 		return nil, nil, errors.Join(err, fmt.Errorf("original memory record exceeds bound"))
 	}
 	var rec record
-	if err = control.UnmarshalObject(raw, &rec); err != nil {
-		return nil, nil, err
-	}
-	if err = rec.validate(); err != nil {
+	if err = rec.decodeBounded(raw, 2048); err != nil {
 		return nil, nil, err
 	}
 	canonical, err := json.Marshal(rec)
