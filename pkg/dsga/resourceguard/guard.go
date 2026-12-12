@@ -234,11 +234,20 @@ func (e Evidence) matchesLimits(id Identity, c Limits) error {
 // withRecord锁序固定为本VM资源文件锁→持久记录→内核读取/同步写入→记录fsync。
 // 锁独立于进程和PG boot；正常返回、HTTP超时、上层取消均不删除已持久的原意图。
 func (g *Guard) withRecord(ctx context.Context, fn func(*record, *lockedState) error) error {
+	return g.withRecordObserved(ctx, nil, fn)
+}
+
+// Report lock acquisition separately from the subsequent live identity,
+// ledger read and validation. The hook never receives a state handle.
+func (g *Guard) withRecordObserved(ctx context.Context, acquired func(), fn func(*record, *lockedState) error) error {
 	s, err := lockState(ctx, g.config.StateDir)
 	if err != nil {
 		return err
 	}
 	defer s.close()
+	if acquired != nil {
+		acquired()
+	}
 	id, err := g.kernel.Identity()
 	if err != nil {
 		return err

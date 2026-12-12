@@ -219,11 +219,12 @@ func (s *arrayNativeServices) handlePreexecBegin(ctx context.Context, conn *net.
 	}
 	// Report slow calls once, outside the state lock. All times are cumulative
 	// from handler entry. A missing checkpoint is distinct from a fast one.
+	acquiredMS := int64(-1)
 	peerMS, lockMS, sourceMS, boundsMS, splitMS, savedMS := int64(-1), int64(-1), int64(-1), int64(-1), int64(-1), int64(-1)
 	defer func() {
 		if elapsed := time.Since(begin); elapsed >= time.Second {
-			fmt.Fprintf(os.Stderr, "DSGA_BEGIN_TIMING action=%d entry_budget_ms=%d peer_ms=%d lock_ms=%d source_ms=%d bounds_ms=%d split_ms=%d saved_ms=%d total_ms=%d\n",
-				action, deadline.Sub(begin).Milliseconds(), peerMS, lockMS, sourceMS, boundsMS, splitMS, savedMS, elapsed.Milliseconds())
+			fmt.Fprintf(os.Stderr, "DSGA_BEGIN_TIMING action=%d entry_budget_ms=%d peer_ms=%d acquired_ms=%d lock_ms=%d source_ms=%d bounds_ms=%d split_ms=%d saved_ms=%d total_ms=%d\n",
+				action, deadline.Sub(begin).Milliseconds(), peerMS, acquiredMS, lockMS, sourceMS, boundsMS, splitMS, savedMS, elapsed.Milliseconds())
 		}
 	}()
 	account, e := user.Lookup("postgres")
@@ -297,7 +298,7 @@ func (s *arrayNativeServices) handlePreexecBegin(ctx context.Context, conn *net.
 	}
 	var ref NativeBirthRef
 	peerMS = time.Since(begin).Milliseconds()
-	e = s.guard.withRecord(ctx, func(r *record, state *lockedState) error {
+	e = s.guard.withRecordObserved(ctx, func() { acquiredMS = time.Since(begin).Milliseconds() }, func(r *record, state *lockedState) error {
 		lockMS = time.Since(begin).Milliseconds()
 		if r.Bootstrap == nil || !r.Bootstrap.Applied || !r.Bootstrap.SystemPlacementObserved || r.Original != nil && !r.Applied || r.Birth != nil {
 			return errors.Join(ErrUnknown, fmt.Errorf("original bootstrap/Birth does not permit a new Begin"))
@@ -311,25 +312,35 @@ func (s *arrayNativeServices) handlePreexecBegin(ctx context.Context, conn *net.
 		if source.binding != s.source.binding || sameBootstrapSource(source.resource, r.Bootstrap.Original) != nil {
 			return fmt.Errorf("original daemon source changed")
 		}
-		limits := r.Bootstrap.Original.Limits
-		if r.Held != nil {
-			limits = r.Held.limits()
+		var topology NormalSplitTopologyResult
+		if s.split.compactRuntime != nil {
+			if e = rejectOutstandingArrayPopulateLocked(state); e != nil {
+				return e
+			}
+			topology, e = s.guard.observeCompactRolesLocked(ctx, s.split.source, s.split.compactRuntime, state, r, func() { boundsMS = time.Since(begin).Milliseconds() })
+		} else {
+			limits := r.Bootstrap.Original.Limits
+			if r.Held != nil {
+				limits = r.Held.limits()
+			}
+			var actual Evidence
+			actual, e = s.guard.kernel.ReadBounds(r.Identity, limits)
+			if e != nil {
+				return e
+			}
+			if e = bootstrapMatches(actual, r.Identity, limits); e != nil {
+				return e
+			}
+			if e = actual.systemPlacementMatches(limits.SystemMemoryMaxBytes); e != nil {
+				return e
+			}
+			if e = rejectOutstandingArrayPopulateLocked(state); e != nil {
+				return e
+			}
+			boundsMS = time.Since(begin).Milliseconds()
+			topology, e = s.guard.normalSplitLocked(ctx, s.split, normalSplitObserve, state)
+
 		}
-		actual, e := s.guard.kernel.ReadBounds(r.Identity, limits)
-		if e != nil {
-			return e
-		}
-		if e = bootstrapMatches(actual, r.Identity, limits); e != nil {
-			return e
-		}
-		if e = actual.systemPlacementMatches(limits.SystemMemoryMaxBytes); e != nil {
-			return e
-		}
-		if e = rejectOutstandingArrayPopulateLocked(state); e != nil {
-			return e
-		}
-		boundsMS = time.Since(begin).Milliseconds()
-		topology, e := s.guard.normalSplitLocked(ctx, s.split, normalSplitObserve, state)
 		if e != nil {
 			return e
 		}
