@@ -752,7 +752,15 @@ func runQEMU(
 		callbacks = historicalCPUCallbacks(vmSpec, cfg.managedMemory)
 	}
 	if cfg.managedMemory != nil {
-		callbacks.guestHugeHost = cfg.managedMemory.ObserveGuestHugeHost
+		callbacks.guestHugeHost = func(ctx context.Context, nonce string) (*vmguard.GuestHugeHostObservation, error) {
+			start := time.Now()
+			v, err := cfg.managedMemory.ObserveGuestHugeHost(ctx, nonce)
+			if err != nil {
+				stage, reason := vmguard.GuestHostFailureLabels(err)
+				logger.Warn("original Guest Host observation unavailable", zap.String("stage", stage), zap.String("reason", reason), zap.Duration("elapsed", time.Since(start)))
+			}
+			return v, err
+		}
 		callbacks.migration = cfg.managedMemory.ObserveMigrationExecution
 		if managedCPUState != nil {
 			callbacks.migration = func(ctx context.Context, nonce string) (*vmguard.MigrationExecutionReadback, error) {
