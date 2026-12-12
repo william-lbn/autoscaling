@@ -106,7 +106,8 @@ func (r Report) Validate() error {
 		}
 	case 2, 4, compactReportVersion:
 		if r.ProtocolVersion == compactReportVersion && (r.Scope != compactReportScope || !validSHA(r.GuestArtifactSHA256) ||
-			len(r.Qualification.Targets) != 1 || r.HostKubernetesBudget == nil || r.HostKubernetesBudget.ProtocolVersion != 2) {
+			len(r.Qualification.Targets) != 1 || r.HostKubernetesBudget == nil ||
+			(r.HostKubernetesBudget.ProtocolVersion != 2 && r.HostKubernetesBudget.ProtocolVersion != 3)) {
 			return fmt.Errorf("Compact report requires one fixed target, original Guest and CPU-accounted Host")
 		}
 		if r.ProtocolVersion == 4 && (!validSHA(r.GuestHugeHostSHA256) || !validSHA(r.GuestArtifactSHA256)) {

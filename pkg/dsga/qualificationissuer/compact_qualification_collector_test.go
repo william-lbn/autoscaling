@@ -6,7 +6,6 @@ import (
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
-	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 func TestCompactQualifiedTargetIsExactlyOneFrozenShape(t *testing.T) {
@@ -37,16 +36,5 @@ func TestCompactQualifiedTargetIsExactlyOneFrozenShape(t *testing.T) {
 	proof.Outside.TotalBytes = limits.OutsideUpperBytes + 1
 	if _, err := compactQualifiedTarget(proof, source, 1<<30, []QualifiedIntent{{VMMemoryBytes: 1 << 30}}); err == nil {
 		t.Fatal("compact target admitted an unreserved Outside budget")
-	}
-}
-
-func TestCompactHostCPUUsesExactNodeCapacity(t *testing.T) {
-	if got, ok := compactExactHostMillicores(resource.MustParse("128")); !ok || got != 128000 {
-		t.Fatalf("128 CPU is a supported Host, got %d %v", got, ok)
-	}
-	for _, text := range []string{"0", "-1", "500.1m"} {
-		if _, ok := compactExactHostMillicores(resource.MustParse(text)); ok {
-			t.Fatalf("accepted inexact or nonpositive Host capacity %s", text)
-		}
 	}
 }

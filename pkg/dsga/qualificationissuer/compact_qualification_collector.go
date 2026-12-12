@@ -15,7 +15,6 @@ import (
 	"github.com/neondatabase/autoscaling/pkg/dsga/localcontrol"
 	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
 	"github.com/neondatabase/autoscaling/pkg/dsga/vmguard"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -152,21 +151,11 @@ func (c *Collector) gatherCompact(ctx context.Context, vm *vmv1.VirtualMachine, 
 	if err := pub.InitialBootstrap.MatchCompactHost(birth, birthRef, ledger); err != nil {
 		return report, bundle, err
 	}
-	capacity, capExact := node.Status.Capacity.Memory().AsInt64()
-	allocatable, allocExact := node.Status.Allocatable.Memory().AsInt64()
-	cpu, cpuExact := compactExactHostMillicores(*node.Status.Capacity.Cpu())
-	allocCPU, allocCPUExact := compactExactHostMillicores(*node.Status.Allocatable.Cpu())
-	profileSHA, err := hostguard.ProfileSHA256(*ledger.Profile)
-	if err != nil || !cpuExact || !allocCPUExact || !capExact || !allocExact || capacity <= 0 || allocatable <= 0 {
-		return report, bundle, fmt.Errorf("Compact exact Host memory/CPU capacity unavailable")
+	policy, err := ledger.ObservedKubernetesBudget(node)
+	if err != nil {
+		return report, bundle, &collectionFailure{"gather_host_policy", err}
 	}
-	policy := hostguard.KubernetesBudgetPolicy{ProtocolVersion: 2, Scope: hostguard.KubernetesBudgetScope,
-		NodeName: node.Name, NodeUID: string(node.UID), CapacityBytes: control.Uint64(capacity), AllocatableBytes: control.Uint64(allocatable),
-		SystemReservationBytes: ledger.OutsideBytes, ProfileSHA256: profileSHA,
-		CapacityCPUMillicores: control.Uint64(cpu), AllocatableCPUMillicores: control.Uint64(allocCPU)}
-	if err := policy.Inspect(node, *ledger.Profile, ledger.OutsideBytes); err != nil {
-		return report, bundle, err
-	}
+	profileSHA := policy.ProfileSHA256
 	identityRaw, err := json.Marshal(birth.Identity)
 	if err != nil {
 		return report, bundle, err
@@ -210,9 +199,4 @@ func (c *Collector) gatherCompact(ctx context.Context, vm *vmv1.VirtualMachine, 
 		return Report{}, bundle, fmt.Errorf("original Compact report exceeds bound")
 	}
 	return report, Bundle{Report: reportRaw, LinuxArtifact: linux, ContinuousArtifact: continuous}, nil
-}
-
-func compactExactHostMillicores(q resource.Quantity) (uint64, bool) {
-	m := q.MilliValue()
-	return uint64(m), m > 0 && q.Cmp(*resource.NewMilliQuantity(m, resource.DecimalSI)) == 0
 }

@@ -450,19 +450,11 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 	if json.Unmarshal([]byte(node.Annotations[hostguard.LedgerAnnotation]), &ledger) != nil || ledger.Profile == nil {
 		return report, bundle, &collectionFailure{"gather_host_ledger", fmt.Errorf("actual original Host ledger/profile unavailable")}
 	}
-	profileSHA, e := hostguard.ProfileSHA256(*ledger.Profile)
+	policy, e := ledger.ObservedKubernetesBudget(node)
 	if e != nil {
-		return report, bundle, &collectionFailure{"gather_host_profile", e}
-	}
-	nodeCapacity, ok1 := node.Status.Capacity.Memory().AsInt64()
-	allocatable, ok2 := node.Status.Allocatable.Memory().AsInt64()
-	if !ok1 || !ok2 || nodeCapacity <= 0 || allocatable <= 0 {
-		return report, bundle, &collectionFailure{"gather_host_capacity", fmt.Errorf("exact Host K8s capacity unavailable")}
-	}
-	policy := hostguard.KubernetesBudgetPolicy{ProtocolVersion: 1, Scope: hostguard.KubernetesBudgetScope, NodeName: node.Name, NodeUID: string(node.UID), CapacityBytes: control.Uint64(nodeCapacity), AllocatableBytes: control.Uint64(allocatable), SystemReservationBytes: ledger.OutsideBytes, ProfileSHA256: profileSHA}
-	if e = policy.Inspect(node, *ledger.Profile, ledger.OutsideBytes); e != nil {
 		return report, bundle, &collectionFailure{"gather_host_policy", e}
 	}
+	profileSHA := policy.ProfileSHA256
 	var observedHost *guestHugeHostSource
 	hostSHA := ""
 	if huge {

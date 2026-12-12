@@ -77,6 +77,50 @@ func ProfileSHA256(profile Profile) (string, error) {
 	return hex.EncodeToString(h[:]), nil
 }
 
+// ObservedKubernetesBudget derives the policy from the original ledger and Node.
+// The Guest's page mode does not determine the Host's accounting version.
+func (m Model) ObservedKubernetesBudget(node *core.Node) (KubernetesBudgetPolicy, error) {
+	var zero KubernetesBudgetPolicy
+	if node == nil || m.Profile == nil || m.Binding.NodeUID != node.UID || m.Binding.NodeName != node.Name {
+		return zero, fmt.Errorf("original budget Node and ledger profile required")
+	}
+	digest, err := ProfileSHA256(*m.Profile)
+	if err != nil {
+		return zero, err
+	}
+	capacity, capExact := node.Status.Capacity.Memory().AsInt64()
+	allocatable, allocExact := node.Status.Allocatable.Memory().AsInt64()
+	if !capExact || !allocExact || capacity <= 0 || allocatable <= 0 {
+		return zero, fmt.Errorf("exact Host memory capacity and allocatable required")
+	}
+	policy := KubernetesBudgetPolicy{
+		ProtocolVersion: 1, Scope: KubernetesBudgetScope, NodeName: node.Name, NodeUID: string(node.UID),
+		CapacityBytes: control.Uint64(capacity), AllocatableBytes: control.Uint64(allocatable),
+		SystemReservationBytes: m.OutsideBytes, ProfileSHA256: digest,
+	}
+	if m.Profile.CPUAccountingVersion == CPUAccountingVersion {
+		policy.ProtocolVersion = 2
+		policy.CapacityCPUMillicores, policy.AllocatableCPUMillicores, err = nodeCPUCapacity(node)
+		if err != nil {
+			return zero, err
+		}
+	}
+	if m.Profile.HostMemoryAccountingVersion == HostMemoryAccountingVersion {
+		pools, err := NodeHugePools(node)
+		if err != nil {
+			return zero, err
+		}
+		policy.ProtocolVersion = 3
+		policy.KubeletVersion = node.Status.NodeInfo.KubeletVersion
+		policy.ResourceSemantics = KubernetesPhysicalResourceSemantics
+		policy.HugePools = &pools
+	}
+	if err := policy.Inspect(node, *m.Profile, m.OutsideBytes); err != nil {
+		return zero, err
+	}
+	return policy, nil
+}
+
 // Inspect 使用真实 Node 读取值；任何 UID、容量或原配置漂移均拒绝新资格/授予。
 // 返回成功只说明预算合同一致，不认证宿主机未计费内核开销的绝对上界。
 func (p KubernetesBudgetPolicy) Inspect(node *core.Node, profile Profile, outside control.Uint64) error {

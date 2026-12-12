@@ -97,3 +97,55 @@ func TestKubernetesBudgetRejectsMalformedPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestObservedKubernetesBudgetTracksLedgerAccounting(t *testing.T) {
+	legacy, node, profile := budgetPolicyFixture(t)
+	ledger := Model{Binding: Binding{NodeName: node.Name, NodeUID: node.UID}, Profile: &profile, OutsideBytes: legacy.SystemReservationBytes}
+	frozen, err := ledger.ObservedKubernetesBudget(node)
+	require.NoError(t, err)
+	require.Equal(t, legacy, frozen)
+
+	cpu := cpuAccountingProfile()
+	ledger.Profile = &cpu
+	node.Status.Capacity[core.ResourceCPU] = resource.MustParse("128")
+	node.Status.Allocatable[core.ResourceCPU] = resource.MustParse("15950m")
+	frozen, err = ledger.ObservedKubernetesBudget(node)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, frozen.ProtocolVersion)
+	require.EqualValues(t, 128000, frozen.CapacityCPUMillicores)
+	require.EqualValues(t, 15950, frozen.AllocatableCPUMillicores)
+	require.Equal(t, legacy.SystemReservationBytes, frozen.SystemReservationBytes)
+	require.Nil(t, frozen.HugePools)
+	require.NoError(t, frozen.Inspect(node, cpu, ledger.OutsideBytes))
+	for _, text := range []string{"0", "-1", "500.1m", "129"} {
+		invalid := node.DeepCopy()
+		invalid.Status.Allocatable[core.ResourceCPU] = resource.MustParse(text)
+		_, err = ledger.ObservedKubernetesBudget(invalid)
+		require.Error(t, err, text)
+	}
+	changed := node.DeepCopy()
+	changed.UID = "different"
+	_, err = ledger.ObservedKubernetesBudget(changed)
+	require.Error(t, err)
+	changed = node.DeepCopy()
+	changed.Status.Allocatable[core.ResourceCPU] = resource.MustParse("12")
+	require.Error(t, frozen.Inspect(changed, cpu, ledger.OutsideBytes))
+}
+
+func TestObservedKubernetesBudgetRequiresPhysicalEvidenceOnlyForPhysicalProfile(t *testing.T) {
+	f, _ := newNodeAPI(t)
+	setMemoryNode(f)
+	profile := hostMemoryProfile()
+	ledger := Model{Binding: Binding{NodeName: f.node.Name, NodeUID: f.node.UID}, Profile: &profile, OutsideBytes: 1 << 30}
+	policy, err := ledger.ObservedKubernetesBudget(&f.node)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, policy.ProtocolVersion)
+	require.Equal(t, f.node.Status.NodeInfo.KubeletVersion, policy.KubeletVersion)
+	pools, err := NodeHugePools(&f.node)
+	require.NoError(t, err)
+	require.Equal(t, pools, *policy.HugePools)
+	changed := f.node.DeepCopy()
+	changed.Status.NodeInfo.KubeletVersion = "v1.37.0"
+	_, err = ledger.ObservedKubernetesBudget(changed)
+	require.Error(t, err)
+}
