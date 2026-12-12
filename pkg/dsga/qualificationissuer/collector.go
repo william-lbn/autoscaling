@@ -308,11 +308,11 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 		return report, bundle, &collectionFailure{"gather_original_vm", e}
 	}
 	if vm == nil || vm.UID != b.VMUID || vm.Spec.DSGABootstrap == nil || vm.Spec.DSGABootstrap.Incarnation != b.Incarnation || vm.DeletionTimestamp != nil {
-		return report, bundle, fmt.Errorf("original actual collector VM changed")
+		return report, bundle, &collectionFailure{"gather_vm_identity", fmt.Errorf("original actual collector VM changed")}
 	}
 	snap, e := journal.Inspect(vm, b)
 	if e != nil {
-		return report, bundle, e
+		return report, bundle, &collectionFailure{"gather_journal", e}
 	}
 	model := snap.State()
 	discovered, view, e := c.root.Read(ctx, b)
@@ -321,7 +321,7 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 	}
 	if view.CompactGuestQualification != nil {
 		if view.Actual.HugeArrayPools != nil {
-			return report, bundle, fmt.Errorf("compact Guest cannot supply HugeTLB qualification")
+			return report, bundle, &collectionFailure{"gather_compact_protocol", fmt.Errorf("compact Guest cannot supply HugeTLB qualification")}
 		}
 		return c.gatherCompact(ctx, vm, model, discovered, view)
 	}
@@ -337,35 +337,35 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 		}
 	}
 	if view.GuestQualification == nil || view.GuestQualificationUnavailable != nil {
-		return report, bundle, fmt.Errorf("original Guest qualification source unavailable; old state success is not qualification")
+		return report, bundle, &collectionFailure{"gather_guest_artifact", fmt.Errorf("original Guest qualification source unavailable; old state success is not qualification")}
 	}
 	a := *view.GuestQualification
 	if e = a.MatchView(view); e != nil {
-		return report, bundle, e
+		return report, bundle, &collectionFailure{"gather_guest_view", e}
 	}
 	if a.Identity.VMUID != string(b.VMUID) || a.Incarnation != b.Incarnation || model.ResourceIdentity == nil || *model.ResourceIdentity != a.Identity || discovered.OwnerEpoch != model.Owner.Epoch {
-		return report, bundle, fmt.Errorf("original collector Root/Owner binding changed")
+		return report, bundle, &collectionFailure{"gather_owner_binding", fmt.Errorf("original collector Root/Owner binding changed")}
 	}
 	secret, e := c.core.Secrets(b.Namespace).Get(ctx, b.Name+"-config", metav1.GetOptions{})
 	if e != nil {
 		return report, bundle, &collectionFailure{"gather_runtime_secret", e}
 	}
 	if bootstrap.CheckReady(vm, secret, false) != nil || string(secret.UID) != a.ConfigSecretUID || SHA256(secret.Data[resourceguard.ResourceSecretKey]) != a.ResourceSourceSHA256 {
-		return report, bundle, fmt.Errorf("artifact differs from original immutable Runtime Secret")
+		return report, bundle, &collectionFailure{"gather_secret_binding", fmt.Errorf("artifact differs from original immutable Runtime Secret")}
 	}
 	var source resourceguard.SourceConfig
 	if json.Unmarshal(secret.Data[resourceguard.ResourceSecretKey], &source) != nil || source.Validate() != nil || source.Config.ExecutionModel != resourceguard.TrustedControllerExecutionModel {
-		return report, bundle, fmt.Errorf("original supported source required")
+		return report, bundle, &collectionFailure{"gather_runtime_source", fmt.Errorf("original supported source required")}
 	}
 	// 不能自行拼固定v2：通用Guest的v3包含原生配置摘要及逻辑Compute身份。
 	// 使用唯一启动投影，随后仍与实际Root报告摘要逐字节核对。
 	runtime, e := bootstrap.RuntimeForObservation(vm, secret)
 	if e != nil {
-		return report, bundle, e
+		return report, bundle, &collectionFailure{"gather_runtime_projection", e}
 	}
 	runtimeRaw, e := json.Marshal(runtime)
 	if e != nil || SHA256(runtimeRaw) != a.RuntimeDocumentSHA256 {
-		return report, bundle, fmt.Errorf("artifact original Runtime bytes changed")
+		return report, bundle, &collectionFailure{"gather_runtime_digest", fmt.Errorf("artifact original Runtime bytes changed")}
 	}
 	lease, e := c.coord.Leases(b.Namespace).Get(ctx, journal.LeaseName(b), metav1.GetOptions{})
 	if e != nil {
@@ -373,25 +373,25 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 	}
 	reader, e := vmguard.NewReader(c.core, b, string(lease.UID))
 	if e != nil {
-		return report, bundle, e
+		return report, bundle, &collectionFailure{"gather_runner_reader", e}
 	}
 	birth, ref, pub, e := reader.Inspect(ctx, nil, model.Owner)
 	if e != nil {
 		return report, bundle, &collectionFailure{"gather_runner_publication", e}
 	}
 	if birth.Identity.VMUID != string(b.VMUID) || birth.Identity.Incarnation != b.Incarnation || birth.InitialMode == nil || birth.InitialMode.RuntimeSHA256 != a.RuntimeDocumentSHA256 || birth.InitialMode.ResourceSHA256 != a.ResourceSourceSHA256 || birth.InitialMode.ConfigSecretUID != a.ConfigSecretUID || birth.Identity.MinimumBytes != a.MinimumVMBytes || birth.Identity.MaximumBytes != a.MaximumVMBytes || birth.Identity.BlockBytes != a.BlockBytes || pub.Actual == nil || pub.State == nil || pub.State.Pending != nil || pub.Actual.RequestedBytes != pub.Actual.ActualBytes || pub.InitialBootstrap == nil {
-		return report, bundle, fmt.Errorf("actual settled original Runner initial publication required")
+		return report, bundle, &collectionFailure{"gather_runner_settlement", fmt.Errorf("actual settled original Runner initial publication required")}
 	}
 	if vm.Status.MemorySize == nil {
-		return report, bundle, fmt.Errorf("actual VM capacity unavailable")
+		return report, bundle, &collectionFailure{"gather_vm_capacity", fmt.Errorf("actual VM capacity unavailable")}
 	}
 	capacity, exact := vm.Status.MemorySize.AsInt64()
 	if !exact || capacity <= 0 || control.Uint64(capacity) != pub.Actual.ActualBytes {
-		return report, bundle, fmt.Errorf("VM actual capacity differs from Runner")
+		return report, bundle, &collectionFailure{"gather_runner_capacity", fmt.Errorf("VM actual capacity differs from Runner")}
 	}
 	identityRaw, e := json.Marshal(birth.Identity)
 	if e != nil {
-		return report, bundle, e
+		return report, bundle, &collectionFailure{"gather_runner_identity", e}
 	}
 	runnerSHA := SHA256(identityRaw)
 	floors := map[control.Uint64]control.Uint64{}
@@ -399,40 +399,40 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 	for _, intent := range c.config.Targets {
 		usable, needsPrior, floorErr := observedTargetFloor(control.Uint64(capacity), intent.VMMemoryBytes, a.MinimumVMBytes, a.MaximumVMBytes, a.ObservedGuestMemTotalBytes)
 		if floorErr != nil {
-			return report, bundle, floorErr
+			return report, bundle, &collectionFailure{"gather_target_floor", floorErr}
 		}
 		if needsPrior {
 			if c.config.PreviousQualification == nil {
-				return report, bundle, fmt.Errorf("smaller target requires explicit retained exact qualification; never extrapolate usable memory")
+				return report, bundle, &collectionFailure{"gather_prior_required", fmt.Errorf("smaller target requires explicit retained exact qualification; never extrapolate usable memory")}
 			}
 			if prior == nil {
 				claims, readErr := budgetclaims.New(c.core, b)
 				if readErr != nil {
-					return report, bundle, readErr
+					return report, bundle, &collectionFailure{"gather_prior_reader", readErr}
 				}
 				value, readErr := claims.Qualification(ctx, *c.config.PreviousQualification)
 				if readErr != nil {
 					return report, bundle, &collectionFailure{"gather_prior_qualification", readErr}
 				}
 				if value.Identity != a.Identity || value.Incarnation != b.Incarnation || value.RootBootstrapSHA256 != a.RootBootstrapSHA256 || value.RunnerBirth != ref || value.RunnerIdentitySHA256 != runnerSHA {
-					return report, bundle, fmt.Errorf("retained qualification belongs to another original birth")
+					return report, bundle, &collectionFailure{"gather_prior_identity", fmt.Errorf("retained qualification belongs to another original birth")}
 				}
 				prior = &value
 			}
 			target, readErr := prior.Target(intent.VMMemoryBytes)
 			if readErr != nil {
-				return report, bundle, readErr
+				return report, bundle, &collectionFailure{"gather_prior_target", readErr}
 			}
 			usable = target.GuestUsableMemoryBytes
 			if usable > a.ObservedGuestMemTotalBytes {
-				return report, bundle, fmt.Errorf("retained actual usable floor no longer holds")
+				return report, bundle, &collectionFailure{"gather_prior_floor", fmt.Errorf("retained actual usable floor no longer holds")}
 			}
 		}
 		floors[intent.VMMemoryBytes] = usable
 	}
 	targets, e := qualifiedTargets(a, floors, c.config.Targets)
 	if e != nil {
-		return report, bundle, e
+		return report, bundle, &collectionFailure{"gather_target_limits", e}
 	}
 	if huge {
 		if err := guestHugeQualifiedLimits(a, runtimeRaw, targets); err != nil {
@@ -444,24 +444,24 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 		return report, bundle, &collectionFailure{"gather_original_host", e}
 	}
 	if string(node.UID) != c.config.NodeUID || birth.Identity.NodeUID != c.config.NodeUID || vm.Status.Node != node.Name {
-		return report, bundle, fmt.Errorf("actual Host identity differs")
+		return report, bundle, &collectionFailure{"gather_host_identity", fmt.Errorf("actual Host identity differs")}
 	}
 	var ledger hostguard.Model
 	if json.Unmarshal([]byte(node.Annotations[hostguard.LedgerAnnotation]), &ledger) != nil || ledger.Profile == nil {
-		return report, bundle, fmt.Errorf("actual original Host ledger/profile unavailable")
+		return report, bundle, &collectionFailure{"gather_host_ledger", fmt.Errorf("actual original Host ledger/profile unavailable")}
 	}
 	profileSHA, e := hostguard.ProfileSHA256(*ledger.Profile)
 	if e != nil {
-		return report, bundle, e
+		return report, bundle, &collectionFailure{"gather_host_profile", e}
 	}
 	nodeCapacity, ok1 := node.Status.Capacity.Memory().AsInt64()
 	allocatable, ok2 := node.Status.Allocatable.Memory().AsInt64()
 	if !ok1 || !ok2 || nodeCapacity <= 0 || allocatable <= 0 {
-		return report, bundle, fmt.Errorf("exact Host K8s capacity unavailable")
+		return report, bundle, &collectionFailure{"gather_host_capacity", fmt.Errorf("exact Host K8s capacity unavailable")}
 	}
 	policy := hostguard.KubernetesBudgetPolicy{ProtocolVersion: 1, Scope: hostguard.KubernetesBudgetScope, NodeName: node.Name, NodeUID: string(node.UID), CapacityBytes: control.Uint64(nodeCapacity), AllocatableBytes: control.Uint64(allocatable), SystemReservationBytes: ledger.OutsideBytes, ProfileSHA256: profileSHA}
 	if e = policy.Inspect(node, *ledger.Profile, ledger.OutsideBytes); e != nil {
-		return report, bundle, e
+		return report, bundle, &collectionFailure{"gather_host_policy", e}
 	}
 	var observedHost *guestHugeHostSource
 	hostSHA := ""
@@ -472,12 +472,12 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 		}
 		hostSHA, e = observedHost.stableSHA()
 		if e != nil {
-			return report, bundle, e
+			return report, bundle, &collectionFailure{"gather_host_digest", e}
 		}
 	}
 	artifactSHA, e := canonicalGuestArtifactSHA(a)
 	if e != nil {
-		return report, bundle, e
+		return report, bundle, &collectionFailure{"gather_artifact_digest", e}
 	}
 	idRaw, e := json.Marshal(struct {
 		ArtifactSHA  string
@@ -487,12 +487,12 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 		PhysicalHost string `json:",omitempty"`
 	}{artifactSHA, targets, ledger.Binding, profileSHA, hostSHA})
 	if e != nil {
-		return report, bundle, e
+		return report, bundle, &collectionFailure{"gather_report_identity", e}
 	}
 	reportID := "k8s-original-" + SHA256(idRaw)[:40]
 	qualification := budget.PlatformQualification{ProtocolVersion: 1, Identity: a.Identity, Incarnation: b.Incarnation, ReportID: reportID, RootBootstrapSHA256: a.RootBootstrapSHA256, RunnerBirth: ref, RunnerIdentitySHA256: runnerSHA, RunnerPodName: vm.Status.PodName, RunnerPodUID: birth.Identity.RunnerPodUID, RunnerRestartCount: vm.Status.RestartCount, NodeName: node.Name, NodeUID: string(node.UID), HoldUntilExplicitSettlement: true, Targets: targets}
 	if e = qualification.Validate(); e != nil {
-		return report, bundle, e
+		return report, bundle, &collectionFailure{"gather_qualification", e}
 	}
 	linux, e := json.Marshal(struct {
 		ProtocolVersion   uint32                                   `json:"protocol_version"`
@@ -503,7 +503,7 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 		Host              *guestHugeHostSource                     `json:"original_host_backing,omitempty"`
 	}{1, "original-guest-root-runner-linux-artifact-v1", a, birth, pub, observedHost})
 	if e != nil {
-		return report, bundle, e
+		return report, bundle, &collectionFailure{"gather_linux_artifact", e}
 	}
 	continuous, e := json.Marshal(struct {
 		ProtocolVersion       uint32                                  `json:"protocol_version"`
@@ -516,7 +516,7 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 		HostPolicy            hostguard.KubernetesBudgetPolicy        `json:"host_kubernetes_budget"`
 	}{1, "original-guest-hard-domains-and-kubernetes-budget-v1", a.OriginalSourceSHA256, a.RuntimeDocumentSHA256, a.RootStateSHA256, a.Outside, a.CurrentLimits, policy})
 	if e != nil || len(linux) > MaxArtifactBytes || len(continuous) > MaxArtifactBytes {
-		return report, bundle, fmt.Errorf("original collected artifact exceeds existing bound")
+		return report, bundle, &collectionFailure{"gather_artifact_size", fmt.Errorf("original collected artifact exceeds existing bound")}
 	}
 
 	report = Report{GuestArtifactSHA256: artifactSHA, ProtocolVersion: 2, Scope: KubernetesBudgetReportScope, Qualification: qualification, ConfigSecretUID: string(secret.UID), ResourceSourceSHA256: a.ResourceSourceSHA256, LinuxArtifactSHA256: SHA256(linux), ContinuousArtifactSHA256: SHA256(continuous), HostBinding: ledger.Binding, HostProfileSHA256: profileSHA, HostSystemBytes: ledger.OutsideBytes, HostKubernetesBudget: &policy}
@@ -526,11 +526,11 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 		report.GuestHugeHostSHA256 = hostSHA
 	}
 	if e = report.Validate(); e != nil {
-		return report, bundle, e
+		return report, bundle, &collectionFailure{"gather_report_validation", e}
 	}
 	raw, e := json.Marshal(report)
 	if e != nil || len(raw) > MaxReportBytes {
-		return report, bundle, fmt.Errorf("collected report exceeds existing contract")
+		return report, bundle, &collectionFailure{"gather_report_size", fmt.Errorf("collected report exceeds existing contract")}
 	}
 	bundle = Bundle{Report: raw, LinuxArtifact: linux, ContinuousArtifact: continuous}
 	return report, bundle, nil
