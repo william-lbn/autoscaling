@@ -146,3 +146,20 @@ func TestDSGATickDiagnosticReportsClosureCauseWithNilError(t *testing.T) {
 	d.observe(logger, tick)
 	require.Len(t, observed.FilterMessage("DSGA idle service source audit failed").All(), 2)
 }
+
+func TestDSGATickDiagnosticReportsInitialClosureOnce(t *testing.T) {
+	core, observed := observer.New(zap.InfoLevel)
+	logger := zap.New(core)
+	var d dsgaTickDiagnostic
+	tick := owner.Tick{Progress: pgexec.Recorded, InitialService: &owner.IdleServiceDiagnostic{}}
+	d.observe(logger, tick)
+	tick.InitialService = &owner.IdleServiceDiagnostic{}
+	d.observe(logger, tick)
+	entries := observed.FilterMessage("DSGA initial service source audit failed").All()
+	require.Len(t, entries, 1)
+	require.Equal(t, map[string]interface{}{"stage": "initial_service", "source_stage": "unclassified", "source_type": "unclassified"}, entries[0].ContextMap())
+	require.Zero(t, observed.FilterMessage("DSGA idle service source audit failed").Len())
+	d.observe(logger, owner.Tick{Progress: pgexec.Idle})
+	d.observe(logger, tick)
+	require.Len(t, observed.FilterMessage("DSGA initial service source audit failed").All(), 2)
+}

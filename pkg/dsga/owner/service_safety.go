@@ -667,8 +667,18 @@ func (w *PGWorker) advanceInitialServiceSafety(ctx context.Context, s *journal.S
 	if w.initial == nil {
 		return true, pgexec.AwaitingFact, ErrServiceSafety
 	}
-	if err := w.initial.CheckRetained(ctx, s); err == nil && !nativeExpired {
+	stage, auditErr := w.initial.CheckRetainedSource(ctx, s)
+	if auditErr == nil && !nativeExpired {
 		return false, pgexec.Idle, nil
+	}
+	// 关闭成功后最终错误可能为空。保存本轮首次准入复核的失败阶段，
+	// 不参与空闲服务恢复选择，也不改变原命令的关闭决策。
+	if auditErr == nil && nativeExpired {
+		stage, auditErr = "initial_native_expired", errNativeAdmissionExpired
+	}
+	if auditErr != nil && w.initialServiceDiagnostic == nil {
+		status, part := idleRootResponseContext(auditErr)
+		w.initialServiceDiagnostic = &IdleServiceDiagnostic{stage: stage, kind: idleServiceFailureType(auditErr), httpStatus: status, responsePart: part}
 	}
 	var command budget.InitialAdmissionCommand
 	if json.Unmarshal(m.InitialHeld.Admission.Command, &command) != nil {

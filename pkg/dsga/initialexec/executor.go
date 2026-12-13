@@ -60,30 +60,36 @@ type observed struct {
 // native最终再核自己的floor。首次发布仅接受原Bootstrap及初始PG容量；恢复
 // 用完整原预算，不按当前配置重造预算。Source/状态不一致保持旧持有，不写限额。
 func (e *Executor) observe(ctx context.Context, s *journal.Snapshot, source budget.QualificationSource, retained *budget.Initial) (observed, error) {
+	o, _, err := e.observeSources(ctx, s, source, retained)
+	return o, err
+}
+
+// 从原始读取点返回固定阶段，保留错误身份，不为诊断再读一遍来源。
+func (e *Executor) observeSources(ctx context.Context, s *journal.Snapshot, source budget.QualificationSource, retained *budget.Initial) (observed, string, error) {
 	var o observed
 	m, vm := s.State(), s.VirtualMachine()
 	instance, _ := e.pg.Binding()
 	id, _ := e.resources.Binding()
 	if !s.Dispatchable() || m.Owner != e.actor || m.PGInstance == nil || *m.PGInstance != instance || m.ResourceIdentity == nil || *m.ResourceIdentity != id || e.pg.Pending() != nil || e.resources.Pending() != nil {
-		return o, fmt.Errorf("initial producer lacks original live bound PG/Guest")
+		return o, "resource_binding", fmt.Errorf("initial producer lacks original live bound PG/Guest")
 	}
 	q, err := e.claims.Qualification(ctx, source)
 	if err != nil {
-		return o, err
+		return o, "qualification_read", err
 	}
 	birth, birthRef, p, err := e.runner.Inspect(ctx, &q.RunnerBirth, e.actor)
 	if err != nil {
-		return o, err
+		return o, "runner_publication_read", err
 	}
 	raw, err := json.Marshal(birth.Identity)
 	if err != nil {
-		return o, err
+		return o, "runner_birth_encode", err
 	}
 	if birthRef != q.RunnerBirth || vmguard.SourceDigest(raw) != q.RunnerIdentitySHA256 || birth.Identity.RunnerPodUID != q.RunnerPodUID || birth.Identity.NodeUID != q.NodeUID || p.State.Pending != nil || p.Actual.RequestedBytes != p.Actual.ActualBytes || vm.Status.MemorySize == nil {
-		return o, fmt.Errorf("initial producer original Runner is not settled")
+		return o, "runner_identity_capacity", fmt.Errorf("initial producer original Runner is not settled")
 	}
 	if retained == nil && (p.State.Last != nil || p.State.HighWater != nil) {
-		return o, fmt.Errorf("new initial budget cannot adopt prior VM memory commands")
+		return o, "runner_previous_command", fmt.Errorf("new initial budget cannot adopt prior VM memory commands")
 	}
 	if p.State.Last != nil {
 		// 持续复核不能仅凭当前数值认领旧未发送/未知VM动作。原域结果必须
@@ -91,51 +97,51 @@ func (e *Executor) observe(ctx context.Context, s *journal.Snapshot, source budg
 		last := p.State.Last
 		confirmed, err := e.runner.ObserveAbortOriginal(ctx, last.Intent.Command, last.Intent.JournalSHA256, e.actor)
 		if err != nil {
-			return o, err
+			return o, "runner_original_receipt", err
 		}
 		if !confirmed.Receipt.Complete() && !confirmed.Receipt.CancelledBeforeSend() {
-			return o, vmguard.ErrUnknown
+			return o, "runner_original_terminal", vmguard.ErrUnknown
 		}
 	}
 	actual, exact := vm.Status.MemorySize.AsInt64()
 	if !exact || actual <= 0 || control.Uint64(actual) != p.Actual.ActualBytes {
-		return o, fmt.Errorf("initial VM status differs from native actual capacity")
+		return o, "vm_capacity", fmt.Errorf("initial VM status differs from native actual capacity")
 	}
 	view, err := e.resources.InspectState(ctx)
 	if err != nil {
-		return o, err
+		return o, "root_state_read", err
 	}
 	if _, err := view.ConfirmedLimits(); err != nil {
-		return o, err
+		return o, "root_limits", err
 	}
 	process, err := e.resources.InspectProcess(ctx)
 	if err != nil {
-		return o, err
+		return o, "root_process_read", err
 	}
 	if view.Identity != id || view.IssuerFloorEpoch != e.actor.Epoch || view.Birth == nil || process != *view.Birth {
-		return o, fmt.Errorf("initial root floor or original Postmaster birth changed")
+		return o, "root_identity_floor", fmt.Errorf("initial root floor or original Postmaster birth changed")
 	}
 	root, err := budget.RootAggregateFromView(view)
 	if err != nil {
-		return o, err
+		return o, "root_aggregate", err
 	}
 	fence, err := e.pg.Fence(ctx, control.FenceRequest{ProtocolVersion: 1, Instance: instance, IssuerEpoch: e.actor.Epoch})
 	if err != nil {
-		return o, err
+		return o, "initial_pg_fence", err
 	}
 	shared, err := e.pg.SharedCost(ctx)
 	if err != nil {
-		return o, err
+		return o, "initial_pg_cost", err
 	}
 	if fence.Disposition != control.Fenced || !reflect.DeepEqual(fence.Observed, shared.Observed) {
-		return o, fmt.Errorf("initial native fence and shared cost differ")
+		return o, "initial_pg_consistency", fmt.Errorf("initial native fence and shared cost differ")
 	}
 	var i budget.Initial
 	var sources *budgetclaims.InitialSources
 	if retained != nil {
 		i = *retained
 		if err := i.MatchCurrent(shared, root, e.actor.Epoch, control.Uint64(actual), view.Actual.GuestMemTotalBytes); err != nil {
-			return o, err
+			return o, "initial_budget_match", err
 		}
 		sources, err = e.claims.ReadInitialBudget(ctx, s, i)
 	} else {
@@ -143,25 +149,25 @@ func (e *Executor) observe(ctx context.Context, s *journal.Snapshot, source budg
 		if err == nil {
 			target, targetErr := q.Target(control.Uint64(actual))
 			if targetErr != nil {
-				return o, targetErr
+				return o, "initial_target", targetErr
 			}
 			system, transition, safety := target.Bounds(source)
 			i = budget.Initial{ProtocolVersion: 1, VMShrinkPermit: false, Instance: instance, Incarnation: e.store.Binding().Incarnation, IssuerEpoch: e.actor.Epoch, Qualification: source, PGAggregate: root, Shared: shared, VMMemoryBytes: control.Uint64(actual), GuestUsableMemoryBytes: target.GuestUsableMemoryBytes, RunnerBirth: birthRef, RunnerIdentitySHA256: vmguard.SourceDigest(raw), RunnerPodName: q.RunnerPodName, RunnerPodUID: q.RunnerPodUID, RunnerRestartCount: q.RunnerRestartCount, NodeName: q.NodeName, NodeUID: q.NodeUID, HostProfileID: sources.HostProfileID, HostMemoryBytes: sources.HostMemoryBytes, HostOverheadBytes: sources.HostOverheadBytes, SystemOutsidePG: system, Transition: transition, Safety: safety}
 			if err := i.MatchQualification(q); err != nil {
-				return o, err
+				return o, "initial_qualification_match", err
 			}
 			if view.Actual.GuestMemTotalBytes < i.GuestUsableMemoryBytes {
-				return o, fmt.Errorf("initial actual Guest usable memory is below qualified guarantee")
+				return o, "initial_guest_capacity", fmt.Errorf("initial actual Guest usable memory is below qualified guarantee")
 			}
 		}
 	}
 	if err != nil {
-		return o, err
+		return o, "initial_budget_read", err
 	}
 	if !reflect.DeepEqual(q, sources.Qualification) {
-		return o, fmt.Errorf("original qualification changed across initial source reads")
+		return o, "initial_qualification_consistency", fmt.Errorf("original qualification changed across initial source reads")
 	}
-	return observed{initial: i, fence: fence, shared: shared, root: root, vmBytes: control.Uint64(actual), guestBytes: view.Actual.GuestMemTotalBytes, sources: sources}, nil
+	return observed{initial: i, fence: fence, shared: shared, root: root, vmBytes: control.Uint64(actual), guestBytes: view.Actual.GuestMemTotalBytes, sources: sources}, "", nil
 }
 
 func (e *Executor) Advance(ctx context.Context) (pgexec.Progress, error) { return e.advance(ctx, "") }
@@ -171,12 +177,18 @@ func (e *Executor) Advance(ctx context.Context) (pgexec.Progress, error) { retur
 // 也不能跳过Root/资格/Runner/PG预算检查，任由迟到开放在坏来源上开始服务。
 // observe中的Fence只认证当前owner，不作为关闭或旧请求NoEffect证明。
 func (e *Executor) CheckRetained(ctx context.Context, s *journal.Snapshot) error {
+	_, err := e.CheckRetainedSource(ctx, s)
+	return err
+}
+
+// CheckRetainedSource 与 CheckRetained 共用一次核验，失败时附带固定阶段。
+func (e *Executor) CheckRetainedSource(ctx context.Context, s *journal.Snapshot) (string, error) {
 	i, err := s.State().InitialBudgetFor()
 	if err != nil {
-		return err
+		return "initial_budget_model", err
 	}
-	_, err = e.observe(ctx, s, i.Qualification, &i)
-	return err
+	_, stage, err := e.observeSources(ctx, s, i.Qualification, &i)
+	return stage, err
 }
 
 // selector仅是原WAL命令摘要，不携带预算/revision等替换参数。只有原派发

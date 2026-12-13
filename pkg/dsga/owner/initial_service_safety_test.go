@@ -139,6 +139,14 @@ func verifyInitialServiceSafety(t *testing.T, ctx context.Context, mode string, 
 	}
 	posts, _, _ := pg.counts()
 	progress, err = worker.Advance(ctx)
+	tick := worker.diagnosticTick(progress, err)
+	require.NotNil(t, tick.InitialService)
+	require.Nil(t, tick.IdleService)
+	require.NotEqual(t, "unclassified", tick.InitialService.Stage())
+	if strings.HasPrefix(mode, "qualification") {
+		require.Equal(t, "qualification_read", tick.InitialService.Stage())
+	}
+	require.Nil(t, worker.diagnosticTick(progress, err).InitialService)
 	switch mode {
 	case "lost-start", "transfer":
 		var unknown *journal.UnconfirmedWrite

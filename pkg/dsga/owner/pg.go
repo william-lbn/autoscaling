@@ -60,6 +60,7 @@ type PGWorker struct {
 	suspensionDrain            *control.PreparedResponse
 	safety                     *serviceSafety
 	idleServiceDiagnostic      *IdleServiceDiagnostic
+	initialServiceDiagnostic   *IdleServiceDiagnostic
 	idleRootRecovery           *idleRootRecovery
 	automaticDecisions         []AutomaticDecision
 	automaticDecisionSequence  uint64
@@ -694,6 +695,8 @@ type Tick struct {
 	Err      error
 	// IdleService只携带同周期首个固定来源叶，不改变Err/Progress或持久协议。
 	IdleService *IdleServiceDiagnostic
+	// InitialService 仅供首次准入诊断，不能参与空闲期自动恢复。
+	InitialService *IdleServiceDiagnostic
 }
 
 type PGLoopOptions struct {
@@ -804,6 +807,7 @@ func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 	}
 	defer worker.CloseIdleConnections()
 	worker.idleServiceDiagnostic = nil
+	worker.initialServiceDiagnostic = nil
 	enforcedBudget := worker.client.AdmissionPolicy() == control.AdmissionPolicyEnforcedBudget
 	leaseReady := false
 	leaseExpired := false

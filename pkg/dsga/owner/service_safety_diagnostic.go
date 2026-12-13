@@ -21,6 +21,8 @@ func (d IdleServiceDiagnostic) ResponsePart() string { return d.responsePart }
 
 func (d IdleServiceDiagnostic) Stage() string {
 	switch d.stage {
+	case "initial_native_expired", "runner_birth_encode", "runner_previous_command", "initial_pg_fence", "initial_pg_cost", "initial_pg_consistency", "initial_budget_match", "initial_target", "initial_qualification_match", "initial_guest_capacity", "initial_qualification_consistency":
+		return d.stage
 	case "resource_binding", "root_state_read", "root_limits", "root_process_read", "root_identity_floor", "root_aggregate", "retained_root_bound", "initial_budget_model", "initial_budget_read", "current_budget_read", "qualification_read", "bootstrap_encode", "qualified_root_runner", "runner_publication_read", "runner_identity_capacity", "vm_capacity", "runner_original_receipt", "runner_original_terminal", "runner_current_budget", "idle_pg_budget":
 		return d.stage
 	default:
@@ -106,7 +108,8 @@ func (w *PGWorker) recordIdleServiceDiagnostic(stage string, err error) {
 // 原关闭成功也可能返回nil；独立携带首次检查失败，不能因后继读成功抹掉同Tick原因。
 // 管理分支未观察时保留到下个原周期；只在交付Tick后清除，不跨Run收养旧诊断。
 func (w *PGWorker) diagnosticTick(progress pgexec.Progress, err error) Tick {
-	t := Tick{Progress: progress, Err: err, IdleService: w.idleServiceDiagnostic}
+	t := Tick{Progress: progress, Err: err, IdleService: w.idleServiceDiagnostic, InitialService: w.initialServiceDiagnostic}
 	w.idleServiceDiagnostic = nil
+	w.initialServiceDiagnostic = nil
 	return t
 }

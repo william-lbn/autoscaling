@@ -440,6 +440,7 @@ func dsgaOwnerFailureCode(err error) string {
 // dsgaTickDiagnostic只观察原Run串行回调，不改变错误、进度、WAL或重放。
 // 同一固定码/进度连续出现只记一次，恢复后重新计；不格式化外部Error正文。
 type dsgaTickDiagnostic struct {
+	initialSource                                         *owner.IdleServiceDiagnostic
 	code, progress, idleStage, idleType, idleResponsePart string
 	idleHTTPStatus                                        int
 	automaticSequence                                     uint64
@@ -471,6 +472,17 @@ func (d *dsgaTickDiagnostic) observe(logger *zap.Logger, tick owner.Tick) {
 	} else {
 		d.idleStage, d.idleType, d.idleHTTPStatus, d.idleResponsePart = "", "", 0, ""
 	}
+	if source := tick.InitialService; source != nil {
+		previous := d.initialSource
+		if previous == nil || *previous != *source {
+			fields := []zap.Field{zap.String("stage", "initial_service"), zap.String("source_stage", source.Stage()), zap.String("source_type", source.Type())}
+			if source.HTTPStatus() != 0 || source.ResponsePart() != "" {
+				fields = append(fields, zap.Int("source_http_status", source.HTTPStatus()), zap.String("source_response_part", source.ResponsePart()))
+			}
+			logger.Warn("DSGA initial service source audit failed", fields...)
+		}
+	}
+	d.initialSource = tick.InitialService
 	if tick.Err == nil {
 		if d.code != "" {
 			logger.Info("DSGA reconciliation observation recovered", zap.String("previous_code", d.code))
