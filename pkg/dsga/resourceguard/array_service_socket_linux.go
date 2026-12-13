@@ -278,7 +278,10 @@ func (s *arrayNativeServices) handleBirth(ctx context.Context, conn *net.UnixCon
 		return fmt.Errorf("native birth magic invalid")
 	}
 	nonce := hex.EncodeToString(peek[16:48])
-	return s.guard.withRecord(ctx, func(r *record, state *lockedState) error {
+	timing := newNativeRPCTiming(ctx, "birth")
+	defer timing.report()
+	return s.guard.withRecordObserved(ctx, timing.acquired, func(r *record, state *lockedState) error {
+		timing.validated()
 		pendingRaw, found, err := state.readPhysicalFile(nativeBirthStageName(nonce, "pending"))
 		if err != nil || !found {
 			return errors.Join(ErrUnknown, fmt.Errorf("native original Pending unavailable"), err)
@@ -299,6 +302,7 @@ func (s *arrayNativeServices) handleBirth(ctx context.Context, conn *net.UnixCon
 			return err
 		}
 		defer pg.Close()
+		timing.sourceMS = timing.elapsed()
 		stage, err := openNativeBirthPendingLocked(state, r, source, ref)
 		if err != nil {
 			return err
@@ -312,10 +316,12 @@ func (s *arrayNativeServices) handleBirth(ctx context.Context, conn *net.UnixCon
 			return err
 		}
 		cfg := nativeBirthTraceConfig{Original: pending.Original, PeerUID: pending.PeerUID, PeerGID: pending.PeerGID, Expected: expected, AuditBinary: pg, BinarySHA256: binarySHA}
-		_, original, err := runArrayRegistryBirthTraceSession(ctx, conn, cfg, stage, s.guard, s.split, launch)
+		timing.traceStartMS = timing.elapsed()
+		_, original, err := runArrayRegistryBirthTraceSession(ctx, conn, cfg, stage, s.guard, s.split, launch, timing)
 		if err != nil {
 			return err
 		}
+		timing.traceDoneMS = timing.elapsed()
 		if err = bindArrayRegistryGuardLocked(s.guard, state, r, original); err != nil {
 			original.close()
 			return err

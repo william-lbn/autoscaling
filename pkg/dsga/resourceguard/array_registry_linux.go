@@ -143,7 +143,7 @@ func arrayRegistryDup(fd int) (int, error) {
 // 与旧Birth同一个worker/driver执行；原released四链fsync成功后才移交pin。
 // 它仍不产生normal许可，也不让Root自身或Go launcher先进入PG任务域。
 // caller必须持原resource flock，stage/state不允许在callback中重入withRecord。
-func runArrayRegistryBirthTraceSession(ctx context.Context, conn *net.UnixConn, cfg nativeBirthTraceConfig, stage *nativeBirthStage, guard *Guard, splitInputs normalSplitInputs, launchPin *arrayLaunchPin) (nativeBirthTraceTranscript, *arrayRegistryOriginal, error) {
+func runArrayRegistryBirthTraceSession(ctx context.Context, conn *net.UnixConn, cfg nativeBirthTraceConfig, stage *nativeBirthStage, guard *Guard, splitInputs normalSplitInputs, launchPin *arrayLaunchPin, timing *nativeRPCTiming) (nativeBirthTraceTranscript, *arrayRegistryOriginal, error) {
 	var original *arrayRegistryOriginal
 	if ctx == nil {
 		return nativeBirthTraceTranscript{}, nil, fmt.Errorf("array Birth requires bounded original context")
@@ -166,6 +166,7 @@ func runArrayRegistryBirthTraceSession(ctx context.Context, conn *net.UnixConn, 
 			return nativeBirthTraceTranscript{}, e, false
 		}
 		defer driver.close()
+		timing.driverMS = timing.elapsed()
 		if launchPin == nil || launchPin.pending != stage.snapshot.Pending {
 			return nativeBirthTraceTranscript{}, errors.Join(ErrUnknown, fmt.Errorf("native original pre-exec pin missing")), false
 		}
@@ -178,11 +179,14 @@ func runArrayRegistryBirthTraceSession(ctx context.Context, conn *net.UnixConn, 
 		// 不是请求/配置可注入的callback，不让Go多线程helper提前进入private。
 		cfg.Persist = func(call context.Context, phase nativeFilterPhase, tr nativeBirthTraceTranscript) error {
 			if phase == nativeFilterPMBase {
+				timing.moveStartMS = timing.elapsed()
 				if err := moveArrayNativeBirthPrivateLocked(call, guard, stage, driver, splitInputs, tr); err != nil {
 					return err
 				}
+				timing.moveDoneMS = timing.elapsed()
 			}
 			if phase == nativeFilterPMFinal {
+				timing.finalMS = timing.elapsed()
 				if err := launchPin.stderr.verifyNativeFinal(call, guard, stage.state, driver.pidfd); err != nil {
 					return err
 				}
