@@ -172,6 +172,7 @@ func ReadConfig(path string) (*Config, error) {
 func (c *Config) validate() error {
 	ec := &erc.Collector{}
 	if c.DSGA != nil {
+		erc.Whenf(ec, c.DSGA.validateTenantSites() != nil, "invalid trusted DSGA tenant sites")
 		u, err := url.Parse(c.DSGA.GatewayURL)
 		erc.Whenf(ec, err != nil || u == nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") || u.RawPath != "", "invalid trusted DSGA gateway URL")
 		erc.Whenf(ec, !filepath.IsAbs(c.DSGA.ManagementCAFile) || !filepath.IsAbs(c.DSGA.ProjectedTokenFile), "DSGA requires absolute trusted file paths")
