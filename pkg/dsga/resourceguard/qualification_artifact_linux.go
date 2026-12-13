@@ -21,16 +21,16 @@ func (g *Guard) InspectGuestQualificationArtifact(ctx context.Context) (GuestQua
 // Only the two consumers in this GET share a successful runtime read. Input
 // failures are not cached: qualification keeps its independent retry. Live
 // topology, original records and both freshLocked checks remain mandatory.
-func (g *Guard) inspectStateQualification(ctx context.Context) (uint32, GuestQualificationArtifact, error) {
+func (g *Guard) inspectStateQualification(ctx context.Context, huge bool) (uint32, GuestQualificationArtifact, error) {
 	if g == nil || g.config.ExecutionModel != TrustedControllerExecutionModel {
 		return 0, GuestQualificationArtifact{}, ErrUnknown
 	}
-	return readStateQualification(ctx, g.normalSplitRuntimeInputs, g.inspectQualification)
+	return readStateQualification(ctx, huge, g.normalSplitRuntimeInputs, g.inspectQualification)
 }
 
 type splitInputReader func(context.Context) (normalSplitInputs, error)
 
-func readStateQualification(ctx context.Context, read splitInputReader, qualify func(context.Context, splitInputReader) (GuestQualificationArtifact, error)) (uint32, GuestQualificationArtifact, error) {
+func readStateQualification(ctx context.Context, huge bool, read splitInputReader, qualify func(context.Context, splitInputReader) (GuestQualificationArtifact, error)) (uint32, GuestQualificationArtifact, error) {
 	if ctx == nil || ctx.Err() != nil {
 		return 0, GuestQualificationArtifact{}, ErrUnknown
 	}
@@ -43,6 +43,9 @@ func readStateQualification(ctx context.Context, read splitInputReader, qualify 
 	var protocol uint32
 	if err == nil {
 		protocol = cacheProtocolForInputs(in)
+	}
+	// Keep independent qualification reads for ordinary guests without validated policy5.
+	if err == nil && (huge || protocol == 3) {
 		read = func(call context.Context) (normalSplitInputs, error) {
 			if err := call.Err(); err != nil {
 				return normalSplitInputs{}, err
