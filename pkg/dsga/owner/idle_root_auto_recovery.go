@@ -20,6 +20,7 @@ type idleRootRecovery struct {
 	owner    journal.Owner
 	instance control.Instance
 	selector string
+	policy   idleRecoveryPolicy
 	nextRead time.Time
 	deadline time.Time
 }
@@ -63,8 +64,43 @@ func (r *idleRootRecovery) matches(m journal.Model) bool {
 		!c.Request.Open && c.Receipt != nil && c.Receipt.Confirms() && !c.Receipt.Observed.AdmissionOpen
 }
 
+// 只借用原策略的采样节奏。v3 固定内存只配置缓存策略，不能为恢复
+// 注入第二个内存策略。策略被替换、停止或有提案待决时丢弃本地选择。
+type idleRecoveryPolicy struct {
+	memory   *automaticMemory
+	cache    *automaticCache
+	interval time.Duration
+	gap      time.Duration
+}
+
+func (w *PGWorker) currentIdleRecoveryPolicy() (idleRecoveryPolicy, bool) {
+	var interval, gap uint
+	if w.suspensionOperation != "" || w.runtimeStatus != nil && (w.runtimeStatus.State != "applied" ||
+		w.runtimeStatus.AppliedGeneration != w.runtimeStatus.DesiredGeneration ||
+		w.runtimeStatus.AppliedSHA256 != w.runtimeStatus.DesiredSHA256) {
+		return idleRecoveryPolicy{}, false
+	}
+	switch {
+	case w.automatic != nil && w.cacheAutomatic == nil && w.automatic.pending == nil:
+		c := w.automatic.config
+		interval, gap = c.SampleIntervalSeconds, c.MaximumSampleGapSeconds
+	case w.automatic == nil && w.cacheAutomatic != nil && !w.pendingAutomaticCache() &&
+		w.cacheAutomatic.engine != nil && w.cacheAllocationSource != nil && w.qualification != nil &&
+		w.cacheAllocationSource.Claim != w.qualification.Claim:
+		c := w.cacheAutomatic.config.Policy
+		interval, gap = c.SampleIntervalSeconds, c.MaximumSampleGapSeconds
+	default:
+		return idleRecoveryPolicy{}, false
+	}
+	if interval == 0 || interval >= gap {
+		return idleRecoveryPolicy{}, false
+	}
+	return idleRecoveryPolicy{memory: w.automatic, cache: w.cacheAutomatic, interval: time.Duration(interval) * time.Second, gap: time.Duration(gap) * time.Second}, true
+}
+
 func (w *PGWorker) rememberIdleRootRecovery(m journal.Model, err error) {
-	if w.automatic == nil || w.idleServiceDiagnostic == nil || m.ServiceClosure == nil || m.PGInstance == nil ||
+	selected, ok := w.currentIdleRecoveryPolicy()
+	if !ok || w.idleServiceDiagnostic == nil || m.ServiceClosure == nil || m.PGInstance == nil ||
 		w.client.AdmissionPolicy() != control.AdmissionPolicyEnforcedBudget ||
 		!transientIdleRootResponse(w.idleServiceDiagnostic.Stage(), err) {
 		return
@@ -74,8 +110,8 @@ func (w *PGWorker) rememberIdleRootRecovery(m journal.Model, err error) {
 	// sample gap. No timer can extend the exact closed Owner's authority.
 	w.idleRootRecovery = &idleRootRecovery{
 		owner: m.Owner, instance: *m.PGInstance, selector: m.ServiceClosure.CommandSHA256,
-		nextRead: now.Add(time.Duration(w.automatic.config.SampleIntervalSeconds) * time.Second),
-		deadline: now.Add(time.Duration(w.automatic.config.MaximumSampleGapSeconds) * time.Second),
+		policy: selected, nextRead: now.Add(selected.interval),
+		deadline: now.Add(selected.gap),
 	}
 }
 
@@ -85,14 +121,15 @@ func (w *PGWorker) advanceIdleRootRecovery(ctx context.Context) (bool, pgexec.Pr
 		return false, pgexec.AwaitingFact, nil
 	}
 	now := time.Now()
-	if !now.Before(r.deadline) || w.session.Actor() != r.owner || w.suspensionOperation != "" || w.automatic == nil {
+	selected, ok := w.currentIdleRecoveryPolicy()
+	if !now.Before(r.deadline) || w.session.Actor() != r.owner || !ok || selected != r.policy {
 		w.idleRootRecovery = nil
 		return false, pgexec.AwaitingFact, nil
 	}
 	if now.Before(r.nextRead) {
 		return false, pgexec.AwaitingFact, nil
 	}
-	r.nextRead = now.Add(time.Duration(w.automatic.config.SampleIntervalSeconds) * time.Second)
+	r.nextRead = now.Add(r.policy.interval)
 	readCtx, cancel := context.WithDeadline(ctx, r.deadline)
 	defer cancel()
 	snapshot, err := w.session.store.Load(readCtx)
@@ -100,7 +137,7 @@ func (w *PGWorker) advanceIdleRootRecovery(ctx context.Context) (bool, pgexec.Pr
 		return true, pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)
 	}
 	if !snapshot.Dispatchable() || !r.matches(snapshot.State()) || w.resourceOwner == nil ||
-		w.client.Pending() != nil || w.resourceOwner.client.Pending() != nil {
+		w.client.Pending() != nil || w.client.PendingLFCAllocation() != nil || w.resourceOwner.client.Pending() != nil {
 		w.idleRootRecovery = nil
 		return false, pgexec.AwaitingFact, nil
 	}

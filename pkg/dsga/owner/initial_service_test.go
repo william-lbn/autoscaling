@@ -517,7 +517,7 @@ func productionInitialServiceWithFixtureHook(t *testing.T, mode string, fixtureH
 	elector, err := New(coord, store, DefaultOptions())
 	require.NoError(t, err)
 	deadline := 2 * time.Minute
-	if mode == "enforced-budget-recovery-automatic-idle-root" {
+	if mode == "enforced-budget-recovery-automatic-idle-root" || mode == "enforced-budget-recovery-cache-idle-root" {
 		// Include the authentic bounded failed Root reads and complete recovery.
 		deadline = 4 * time.Minute
 	}

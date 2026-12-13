@@ -13,6 +13,7 @@ import (
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
 	"github.com/neondatabase/autoscaling/pkg/dsga/pgexec"
 	"github.com/neondatabase/autoscaling/pkg/dsga/policy"
+	"github.com/neondatabase/autoscaling/pkg/dsga/runtimeselection"
 	"github.com/neondatabase/autoscaling/pkg/dsga/vmguard"
 	"github.com/stretchr/testify/require"
 	kubefake "k8s.io/client-go/kubernetes/fake"
@@ -35,14 +36,71 @@ func TestProductionSameOwnerIdleRootAutoRecovery(t *testing.T) {
 	productionInitialService(t, "enforced-budget-recovery-automatic-idle-root")
 }
 
-func verifyAutomaticIdleRootRecovery(t *testing.T, ctx context.Context, api *ownerAPI, store *journal.Store,
+func TestProductionCacheOwnerIdleRootAutoRecovery(t *testing.T) {
+	productionInitialService(t, "enforced-budget-recovery-cache-idle-root")
+}
+
+func attachIdleCachePolicy(t *testing.T, worker *PGWorker) {
+	t.Helper()
+	config := runtimeselection.CachePolicySelection{TenantID: strings.Repeat("a", 32), TimelineID: strings.Repeat("b", 32), RequestDeadlineSeconds: 120,
+		Policy: policy.CacheConfig{
+			Targets:               []policy.CacheTarget{{ID: "cold", SharedBuffers: 128}, {ID: "warm", SharedBuffers: 512, LFCLimitBytes: 32 << 20}},
+			Edges:                 []policy.CacheEdge{{From: "cold", To: "warm"}, {From: "warm", To: "cold"}},
+			SampleIntervalSeconds: 2, MaximumSampleGapSeconds: 90, GrowWindowSeconds: 4, ShrinkWindowSeconds: 100, CooldownSeconds: 7, UseLimitPermille: 800, NormalGuardPermille: 900,
+		}}
+	require.NoError(t, config.Validate())
+	engine, err := policy.NewCache(config.Policy)
+	require.NoError(t, err)
+	worker.cacheAutomatic = &automaticCache{config: config, engine: engine}
+	worker.cacheAllocationSource = &budget.QualificationSource{Claim: budget.ObjectRef{Name: "allocation-source", UID: "allocation-uid"}, SHA256: strings.Repeat("b", 64)}
+}
+
+func TestIdleCacheRecoveryRequiresOriginalPolicy(t *testing.T) {
+	w := &PGWorker{qualification: &budget.QualificationSource{Claim: budget.ObjectRef{Name: "base", UID: "base-uid"}, SHA256: strings.Repeat("a", 64)}}
+	_, ok := w.currentIdleRecoveryPolicy()
+	require.False(t, ok)
+	attachIdleCachePolicy(t, w)
+	orig, ok := w.currentIdleRecoveryPolicy()
+	require.True(t, ok)
+	require.Equal(t, 2*time.Second, orig.interval)
+	require.Equal(t, 90*time.Second, orig.gap)
+	for name, mutate := range map[string]func(*PGWorker){
+		"pending":     func(w *PGWorker) { w.cacheAutomatic.pending = &cachePolicyProposal{} },
+		"suspend":     func(w *PGWorker) { w.suspensionOperation = "suspend" },
+		"missing":     func(w *PGWorker) { w.cacheAllocationSource = nil },
+		"same claim":  func(w *PGWorker) { w.cacheAllocationSource = w.qualification },
+		"ambiguous":   func(w *PGWorker) { w.automatic = &automaticMemory{} },
+		"replaced":    func(w *PGWorker) { attachIdleCachePolicy(t, w) },
+		"not applied": func(w *PGWorker) { w.runtimeStatus = &runtimeselection.Status{State: "waiting_for_original_selection"} },
+		"changed": func(w *PGWorker) {
+			w.runtimeStatus = &runtimeselection.Status{State: "applied", DesiredGeneration: 2, AppliedGeneration: 1}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			child := &PGWorker{cacheAutomatic: w.cacheAutomatic, cacheAllocationSource: w.cacheAllocationSource, qualification: w.qualification}
+			child.cacheAutomatic.pending = nil
+			mutate(child)
+			now, valid := child.currentIdleRecoveryPolicy()
+			require.False(t, valid && now == orig)
+		})
+	}
+}
+
+func verifyAutomaticIdleRootRecovery(t *testing.T, cacheOnly bool, ctx context.Context, api *ownerAPI, store *journal.Store,
 	worker *PGWorker, core *kubefake.Clientset, pg *initialServicePG, root *guestRootFixture) {
 	t.Helper()
-	policyInput := automaticConfig(policy.Target{VMMemoryBytes: pg.request.TargetVMMemoryBytes, Buffers: pg.shared().Observed.HighBuffers})
-	policyInput.MinimumVMMemoryBytes = pg.request.TargetVMMemoryBytes
-	policyInput.MaximumVMMemoryBytes = pg.request.TargetVMMemoryBytes
-	policyInput.MaximumSampleGapSeconds = 90
-	require.NoError(t, worker.ConfigureAutomaticMemory(policyInput, core.CoreV1()))
+	httpStatus := http.StatusServiceUnavailable
+	if cacheOnly {
+		attachIdleCachePolicy(t, worker)
+		require.Nil(t, worker.automatic)
+		httpStatus = http.StatusBadGateway
+	} else {
+		policyInput := automaticConfig(policy.Target{VMMemoryBytes: pg.request.TargetVMMemoryBytes, Buffers: pg.shared().Observed.HighBuffers})
+		policyInput.MinimumVMMemoryBytes = pg.request.TargetVMMemoryBytes
+		policyInput.MaximumVMMemoryBytes = pg.request.TargetVMMemoryBytes
+		policyInput.MaximumSampleGapSeconds = 90
+		require.NoError(t, worker.ConfigureAutomaticMemory(policyInput, core.CoreV1()))
+	}
 	before, err := store.Load(ctx)
 	require.NoError(t, err)
 	require.Nil(t, before.State().ServiceClosure)
@@ -51,7 +109,7 @@ func verifyAutomaticIdleRootRecovery(t *testing.T, ctx context.Context, api *own
 	root.mu.Lock()
 	rootPosts := root.posts
 	root.idleReadPath = "/dsg/v1/resource/state"
-	root.idleReadStatus = http.StatusServiceUnavailable
+	root.idleReadStatus = httpStatus
 	root.idleReadFailures = 20
 	root.mu.Unlock()
 
@@ -62,7 +120,7 @@ func verifyAutomaticIdleRootRecovery(t *testing.T, ctx context.Context, api *own
 	require.NotNil(t, diagnostic.IdleService)
 	require.Equal(t, "root_state_read", diagnostic.IdleService.Stage())
 	require.Equal(t, "resource_response_unconfirmed", diagnostic.IdleService.Type())
-	require.Equal(t, http.StatusServiceUnavailable, diagnostic.IdleService.HTTPStatus())
+	require.Equal(t, httpStatus, diagnostic.IdleService.HTTPStatus())
 	require.Equal(t, "http_status", diagnostic.IdleService.ResponsePart())
 	closed, err := store.Load(ctx)
 	require.NoError(t, err)
@@ -115,7 +173,7 @@ func verifyAutomaticIdleRootRecovery(t *testing.T, ctx context.Context, api *own
 	laterRootPosts := root.posts
 	root.mu.Unlock()
 	require.Equal(t, rootPosts, laterRootPosts)
-	t.Log("Root 503 exhausted the original read window; one native reopen restored the same permanent budget, Owner and PG boot")
+	t.Logf("Root %d exhausted the original read window; one native reopen restored the same permanent budget, Owner and PG boot", httpStatus)
 }
 
 func verifyEnforcedBudgetRecovery(t *testing.T, ctx context.Context, mode string, f *businessOwnerTransfer,
@@ -123,8 +181,8 @@ func verifyEnforcedBudgetRecovery(t *testing.T, ctx context.Context, mode string
 	source budget.QualificationSource, pg *initialServicePG, root *guestRootFixture, runner *vmguard.Runner) {
 	t.Helper()
 	require.True(t, pg.shared().Observed.AdmissionOpen)
-	if mode == "automatic-idle-root" {
-		verifyAutomaticIdleRootRecovery(t, ctx, f.api, f.store, worker, core, pg, root)
+	if mode == "automatic-idle-root" || mode == "cache-idle-root" {
+		verifyAutomaticIdleRootRecovery(t, mode == "cache-idle-root", ctx, f.api, f.store, worker, core, pg, root)
 		return
 	}
 	if mode == "open-takeover" || mode == "open-takeover-source-drift" {
