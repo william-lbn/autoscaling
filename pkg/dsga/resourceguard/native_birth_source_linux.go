@@ -3,6 +3,7 @@
 package resourceguard
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"debug/elf"
 	"encoding/binary"
@@ -177,11 +178,14 @@ func nativeBirthParseELF(f *os.File) (nativeBirthELFMetadata, error) {
 	var loads []nativeBirthELFLoad
 	var dynOff, dynAddr, dynSize uint64
 	hasDynamic := false
+	// Both counts and strides are bounded above. Read each table once per
+	// verification, without retaining data across independent source checks.
+	programs, err := read(phoff, phnum*phsize)
+	if err != nil {
+		return out, err
+	}
 	for n := uint64(0); n < phnum; n++ {
-		raw, err := read(phoff+n*56, 56)
-		if err != nil {
-			return out, err
-		}
+		raw := programs[n*56 : (n+1)*56]
 		typ := order.Uint32(raw[:4])
 		off, addr, count, mem := order.Uint64(raw[8:16]), order.Uint64(raw[16:24]), order.Uint64(raw[32:40]), order.Uint64(raw[40:48])
 		if !within(off, count) || addr > ^uint64(0)-mem {
@@ -251,11 +255,12 @@ func nativeBirthParseELF(f *os.File) (nativeBirthELFMetadata, error) {
 		return offset, nil
 	}
 	sections := make([]nativeBirthELFSection, int(shnum))
+	headers, err := read(shoff, shnum*shsize)
+	if err != nil {
+		return out, err
+	}
 	for n := uint64(0); n < shnum; n++ {
-		raw, err := read(shoff+n*64, 64)
-		if err != nil {
-			return out, err
-		}
+		raw := headers[n*64 : (n+1)*64]
 		sh := nativeBirthELFSection{order.Uint32(raw[:4]), order.Uint32(raw[4:8]), order.Uint64(raw[8:16]), order.Uint64(raw[16:24]), order.Uint64(raw[24:32]), order.Uint64(raw[32:40]), order.Uint32(raw[40:44]), order.Uint64(raw[56:64])}
 		if sh.kind != uint32(elf.SHT_NOBITS) && !within(sh.offset, sh.size) {
 			return fail()
@@ -288,7 +293,7 @@ func nativeBirthParseELF(f *os.File) (nativeBirthELFMetadata, error) {
 		if len(b) > 4096 {
 			b = b[:4096]
 		}
-		end := strings.IndexByte(string(b), 0)
+		end := bytes.IndexByte(b, 0)
 		if end < 0 {
 			return "", fmt.Errorf("native ELF section name exceeds bound")
 		}
@@ -404,7 +409,7 @@ func nativeBirthParseELF(f *os.File) (nativeBirthELFMetadata, error) {
 		if len(b) > 4096 {
 			b = b[:4096]
 		}
-		end := strings.IndexByte(string(b), 0)
+		end := bytes.IndexByte(b, 0)
 		if end <= 0 {
 			return fail()
 		}

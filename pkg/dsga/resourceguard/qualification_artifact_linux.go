@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
+	"golang.org/x/sys/unix"
 	"reflect"
 	"time"
 )
@@ -25,7 +26,97 @@ func (g *Guard) inspectStateQualification(ctx context.Context, huge bool) (uint3
 	if g == nil || g.config.ExecutionModel != TrustedControllerExecutionModel {
 		return 0, GuestQualificationArtifact{}, ErrUnknown
 	}
-	return readStateQualification(ctx, huge, g.normalSplitRuntimeInputs, g.inspectQualification)
+	if ctx == nil || ctx.Err() != nil {
+		return 0, GuestQualificationArtifact{}, ErrUnknown
+	}
+	l := qualificationReadLock{guard: g}
+	defer l.close()
+	read := func(call context.Context) (normalSplitInputs, error) {
+		// 旧普通页第二次独立读取、前次输入失败或协议变更时，先释放原锁。
+		l.close()
+		return g.normalSplitInputsWithOrigin(call, l.observe)
+	}
+	return readStateQualification(ctx, huge, read, func(call context.Context, get splitInputReader) (GuestQualificationArtifact, error) {
+		return g.inspectQualificationUsing(call, get, l.withRecord)
+	})
+}
+
+// 此对象只属于单次同步 GET，不放进 Guard、全局表或派生上下文。
+// 在 ISO 输入校验完毕后才取锁。物理来源和资格观察使用同一把锁，
+// 不跨越最初独立的 InspectState，也不在锁内等待另一个 flock。
+type qualificationReadLock struct {
+	guard *Guard
+	state *lockedState
+}
+
+func (l *qualificationReadLock) close() {
+	if l.state != nil {
+		l.state.close()
+		l.state = nil
+	}
+}
+
+func (l *qualificationReadLock) observe(ctx context.Context) (PhysicalKernelOrigin, error) {
+	in, e := l.guard.physicalOriginRuntimeInputs()
+	if e != nil {
+		return PhysicalKernelOrigin{}, e
+	}
+	return l.observeInputs(ctx, in)
+}
+
+func (l *qualificationReadLock) observeInputs(ctx context.Context, in physicalOriginInputs) (PhysicalKernelOrigin, error) {
+	if l.state != nil {
+		return PhysicalKernelOrigin{}, ErrUnknown
+	}
+	state, e := lockState(ctx, l.guard.config.StateDir)
+	if e != nil {
+		return PhysicalKernelOrigin{}, e
+	}
+	l.state = state
+	return l.guard.physicalOriginUsing(ctx, in, physicalOriginObserve, state)
+}
+
+func (l *qualificationReadLock) withRecord(ctx context.Context, fn func(*record, *lockedState) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if l.state == nil {
+		// Compact 等未经过物理来源读者的路径维持原锁协议。
+		return l.guard.withRecord(ctx, fn)
+	}
+	// 连续持锁也要重新核对目录与锁本身。替换原路径、降级权限或改为
+	// 软链接都必须失败关闭，不能在旧目录上为新一轮资格出具证明。
+	if err := l.checkBinding(); err != nil {
+		return err
+	}
+	id, err := l.guard.kernel.Identity()
+	if err != nil {
+		return err
+	}
+	return l.guard.withLockedRecord(l.state, id, fn)
+}
+
+func (l *qualificationReadLock) checkBinding() error {
+	dir, e := openPrivateResourceStateDirectory(l.guard.config.StateDir)
+	if e != nil {
+		return e
+	}
+	defer dir.Close()
+	fd, e := unix.Openat(int(dir.Fd()), "lock", unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if e != nil {
+		return e
+	}
+	defer unix.Close(fd)
+	if e = privateRegular(fd, unix.S_IFREG); e != nil {
+		return e
+	}
+	for _, pair := range [][2]int{{int(dir.Fd()), int(l.state.dir.Fd())}, {fd, int(l.state.lock.Fd())}} {
+		var a, b unix.Stat_t
+		if unix.Fstat(pair[0], &a) != nil || unix.Fstat(pair[1], &b) != nil || a.Dev != b.Dev || a.Ino != b.Ino {
+			return ErrUnknown
+		}
+	}
+	return nil
 }
 
 type splitInputReader func(context.Context) (normalSplitInputs, error)
@@ -58,6 +149,10 @@ func readStateQualification(ctx context.Context, huge bool, read splitInputReade
 }
 
 func (g *Guard) inspectQualification(ctx context.Context, read splitInputReader) (GuestQualificationArtifact, error) {
+	return g.inspectQualificationUsing(ctx, read, g.withRecord)
+}
+
+func (g *Guard) inspectQualificationUsing(ctx context.Context, read splitInputReader, withRecord func(context.Context, func(*record, *lockedState) error) error) (GuestQualificationArtifact, error) {
 	var out GuestQualificationArtifact
 	if g == nil || ctx == nil || ctx.Err() != nil || g.config.ExecutionModel != TrustedControllerExecutionModel {
 		return out, ErrUnknown
@@ -74,7 +169,7 @@ func (g *Guard) inspectQualification(ctx context.Context, read splitInputReader)
 	if e != nil {
 		return out, e
 	}
-	e = g.withRecord(ctx, func(r *record, s *lockedState) error {
+	e = withRecord(ctx, func(r *record, s *lockedState) error {
 		if r.Bootstrap == nil || !r.Bootstrap.Applied || r.Birth == nil {
 			return ErrUnknown
 		}

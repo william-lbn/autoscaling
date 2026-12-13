@@ -78,6 +78,18 @@ func TestNativeBirthSourceELFDynamicMetadata(t *testing.T) {
 	genuine, err := parse(t, original)
 	require.NoError(t, err)
 	require.Contains(t, genuine.Needed, "libc.so.6")
+	t.Run("bounded-table-reads", func(t *testing.T) {
+		for _, end := range []int{phoff + 56*phnum, shoff + 64*shnum} {
+			_, err := parse(t, original[:end-1])
+			require.Error(t, err)
+		}
+		for _, offset := range []int{56, 60} {
+			raw := append([]byte(nil), original...)
+			order.PutUint16(raw[offset:], 4097)
+			_, err := parse(t, raw)
+			require.Error(t, err)
+		}
+	})
 	// 独立标准库仅接原始真实ELF作正控，绝不接下方变异输入。
 	f, err := os.Open("/bin/true")
 	require.NoError(t, err)

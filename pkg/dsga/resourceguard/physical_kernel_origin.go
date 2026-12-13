@@ -163,6 +163,11 @@ const (
 )
 
 func (g *Guard) physicalOrigin(ctx context.Context, in physicalOriginInputs, op physicalOriginOperation) (PhysicalKernelOrigin, error) {
+	return g.physicalOriginUsing(ctx, in, op, nil)
+}
+
+// 借用锁仅允许原只读观察。捕获与重放仍须自行取锁，不能从 GET 进入写路径。
+func (g *Guard) physicalOriginUsing(ctx context.Context, in physicalOriginInputs, op physicalOriginOperation, s *lockedState) (PhysicalKernelOrigin, error) {
 	var zero PhysicalKernelOrigin
 	if !in.bootMarker || in.config != g.config || in.policy.Validate() != nil || in.runtimeSHA != in.policy.RuntimeDocumentSHA256 || !physicalDigestValid(in.policySHA) || !physicalDigestValid(in.sourceSHA) {
 		return zero, fmt.Errorf("physical origin requires original explicit boot/source policy")
@@ -172,11 +177,16 @@ func (g *Guard) physicalOrigin(ctx context.Context, in physicalOriginInputs, op 
 		return zero, fmt.Errorf("physical origin backend unavailable")
 	}
 	// 锁序只取原 StateDir resource flock；不跨 PG/网络取锁，不碰运行期源/限额。
-	s, err := lockState(ctx, g.config.StateDir)
-	if err != nil {
-		return zero, err
+	if s == nil {
+		var err error
+		s, err = lockState(ctx, g.config.StateDir)
+		if err != nil {
+			return zero, err
+		}
+		defer s.close()
+	} else if op != physicalOriginObserve || ctx.Err() != nil {
+		return zero, ErrUnknown
 	}
-	defer s.close()
 	r, err := s.load()
 	if err != nil {
 		return zero, err
