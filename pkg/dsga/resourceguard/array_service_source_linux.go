@@ -75,6 +75,20 @@ func arrayAuthorityRuntimeProtocol(sealed SourceConfig) (uint32, error) {
 	return deriveArrayAuthorityRuntimeProtocol(raw, sealed)
 }
 func deriveArrayAuthorityRuntimeProtocol(raw []byte, sealed SourceConfig) (uint32, error) {
+	return deriveArrayRuntimePolicy(raw, sealed, nil)
+}
+
+// Only the caller's current layout read may reuse these rendered targets.
+// A second sample still opens and verifies every original source and ELF.
+type arrayRuntimePolicy struct {
+	raw   []byte
+	split NormalSplitTopologyPolicy
+}
+
+func deriveArrayRuntimePolicy(raw []byte, sealed SourceConfig, out *arrayRuntimePolicy) (uint32, error) {
+	if out != nil {
+		*out = arrayRuntimePolicy{}
+	}
 	var doc RuntimeDocument
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return 0, err
@@ -130,6 +144,9 @@ func deriveArrayAuthorityRuntimeProtocol(raw []byte, sealed SourceConfig) (uint3
 	}
 	if uint64(policy.ArrayHelperReserveBytes) > uint64(split.InitialArraysMemoryMaxBytes) || initialBytes > uint64(split.InitialArraysMemoryMaxBytes-policy.ArrayHelperReserveBytes) {
 		return 0, fmt.Errorf("original arrays cap lacks startup and fixed helper reserve")
+	}
+	if out != nil {
+		*out = arrayRuntimePolicy{assets["dsga-normal-split.json"], split}
 	}
 	return 1, nil
 }

@@ -21,7 +21,8 @@ func arraySplitKernelLayout(config Config) (NormalSplitTopologySnapshot, error) 
 	if e != nil {
 		return zero, e
 	}
-	version, e := deriveArrayAuthorityRuntimeProtocol(raw, source)
+	var target arrayRuntimePolicy
+	version, e := deriveArrayRuntimePolicy(raw, source, &target)
 	if e != nil || version != 1 || source.Config != config {
 		return zero, fmt.Errorf("explicit original array split source missing: %v", e)
 	}
@@ -36,19 +37,7 @@ func arraySplitKernelLayout(config Config) (NormalSplitTopologySnapshot, error) 
 	if !reflect.DeepEqual(native.resource, source) {
 		return zero, fmt.Errorf("array split native/resource original source differs")
 	}
-	assets, e := RenderRuntimePolicyAssets(raw)
-	if e != nil {
-		return zero, e
-	}
-	policyRaw := assets["dsga-normal-split.json"]
-	var doc RuntimeDocument
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return zero, err
-	}
-	policy, e := runtimeSplitTopologyPolicy(policyRaw, raw, doc, source)
-	if e != nil {
-		return zero, fmt.Errorf("array split fixed policy invalid")
-	}
+	policyRaw, policy := target.raw, target.split
 	f, e := rootFile(FixedNormalSplitTopologyPolicyPath, false)
 	if e != nil {
 		return zero, e
@@ -83,7 +72,7 @@ func arraySplitKernelLayout(config Config) (NormalSplitTopologySnapshot, error) 
 		defer dir.Close()
 		// Read the completed write-once role records while reusing the caller's
 		// resource lock. Provisioning has not written the main journal yet.
-		return readCompactArraySplitLayout(&lockedState{dir: dir}, k, source, raw, id)
+		return readCompactArraySplitWithPolicy(&lockedState{dir: dir}, k, source, raw, id, policy)
 	}
 	if normalSplitBootMarkerForPolicy(cmdline, policy) != nil {
 		return zero, fmt.Errorf("array split original boot selection missing")
@@ -149,7 +138,7 @@ func arraySplitKernelLayout(config Config) (NormalSplitTopologySnapshot, error) 
 	}
 	return current, nil
 }
-func readArraySplitAddressSpaces(l Limits) (*AddressSpaceEvidence, error) {
+func readArraySplitAddressSpaces(l Limits, gate *compactBeginGate) (*AddressSpaceEvidence, error) {
 	source, _, e := runtimeSource()
 	if e != nil {
 		return nil, e
@@ -172,6 +161,11 @@ func readArraySplitAddressSpaces(l Limits) (*AddressSpaceEvidence, error) {
 	})
 	if e != nil {
 		return nil, e
+	}
+	// A partial snapshot cannot escape. A read-only retry must also
+	// take a fresh first sample after reacquiring the original lock.
+	if gate.shouldYield() {
+		return nil, errCompactBeginPending
 	}
 	after, e := arraySplitKernelLayout(source.Config)
 	if e != nil || !splitSameNode(*layout.Private, *after.Private) || !splitSameNode(*layout.Arrays, *after.Arrays) || !after.Arrays.Empty {

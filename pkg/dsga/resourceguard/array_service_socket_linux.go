@@ -279,6 +279,15 @@ func (s *arrayNativeServices) handleBirth(ctx context.Context, conn *net.UnixCon
 	}
 	nonce := hex.EncodeToString(peek[16:48])
 	timing := newNativeRPCTiming(ctx, "birth")
+	if s.split.compactRuntime != nil {
+		s.pinMu.Lock()
+		pinned := s.launchPins[nonce] != nil
+		s.pinMu.Unlock()
+		if pinned {
+			s.guard.compactBegins.enter()
+			defer s.guard.compactBegins.leave()
+		}
+	}
 	defer timing.report()
 	return s.guard.withRecordObserved(ctx, timing.acquired, func(r *record, state *lockedState) error {
 		timing.validated()

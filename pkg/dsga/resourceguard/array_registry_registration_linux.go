@@ -208,6 +208,40 @@ func (o *arrayRegistryOriginal) matchesCurrent(q arrayRegistryWireRequest) error
 	return nil
 }
 
+// Only a first-generation startup call from the pinned original PM may
+// defer snapshots. This hint grants no rights: repeat the complete peer,
+// birth, mappings and journal checks under the original flock.
+func compactStartupArray(q arrayRegistryWireRequest) bool {
+	return q.Generation == 1 && q.keyZero() && (q.Op == arrayRegistryRegister || q.Op == arrayRegistryPopulate) && q.validate() == nil
+}
+func (s *arrayNativeServices) preferStartupArray(conn *net.UnixConn, q arrayRegistryWireRequest) bool {
+	if s.split.compactRuntime == nil || !compactStartupArray(q) {
+		return false
+	}
+	value, ok := arrayGuardBindings.Load(s.guard)
+	if !ok {
+		return false
+	}
+	b, ok := value.(*arrayGuardBinding)
+	if !ok || b == nil || b.original == nil {
+		return false
+	}
+	o := b.original
+	if !o.mu.TryLock() {
+		return false
+	}
+	defer o.mu.Unlock()
+	if o.failed || o.matchesBirth(q) != nil {
+		return false
+	}
+	peer, fd, err := arraySocketPeer(conn)
+	if err != nil {
+		return false
+	}
+	defer unix.Close(fd)
+	return peer != nil && int(peer.Pid) == o.pending.Original.PostmasterPID && peer.Uid == o.pending.PeerUID && peer.Gid == o.pending.PeerGID && arrayMatchPIDFD(fd, o.pidfd) == nil
+}
+
 func (s *arrayNativeServices) handleArrays(ctx context.Context, conn *net.UnixConn) (err error) {
 	stage := uint32(100)
 	defer func() {
@@ -232,6 +266,11 @@ func (s *arrayNativeServices) handleArrays(ctx context.Context, conn *net.UnixCo
 	var reply []byte
 	stage = 103
 	timing := newNativeRPCTiming(ctx, "array")
+	timing.arrayOp = uint32(q.Op)
+	if s.preferStartupArray(conn, q) {
+		s.guard.compactBegins.enter()
+		defer s.guard.compactBegins.leave()
+	}
 	defer func() { timing.stage = stage; timing.report() }()
 	err = s.guard.withRecordObserved(ctx, timing.acquired, func(r *record, state *lockedState) error {
 		timing.validated()

@@ -230,6 +230,14 @@ func readCompactRoleCgroupsWithPolicy(state *lockedState, k normalSplitKernel, r
 
 func readCompactArraySplitLayout(state *lockedState, k normalSplitKernel, source SourceConfig,
 	runtime []byte, id Identity) (NormalSplitTopologySnapshot, error) {
+	policy, err := compactInitialRolePolicy(runtime, source.Limits)
+	if err != nil {
+		return NormalSplitTopologySnapshot{}, err
+	}
+	return readCompactArraySplitWithPolicy(state, k, source, runtime, id, policy)
+}
+
+func readCompactArraySplitWithPolicy(state *lockedState, k normalSplitKernel, source SourceConfig, runtime []byte, id Identity, policy NormalSplitTopologyPolicy) (NormalSplitTopologySnapshot, error) {
 	var zero NormalSplitTopologySnapshot
 	if id.VMUID != source.Config.VMUID || id.ComputeInstanceID != source.Config.ComputeInstanceID {
 		return zero, fmt.Errorf("compact array split current VM differs")
@@ -241,7 +249,7 @@ func readCompactArraySplitLayout(state *lockedState, k normalSplitKernel, source
 	if err := compactGuestPhysicalChallenge(source, runtime, receipt.Challenge); err != nil {
 		return zero, err
 	}
-	return readOriginalCompactRoleCgroups(state, k, runtime, id, receipt.PhysicalSHA256, source.Limits)
+	return readCompactRoleCgroupsWithPolicy(state, k, runtime, id, receipt.PhysicalSHA256, policy)
 }
 
 func compactRoleNode(snapshot NormalSplitTopologySnapshot, name string) *normalSplitNode {

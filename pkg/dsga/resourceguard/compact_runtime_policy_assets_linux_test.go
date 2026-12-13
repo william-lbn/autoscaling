@@ -110,6 +110,7 @@ func TestCompactRuntimeTemplateR21PilotCatalog(t *testing.T) {
 		if plan, err := deriveCompactRolePlan(raw, source); err != nil || !plan.matches(raw) {
 			t.Fatalf("PG%d Compact targets: %v", policy.Major, err)
 		}
+		checkCompactArrayRuntimePolicy(t, raw, source)
 		seen[policy.Major] = true
 	}
 	if len(seen) != 2 || !seen[17] || !seen[18] {

@@ -185,6 +185,7 @@ func arrayPreexecBegin(ctx context.Context, m arrayBirthConsumerMetadata, server
 // 改为0。后续Native peer必须仍为同一kernel pidfd对象且已全降为PG uid/gid。
 func (s *arrayNativeServices) handlePreexecBegin(ctx context.Context, conn *net.UnixConn) error {
 	begin := time.Now()
+	cpuStart := nativeGuardCPU()
 	deadline, _ := ctx.Deadline()
 	raw, e := arrayServicePacket(conn, deadline, arrayPreexecBytes, false)
 	if e != nil {
@@ -223,8 +224,8 @@ func (s *arrayNativeServices) handlePreexecBegin(ctx context.Context, conn *net.
 	peerMS, lockMS, sourceMS, boundsMS, splitMS, savedMS := int64(-1), int64(-1), int64(-1), int64(-1), int64(-1), int64(-1)
 	defer func() {
 		if elapsed := time.Since(begin); elapsed >= time.Second {
-			fmt.Fprintf(os.Stderr, "DSGA_BEGIN_TIMING action=%d entry_budget_ms=%d peer_ms=%d acquired_ms=%d lock_ms=%d source_ms=%d bounds_ms=%d split_ms=%d saved_ms=%d total_ms=%d\n",
-				action, deadline.Sub(begin).Milliseconds(), peerMS, acquiredMS, lockMS, sourceMS, boundsMS, splitMS, savedMS, elapsed.Milliseconds())
+			fmt.Fprintf(os.Stderr, "DSGA_BEGIN_TIMING action=%d entry_budget_ms=%d peer_ms=%d acquired_ms=%d lock_ms=%d source_ms=%d bounds_ms=%d split_ms=%d saved_ms=%d total_ms=%d guard_cpu_total_us=%d\n",
+				action, deadline.Sub(begin).Milliseconds(), peerMS, acquiredMS, lockMS, sourceMS, boundsMS, splitMS, savedMS, elapsed.Milliseconds(), nativeCPUInterval(cpuStart, nativeGuardCPU()))
 		}
 	}()
 	account, e := user.Lookup("postgres")

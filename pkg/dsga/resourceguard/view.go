@@ -203,9 +203,12 @@ func (b *compactBeginGate) pending() <-chan struct{} {
 	return b.done
 }
 
+// A nil gate marks a required authorization or mutation read.
+func (b *compactBeginGate) shouldYield() bool { return b != nil && b.pending() != nil }
+
 func (g *Guard) InspectState(ctx context.Context) (View, error) {
-	// Defer only read-only snapshots. Never give up a transaction after
-	// reading live bounds, or reuse evidence collected before a Begin.
+	// Only a read-only snapshot may yield at a sampling boundary.
+	// Discard all partial observations and restart under the original context.
 	for {
 		if err := ctx.Err(); err != nil {
 			return View{}, err
@@ -228,6 +231,14 @@ func (g *Guard) InspectState(ctx context.Context) (View, error) {
 
 var errCompactBeginPending = errors.New("compact Begin waiting for original resource lock")
 
+func (g *Guard) snapshotBounds(id Identity, limits Limits) (Evidence, error) {
+	if k, ok := g.kernel.(interface {
+		readBoundsInterruptible(Identity, Limits, *compactBeginGate) (Evidence, error)
+	}); ok {
+		return k.readBoundsInterruptible(id, limits, &g.compactBegins)
+	}
+	return g.kernel.ReadBounds(id, limits)
+}
 func (g *Guard) inspectWhenIdle(ctx context.Context) (View, error) {
 	var v View
 	err := g.withRecord(ctx, func(r *record, s *lockedState) error {
@@ -244,7 +255,10 @@ func (g *Guard) inspectWhenIdle(ctx context.Context) (View, error) {
 		if r.Held != nil {
 			limits = r.Held.limits()
 		}
-		actual, err := g.kernel.ReadBounds(r.Identity, limits)
+		actual, err := g.snapshotBounds(r.Identity, limits)
+		if errors.Is(err, errCompactBeginPending) {
+			return errCompactBeginPending
+		}
 		if err != nil {
 			return &stateObservationError{"kernel_bounds", err}
 		}
