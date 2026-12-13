@@ -13,17 +13,37 @@ const compactNativeRoleScope = "compact-original-native-role-identity-v1"
 
 // Only the read side of the original two-leaf interface is shared with
 // Compute and arrays. Compact prepares those leaves under its own journals.
-func (g *Guard) observeCompactNativeRolesLocked(ctx context.Context, source SourceConfig, runtime []byte,
-	state *lockedState) (NormalSplitTopologyResult, error) {
-	return g.observeCompactRolesLocked(ctx, source, runtime, state, nil, nil)
+// Only deterministic policy targets survive between calls. Never retain
+// a live observation or a journal result. Rebind to the exact sealed bytes
+// inside every transaction, including non-Begin array operations.
+type compactRolePlan struct {
+	runtimeSHA string
+	controls   NormalV1KernelAllocatorControls
+	policy     NormalSplitTopologyPolicy
+}
+
+func deriveCompactRolePlan(raw []byte, source SourceConfig) (*compactRolePlan, error) {
+	controls, err := compactKernelRoleTargets(raw, source)
+	if err != nil {
+		return nil, err
+	}
+	policy, err := compactInitialRolePolicy(raw, source.Limits)
+	if err != nil {
+		return nil, err
+	}
+	return &compactRolePlan{physicalDigest(raw), controls, policy}, nil
+}
+func (p *compactRolePlan) matches(raw []byte) bool {
+	return p != nil && p.runtimeSHA == physicalDigest(raw)
 }
 
 // Only pre-exec Begin needs the empty PG group in addition to the current
 // role checks. Both predicates run against one fresh kernel sample under
 // the original resource flock. No evidence is retained between RPCs.
-func (g *Guard) observeCompactRolesLocked(ctx context.Context, source SourceConfig, runtime []byte,
+func (g *Guard) observeCompactRolesLocked(ctx context.Context, in normalSplitInputs,
 	state *lockedState, begin *record, boundsDone func()) (NormalSplitTopologyResult, error) {
 	var zero NormalSplitTopologyResult
+	source, runtime := in.source, in.compactRuntime
 	if ctx == nil || ctx.Err() != nil || state == nil || source.CompactBoot == nil || source.Config != g.config ||
 		source.Config.ExecutionModel != TrustedControllerExecutionModel {
 		return zero, ErrUnknown
@@ -33,7 +53,7 @@ func (g *Guard) observeCompactRolesLocked(ctx context.Context, source SourceConf
 		return zero, ErrUnknown
 	}
 	actualSource, actualRaw, err := runtimeSource()
-	if err != nil || !reflect.DeepEqual(actualSource, source) || !bytes.Equal(actualRaw, runtime) ||
+	if err != nil || !reflect.DeepEqual(actualSource, source) || !bytes.Equal(actualRaw, runtime) || !in.compactPlan.matches(actualRaw) ||
 		matchSealedFile(FixedSealedRuntimePath, runtime) != nil {
 		return zero, fmt.Errorf("%w: original compact native role source changed", ErrUnknown)
 	}
@@ -43,7 +63,7 @@ func (g *Guard) observeCompactRolesLocked(ctx context.Context, source SourceConf
 		sameBootstrapSource(source, r.Bootstrap.Original) != nil || r.validate(r.Identity) != nil {
 		return zero, fmt.Errorf("%w: compact native role requires original Root bootstrap", ErrUnknown)
 	}
-	if err := checkOriginalCompactKernelRoles(state, source, runtime, r.Identity); err != nil {
+	if err := checkCompactKernelTargets(state, runtime, r.Identity, in.compactPlan.controls); err != nil {
 		return zero, err
 	}
 	observed, err := readCompactRoleBounds(real, r, begin, source.Limits)
@@ -65,7 +85,7 @@ func (g *Guard) observeCompactRolesLocked(ctx context.Context, source SourceConf
 	if err != nil {
 		return zero, err
 	}
-	split, err := readOriginalCompactRoleCgroups(state, real, runtime, r.Identity, receipt.PhysicalSHA256, source.Limits)
+	split, err := readCompactRoleCgroupsWithPolicy(state, real, runtime, r.Identity, receipt.PhysicalSHA256, in.compactPlan.policy)
 	if err != nil {
 		return zero, err
 	}

@@ -149,8 +149,9 @@ type kernel interface {
 }
 
 type Guard struct {
-	config Config
-	kernel kernel
+	config        Config
+	kernel        kernel
+	compactBegins compactBeginGate
 }
 
 func (c Command) Validate() error {

@@ -40,7 +40,7 @@ func TestCompactObservationCost(t *testing.T) {
 			if pace.deferOnce(cost, now) {
 				t.Fatal("first publication skipped")
 			}
-			pace.record(cost)
+			pace.record(cost, now)
 			if got := pace.deferOnce(cost, now.Add(c.wall)); got != c.want {
 				t.Fatalf("got %v want %v", got, c.want)
 			}
@@ -92,5 +92,19 @@ func TestCompactPaceRejectsChangedQuota(t *testing.T) {
 	c := observationCost{quota: 1000, meter: testObservationCPU{1000, time.Second, true}}
 	if p.deferOnce(c, now.Add(compactDispatchInterval)) || p.quota != 0 {
 		t.Fatal("changed quota retained deferral")
+	}
+}
+func TestCompactSlowIdlePublicationYieldsOneTick(t *testing.T) {
+	start := time.Now()
+	c := observationCost{quota: 500, meter: testObservationCPU{500, time.Millisecond, true}, at: start}
+	var p publicationPace
+	end := start.Add(10 * time.Second)
+	p.record(c, end)
+	if !p.deferOnce(c, end) || p.deferOnce(c, end) {
+		t.Fatal("expected exactly one deferral")
+	}
+	p.record(c, end)
+	if p.deferOnce(c, end.Add(compactDispatchInterval)) {
+		t.Fatal("late tick deferred")
 	}
 }

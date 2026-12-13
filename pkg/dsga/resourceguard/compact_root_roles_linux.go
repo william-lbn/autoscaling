@@ -170,6 +170,11 @@ func readOriginalCompactRoleCgroups(state *lockedState, k normalSplitKernel, run
 	if err != nil {
 		return zero, err
 	}
+	return readCompactRoleCgroupsWithPolicy(state, k, runtime, identity, physicalSHA, policy)
+}
+
+func readCompactRoleCgroupsWithPolicy(state *lockedState, k normalSplitKernel, runtime []byte, identity Identity, physicalSHA string, policy NormalSplitTopologyPolicy) (NormalSplitTopologySnapshot, error) {
+	var zero NormalSplitTopologySnapshot
 	raw, exists, err := state.readPhysicalFile(compactRoleIntentName)
 	var recorded struct {
 		ProtocolVersion uint32                      `json:"protocol_version"`

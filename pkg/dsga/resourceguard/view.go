@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"syscall"
 
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
@@ -171,9 +172,68 @@ func (v View) ConfirmedLimits() (Limits, error) {
 	return l, nil
 }
 
+// Process-local scheduling only. The resource flock remains the sole
+// transaction boundary. A late reader checks again after acquiring it.
+type compactBeginGate struct {
+	mu     sync.Mutex
+	active int
+	done   chan struct{}
+}
+
+func (b *compactBeginGate) enter() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.active == 0 {
+		b.done = make(chan struct{})
+	}
+	b.active++
+}
+func (b *compactBeginGate) leave() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.active--
+	if b.active == 0 {
+		close(b.done)
+		b.done = nil
+	}
+}
+func (b *compactBeginGate) pending() <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.done
+}
+
 func (g *Guard) InspectState(ctx context.Context) (View, error) {
+	// Defer only read-only snapshots. Never give up a transaction after
+	// reading live bounds, or reuse evidence collected before a Begin.
+	for {
+		if err := ctx.Err(); err != nil {
+			return View{}, err
+		}
+		done := g.compactBegins.pending()
+		if done == nil {
+			v, err := g.inspectWhenIdle(ctx)
+			if err != errCompactBeginPending {
+				return v, err
+			}
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return View{}, ctx.Err()
+		case <-done:
+		}
+	}
+}
+
+var errCompactBeginPending = errors.New("compact Begin waiting for original resource lock")
+
+func (g *Guard) inspectWhenIdle(ctx context.Context) (View, error) {
 	var v View
 	err := g.withRecord(ctx, func(r *record, s *lockedState) error {
+		if g.compactBegins.pending() != nil {
+			return errCompactBeginPending
+		}
 		if err := g.checkNormalQuotaObservationLocked(s, r); err != nil {
 			return &stateObservationError{"quota_durability", err}
 		}

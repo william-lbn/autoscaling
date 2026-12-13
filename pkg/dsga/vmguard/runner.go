@@ -325,7 +325,7 @@ func (r *Runner) tickObserved(ctx context.Context, pace *publicationPace) error 
 	defer publishCancel()
 	result := errors.Join(err, r.publish(publishCtx))
 	if pace != nil && idle && result == nil {
-		pace.record(cost)
+		pace.record(cost, time.Now())
 	}
 	return result
 }

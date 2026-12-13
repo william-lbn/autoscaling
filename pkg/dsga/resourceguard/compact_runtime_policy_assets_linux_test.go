@@ -107,6 +107,9 @@ func TestCompactRuntimeTemplateR21PilotCatalog(t *testing.T) {
 		if version, err := deriveArrayAuthorityRuntimeProtocol(raw, source); err != nil || version != 1 {
 			t.Fatalf("real PG%d original array authority: version=%d error=%v", policy.Major, version, err)
 		}
+		if plan, err := deriveCompactRolePlan(raw, source); err != nil || !plan.matches(raw) {
+			t.Fatalf("PG%d Compact targets: %v", policy.Major, err)
+		}
 		seen[policy.Major] = true
 	}
 	if len(seen) != 2 || !seen[17] || !seen[18] {

@@ -55,8 +55,12 @@ func (g *Guard) normalSplitRuntimeInputs(ctx context.Context) (normalSplitInputs
 	}
 	if source.CompactBoot != nil {
 		in.source, in.compactRuntime = source, runtimeRaw
+		in.compactPlan, err = deriveCompactRolePlan(runtimeRaw, source)
+		if err != nil {
+			return normalSplitInputs{}, err
+		}
 		err = g.withRecord(ctx, func(_ *record, state *lockedState) error {
-			_, err := g.observeCompactNativeRolesLocked(ctx, source, runtimeRaw, state)
+			_, err := g.observeCompactRolesLocked(ctx, in, state, nil, nil)
 			return err
 		})
 		return in, err

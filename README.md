@@ -31,3 +31,11 @@
 维护分支为 `codex/dsga-autoscaling-20261019`。提交和关键解释使用中文，保留原作者源码注释、许可证及机器协议名称。上游原 README 的完整历史见 [a5e925b 快照](https://github.com/william-lbn/autoscaling/blob/a5e925b5f9180e083e9c86dd7be4ee3f55b014cb/README.md)；该快照是参考资料，不是当前产品安装入口。
 
 Host 部署初始化、固定身份与未知写恢复规则见 [Host 首次建账](docs/Host首次建账.md)。
+
+### Compact 500m / 1GiB 启动观测
+
+Runner 每轮仍检查命令与租约。空闲发布若消耗超过该周期 CPU 权益的 5% 或用满 4 秒，只允许推迟紧接的一次空闲发布。费用计量缺失、权益改变或有待处理命令时按原流程执行。
+
+同一 Guest Guard 上的只读 InspectState 在 Compact Begin 期间按调用方期限等待，已开始的边界采样仍在原锁下完成。启动时只预计算固定内核和分组策略。每次持锁核对 ISO、封存字节、策略来源摘要、原账本及当前内核和分组，禁止跨请求复用采样结果。
+
+这项改动不更改权益、超时或持久化格式。验收须重新记录 PG17、PG18 的 DSGA_BEGIN_TIMING 和完整生命周期。单元测试不能证明现场时延达标。

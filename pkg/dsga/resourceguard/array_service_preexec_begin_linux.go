@@ -288,6 +288,10 @@ func (s *arrayNativeServices) handlePreexecBegin(ctx context.Context, conn *net.
 		return e
 	}
 	defer self.Close()
+	if s.split.compactRuntime != nil {
+		s.guard.compactBegins.enter()
+		defer s.guard.compactBegins.leave()
+	}
 	a, e := nativeBirthFileHash(other)
 	if e != nil {
 		return e
@@ -317,7 +321,7 @@ func (s *arrayNativeServices) handlePreexecBegin(ctx context.Context, conn *net.
 			if e = rejectOutstandingArrayPopulateLocked(state); e != nil {
 				return e
 			}
-			topology, e = s.guard.observeCompactRolesLocked(ctx, s.split.source, s.split.compactRuntime, state, r, func() { boundsMS = time.Since(begin).Milliseconds() })
+			topology, e = s.guard.observeCompactRolesLocked(ctx, s.split, state, r, func() { boundsMS = time.Since(begin).Milliseconds() })
 		} else {
 			limits := r.Bootstrap.Original.Limits
 			if r.Held != nil {
