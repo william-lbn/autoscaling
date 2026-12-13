@@ -55,6 +55,7 @@ func controllerRetirementFixture(t *testing.T) (*testParams, *vmv1.VirtualMachin
 		{ObjectMeta: metav1.ObjectMeta{Name: "host", Namespace: vm.Namespace, UID: "host-uid", ResourceVersion: "1", OwnerReferences: owner, Labels: map[string]string{budgetclaims.ClaimLabel: budgetclaims.HostKind}, Finalizers: []string{budgetclaims.ProtectionFinalizer}}, Immutable: &immutable},
 		{ObjectMeta: metav1.ObjectMeta{Name: "outside", Namespace: vm.Namespace, UID: "outside-uid", ResourceVersion: "1", OwnerReferences: owner, Labels: map[string]string{budgetclaims.ClaimLabel: budgetclaims.OutsideKind}, Finalizers: []string{budgetclaims.ProtectionFinalizer}}, Immutable: &immutable},
 		{ObjectMeta: metav1.ObjectMeta{Name: "qualification", Namespace: vm.Namespace, UID: "qualification-uid", ResourceVersion: "1", OwnerReferences: owner, Labels: map[string]string{budgetclaims.ClaimLabel: budgetclaims.QualificationKind}, Finalizers: []string{budgetclaims.ProtectionFinalizer}}, Immutable: &immutable},
+		{ObjectMeta: metav1.ObjectMeta{Name: "allocation", Namespace: vm.Namespace, UID: "allocation-uid", ResourceVersion: "1", OwnerReferences: owner, Labels: map[string]string{budgetclaims.ClaimLabel: budgetclaims.AllocationQualificationKind}, Finalizers: []string{budgetclaims.ProtectionFinalizer}}, Immutable: &immutable},
 	}
 	return p, vm, node, sources
 }
@@ -167,4 +168,50 @@ func TestManagedVMFinalizationKeepsUnknownAndStillHeldSources(t *testing.T) {
 			require.Contains(t, retained.Finalizers, vmguard.ProtectionFinalizer)
 		})
 	}
+}
+
+func TestAllocationRetirementOnlyForOriginalSource(t *testing.T) {
+	_, vm, _, sources := controllerRetirementFixture(t)
+	claim := sources[len(sources)-1].DeepCopy()
+	require.Equal(t, budgetclaims.AllocationQualificationKind, claim.Labels[budgetclaims.ClaimLabel])
+	got, err := memorySourceFinalizer(claim, vm)
+	require.NoError(t, err)
+	require.Equal(t, budgetclaims.ProtectionFinalizer, got)
+	newer := claim.DeepCopy()
+	newer.Labels[budgetclaims.ClaimLabel] = "platform-allocation-qualification-v99"
+	got, err = memorySourceFinalizer(newer, vm)
+	require.ErrorContains(t, err, "unknown original budget")
+	require.Empty(t, got)
+	for _, change := range []func(*core.ConfigMap){
+		func(c *core.ConfigMap) { c.OwnerReferences[0].UID = "other-uid" },
+		func(c *core.ConfigMap) { c.OwnerReferences = append(c.OwnerReferences, c.OwnerReferences[0]) },
+		func(c *core.ConfigMap) { c.Namespace = "other-namespace" },
+	} {
+		foreign := claim.DeepCopy()
+		change(foreign)
+		got, err = memorySourceFinalizer(foreign, vm)
+		require.NoError(t, err)
+		require.Empty(t, got)
+	}
+}
+
+func TestAllocationRetirementKeepsChangedSource(t *testing.T) {
+	p, vm, node, sources := controllerRetirementFixture(t)
+	claim := sources[len(sources)-1]
+	c := fake.NewClientBuilder().WithScheme(p.r.Scheme).WithObjects(vm, node, claim).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			if cm, ok := obj.(*core.ConfigMap); ok && cm.UID == claim.UID {
+				cm.Labels[budgetclaims.ClaimLabel] = budgetclaims.QualificationKind
+			}
+			return nil
+		},
+	}).Build()
+	p.r.Client, p.r.APIReader = c, c
+	require.ErrorContains(t, p.r.finalizeManagedMemory(context.Background(), vm), "source changed")
+	var kept core.ConfigMap
+	require.NoError(t, c.Get(context.Background(), client.ObjectKeyFromObject(claim), &kept))
+	require.Contains(t, kept.Finalizers, budgetclaims.ProtectionFinalizer)
 }
