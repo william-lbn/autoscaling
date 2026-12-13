@@ -52,7 +52,7 @@ func TestOrdinaryV2FixedAssetsKeepLegacyAndMarkerContract(t *testing.T) {
 	}
 	vector := m["/neonvm/config/vector.yaml"].Bytes
 	reversed := bytes.Replace(vector, []byte("data_dir: "+resourceguard.NormalSystemOrdinaryV2VectorDataPath+"\n"), []byte("data_dir: /tmp\n"), 1)
-	if !bytes.Equal(reversed, []byte(legacyVector)) || !bytes.Equal(m["/neonvm/config/chrony.conf"].Bytes, []byte(configChrony)) {
+	if !bytes.Equal(reversed, []byte(legacyVector)) || !bytes.Equal(m["/neonvm/config/chrony.conf"].Bytes, []byte(configManagedChrony)) {
 		t.Fatal("unrelated configuration changed")
 	}
 	if normalComputeScriptV3() != legacyStart || configVector != legacyVector || scriptNormalShutdown != legacyShutdown {

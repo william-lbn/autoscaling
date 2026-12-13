@@ -11,7 +11,14 @@ func (g *Guard) normalCacheQuotaProtocol(ctx context.Context) uint32 {
 		return 0
 	}
 	in, e := g.normalSplitRuntimeInputs(ctx)
-	if e != nil || in.policy.ProtocolVersion != 5 || in.policy.validate() != nil {
+	if e != nil {
+		return 0
+	}
+	return cacheProtocolForInputs(in)
+}
+
+func cacheProtocolForInputs(in normalSplitInputs) uint32 {
+	if in.policy.ProtocolVersion != 5 || in.policy.validate() != nil {
 		return 0
 	}
 	return 3

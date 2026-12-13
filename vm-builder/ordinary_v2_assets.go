@@ -42,7 +42,7 @@ func normalOrdinaryV2BuildAssets(controlsVersion uint32) ([]ordinaryV2FixedAsset
 		{"/neonvm/bin/vmstart", 0755, []byte(start)},
 		{"/neonvm/bin/vmshutdown", 0755, []byte(shutdown)},
 		{"/neonvm/config/vector.yaml", 0644, []byte(vector)},
-		{"/neonvm/config/chrony.conf", 0644, []byte(configChrony)},
+		{"/neonvm/config/chrony.conf", 0644, []byte(configManagedChrony)},
 	}, nil
 }
 

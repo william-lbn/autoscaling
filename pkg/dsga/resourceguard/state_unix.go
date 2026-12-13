@@ -63,6 +63,11 @@ func lockState(ctx context.Context, path string) (*lockedState, error) {
 		s.close()
 		return nil, err
 	}
+	if ctx != nil {
+		if cost, _ := ctx.Value(rootReadCostKey{}).(*rootReadCost); cost != nil {
+			defer cost.addLock(time.Now())
+		}
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			s.close()

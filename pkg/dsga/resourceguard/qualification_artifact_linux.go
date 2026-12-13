@@ -9,11 +9,52 @@ import (
 	"fmt"
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"reflect"
+	"time"
 )
 
 // InspectGuestQualificationArtifact只消费ServeGuest已准备的原来源；不prepare、不fsync、
 // 不写cap/WAL、不生成出生或资格。没有原producer或发生漂移只返回Unknown。
 func (g *Guard) InspectGuestQualificationArtifact(ctx context.Context) (GuestQualificationArtifact, error) {
+	return g.inspectQualification(ctx, g.normalSplitRuntimeInputs)
+}
+
+// Only the two consumers in this GET share a successful runtime read. Input
+// failures are not cached: qualification keeps its independent retry. Live
+// topology, original records and both freshLocked checks remain mandatory.
+func (g *Guard) inspectStateQualification(ctx context.Context) (uint32, GuestQualificationArtifact, error) {
+	if g == nil || g.config.ExecutionModel != TrustedControllerExecutionModel {
+		return 0, GuestQualificationArtifact{}, ErrUnknown
+	}
+	return readStateQualification(ctx, g.normalSplitRuntimeInputs, g.inspectQualification)
+}
+
+type splitInputReader func(context.Context) (normalSplitInputs, error)
+
+func readStateQualification(ctx context.Context, read splitInputReader, qualify func(context.Context, splitInputReader) (GuestQualificationArtifact, error)) (uint32, GuestQualificationArtifact, error) {
+	if ctx == nil || ctx.Err() != nil {
+		return 0, GuestQualificationArtifact{}, ErrUnknown
+	}
+	cost, _ := ctx.Value(rootReadCostKey{}).(*rootReadCost)
+	begin := time.Now()
+	in, err := read(ctx)
+	if cost != nil {
+		cost.runtimeInput += time.Since(begin)
+	}
+	var protocol uint32
+	if err == nil {
+		protocol = cacheProtocolForInputs(in)
+		read = func(call context.Context) (normalSplitInputs, error) {
+			if err := call.Err(); err != nil {
+				return normalSplitInputs{}, err
+			}
+			return in, nil
+		}
+	}
+	artifact, err := qualify(ctx, read)
+	return protocol, artifact, err
+}
+
+func (g *Guard) inspectQualification(ctx context.Context, read splitInputReader) (GuestQualificationArtifact, error) {
 	var out GuestQualificationArtifact
 	if g == nil || ctx == nil || ctx.Err() != nil || g.config.ExecutionModel != TrustedControllerExecutionModel {
 		return out, ErrUnknown
@@ -26,7 +67,7 @@ func (g *Guard) InspectGuestQualificationArtifact(ctx context.Context) (GuestQua
 	if !ok || source.guard != g {
 		return out, ErrUnknown
 	}
-	inputs, e := g.normalSplitRuntimeInputs(ctx)
+	inputs, e := read(ctx)
 	if e != nil {
 		return out, e
 	}
@@ -34,11 +75,20 @@ func (g *Guard) InspectGuestQualificationArtifact(ctx context.Context) (GuestQua
 		if r.Bootstrap == nil || !r.Bootstrap.Applied || r.Birth == nil {
 			return ErrUnknown
 		}
+		cost, _ := ctx.Value(rootReadCostKey{}).(*rootReadCost)
+		begin := time.Now()
 		facts, terms, cpu, e := source.freshLocked(ctx, s, r)
+		if cost != nil {
+			cost.facts += time.Since(begin)
+		}
 		if e != nil {
 			return e
 		}
+		begin = time.Now()
 		topology, e := g.normalSplitLocked(ctx, inputs, normalSplitObserve, s)
+		if cost != nil {
+			cost.topology += time.Since(begin)
+		}
 		if e != nil {
 			return e
 		}
@@ -50,7 +100,11 @@ func (g *Guard) InspectGuestQualificationArtifact(ctx context.Context) (GuestQua
 		if r.Held != nil {
 			limitsNow = r.Held.limits()
 		}
+		begin = time.Now()
 		actual, e := g.kernel.ReadBounds(r.Identity, limitsNow)
+		if cost != nil {
+			cost.bounds += time.Since(begin)
+		}
 		if e != nil {
 			return e
 		}
@@ -100,7 +154,11 @@ func (g *Guard) InspectGuestQualificationArtifact(ctx context.Context) (GuestQua
 		}
 		if facts.Build.HugeMigrationPoolOnly() {
 			out.ProtocolVersion, out.Scope = 3, guestHugeQualificationScope
+			begin = time.Now()
 			out.GuestHugeRoot, e = g.guestHugeQualificationRootLocked(ctx, s, r, view)
+			if cost != nil {
+				cost.huge += time.Since(begin)
+			}
 			if e != nil {
 				return e
 			}
@@ -114,7 +172,11 @@ func (g *Guard) InspectGuestQualificationArtifact(ctx context.Context) (GuestQua
 		}
 		// 输出前再次核原kernel/硬域/WAL；facts只含稳定硬界/拓扑/配置，不含RSS/free/current。
 		// MOVABLE拓扑或CPU/terms并发漂移有意Unknown；不丢弃第二次CPU/分项返回值。
+		begin = time.Now()
 		again, againTerms, againCPU, e := source.freshLocked(ctx, s, r)
+		if cost != nil {
+			cost.facts += time.Since(begin)
+		}
 		if e != nil {
 			return e
 		}

@@ -72,6 +72,9 @@ var (
 	configVector string
 	//go:embed files/chrony.conf
 	configChrony string
+
+	//go:embed files/normal-split/chrony.conf
+	configManagedChrony string
 	//go:embed files/sshd_config
 	configSshd string
 )

@@ -261,10 +261,16 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/dsg/v1/resource/identity" && r.Method == http.MethodGet {
 		result, err = h.guard.InspectIdentity()
 	} else if r.URL.Path == "/dsg/v1/resource/process" && r.Method == http.MethodGet {
-		result, err = h.guard.InspectProcess(r.Context())
+		ctx, cost := startRootRead(r.Context())
+		defer cost.report("process")
+		result, err = h.guard.InspectProcess(ctx)
+		cost.base = time.Since(cost.start)
 	} else if r.URL.Path == "/dsg/v1/resource/state" && r.Method == http.MethodGet {
 		var state View
-		state, err = h.guard.InspectState(r.Context())
+		ctx, cost := startRootRead(r.Context())
+		defer cost.report("state")
+		state, err = h.guard.InspectState(ctx)
+		cost.base = time.Since(cost.start)
 		if err != nil {
 			stage, reason := stateObservationDiagnostic(err)
 			// Retain the failing boundary in Guest logs without exposing the
@@ -273,9 +279,39 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"source_step", kernelBoundsSource(err))
 		}
 		state.ArrayAuthorityProtocolVersion = h.arrayProtocolVersion
+		var pendingIdle *MigrationIdleReadback
+		var artifact GuestQualificationArtifact
+		var artifactErr error
+		collected := false
+		idleStart := time.Now()
+		// 沿原认证GET state携带可选只读能力，无新路由/令牌/执行动作。
+		// 不可用不能伪装成资格成功，也不能破坏旧state本身的有效观察。
+		if err == nil && h.source.Config.ExecutionModel == TrustedControllerExecutionModel && state.Actual.HugeArrayPools != nil {
+			if observe, ok := h.guard.(interface {
+				ObserveMigrationIdle(context.Context) (MigrationIdleReadback, error)
+			}); ok {
+				idle, readErr := observe.ObserveMigrationIdle(ctx)
+				if readErr == nil && idle.matchHugeView(state) == nil {
+					pendingIdle = &idle
+				}
+			}
+		}
+		cost.idle = time.Since(idleStart)
 		if _, ok := h.guard.(normalQuotaBackend); ok && h.source.CompactBoot == nil && h.source.Config.ExecutionModel == TrustedControllerExecutionModel && h.arrayProtocolVersion == 1 {
 			state.NormalQuotaProtocolVersion = 1
-			if capability, ok := h.guard.(normalCacheQuotaCapability); ok && capability.normalCacheQuotaProtocol(r.Context()) == 3 {
+			var protocol uint32
+			// Only the original Guard shares inputs. Preserve backend overrides
+			// and unsupported platforms, including their failure semantics.
+			_, original := h.guard.(*Guard)
+			if combined, ok := h.guard.(interface {
+				inspectStateQualification(context.Context) (uint32, GuestQualificationArtifact, error)
+			}); original && ok && err == nil && state.Actual.HugeArrayPools != nil {
+				protocol, artifact, artifactErr = combined.inspectStateQualification(ctx)
+				collected = true
+			} else if capability, ok := h.guard.(normalCacheQuotaCapability); ok {
+				protocol = capability.normalCacheQuotaProtocol(ctx)
+			}
+			if protocol == 3 {
 				state.NormalQuotaProtocolVersion = 3
 				if cancel, ok := h.guard.(cacheCancellationCapability); ok && cancel.cacheCancellationProtocol() == CacheCancellationProtocolVersion {
 					state.CacheCancellationProtocolVersion = CacheCancellationProtocolVersion
@@ -283,19 +319,10 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			state.OnlineShrinkProtocolVersion = 1
 		}
-		// 沿原认证GET state携带可选只读能力，无新路由/令牌/执行动作。
-		// 不可用不能伪装成资格成功，也不能破坏旧state本身的有效观察。
-		if err == nil && h.source.Config.ExecutionModel == TrustedControllerExecutionModel && state.Actual.HugeArrayPools != nil {
-			if observe, ok := h.guard.(interface {
-				ObserveMigrationIdle(context.Context) (MigrationIdleReadback, error)
-			}); ok {
-				idle, readErr := observe.ObserveMigrationIdle(r.Context())
-				if readErr == nil && idle.matchHugeView(state) == nil {
-					state.GuestHugeReadback = &idle
-					if raw, marshalErr := json.Marshal(state); marshalErr != nil || len(raw) > 32*1024 {
-						state.GuestHugeReadback = nil
-					}
-				}
+		if pendingIdle != nil {
+			state.GuestHugeReadback = pendingIdle
+			if raw, marshalErr := json.Marshal(state); marshalErr != nil || len(raw) > 32*1024 {
+				state.GuestHugeReadback = nil
 			}
 		}
 		if err == nil && h.source.CompactBoot != nil {
@@ -306,7 +333,9 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			})
 			reason := "backend_unsupported"
 			if ok {
-				artifact, artifactErr := observe.InspectGuestQualificationArtifact(r.Context())
+				if !collected {
+					artifact, artifactErr = observe.InspectGuestQualificationArtifact(ctx)
+				}
 				reason = "original_source_unconfirmed"
 				if artifactErr == nil {
 					reason = "source_changed_during_collection"
