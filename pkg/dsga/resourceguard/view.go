@@ -216,6 +216,13 @@ func (g *Guard) InspectState(ctx context.Context) (View, error) {
 		done := g.compactBegins.pending()
 		if done == nil {
 			v, err := g.inspectWhenIdle(ctx)
+			if err == nil {
+				// The last kernel read can outlive its caller. Preserve any
+				// observation error and never publish a known canceled result.
+				if canceled := ctx.Err(); canceled != nil {
+					return View{}, canceled
+				}
+			}
 			if err != errCompactBeginPending {
 				return v, err
 			}
