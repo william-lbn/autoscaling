@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"syscall"
 
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
@@ -171,9 +172,86 @@ func (v View) ConfirmedLimits() (Limits, error) {
 	return l, nil
 }
 
+// Process-local scheduling only. The resource flock remains the sole
+// transaction boundary. A late reader checks again after acquiring it.
+type compactBeginGate struct {
+	mu     sync.Mutex
+	active int
+	done   chan struct{}
+}
+
+func (b *compactBeginGate) enter() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.active == 0 {
+		b.done = make(chan struct{})
+	}
+	b.active++
+}
+func (b *compactBeginGate) leave() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.active--
+	if b.active == 0 {
+		close(b.done)
+		b.done = nil
+	}
+}
+func (b *compactBeginGate) pending() <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.done
+}
+
+// A nil gate marks a required authorization or mutation read.
+func (b *compactBeginGate) shouldYield() bool { return b != nil && b.pending() != nil }
+
 func (g *Guard) InspectState(ctx context.Context) (View, error) {
+	// Only a read-only snapshot may yield at a sampling boundary.
+	// Discard all partial observations and restart under the original context.
+	for {
+		if err := ctx.Err(); err != nil {
+			return View{}, err
+		}
+		done := g.compactBegins.pending()
+		if done == nil {
+			v, err := g.inspectWhenIdle(ctx)
+			if err == nil {
+				// The last kernel read can outlive its caller. Preserve any
+				// observation error and never publish a known canceled result.
+				if canceled := ctx.Err(); canceled != nil {
+					return View{}, canceled
+				}
+			}
+			if err != errCompactBeginPending {
+				return v, err
+			}
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return View{}, ctx.Err()
+		case <-done:
+		}
+	}
+}
+
+var errCompactBeginPending = errors.New("compact Begin waiting for original resource lock")
+
+func (g *Guard) snapshotBounds(id Identity, limits Limits) (Evidence, error) {
+	if k, ok := g.kernel.(interface {
+		readBoundsInterruptible(Identity, Limits, *compactBeginGate) (Evidence, error)
+	}); ok {
+		return k.readBoundsInterruptible(id, limits, &g.compactBegins)
+	}
+	return g.kernel.ReadBounds(id, limits)
+}
+func (g *Guard) inspectWhenIdle(ctx context.Context) (View, error) {
 	var v View
 	err := g.withRecord(ctx, func(r *record, s *lockedState) error {
+		if g.compactBegins.pending() != nil {
+			return errCompactBeginPending
+		}
 		if err := g.checkNormalQuotaObservationLocked(s, r); err != nil {
 			return &stateObservationError{"quota_durability", err}
 		}
@@ -184,7 +262,10 @@ func (g *Guard) InspectState(ctx context.Context) (View, error) {
 		if r.Held != nil {
 			limits = r.Held.limits()
 		}
-		actual, err := g.kernel.ReadBounds(r.Identity, limits)
+		actual, err := g.snapshotBounds(r.Identity, limits)
+		if errors.Is(err, errCompactBeginPending) {
+			return errCompactBeginPending
+		}
 		if err != nil {
 			return &stateObservationError{"kernel_bounds", err}
 		}

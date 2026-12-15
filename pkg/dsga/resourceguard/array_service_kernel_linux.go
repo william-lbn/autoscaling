@@ -71,7 +71,7 @@ func arraySplitKernelLayout(config Config) (NormalSplitTopologySnapshot, error) 
 		defer dir.Close()
 		// Read the completed write-once role records while reusing the caller's
 		// resource lock. Provisioning has not written the main journal yet.
-		return readCompactArraySplitLayout(&lockedState{dir: dir}, k, source, raw, id)
+		return readCompactArraySplitWithPolicy(&lockedState{dir: dir}, k, source, raw, id, policy)
 	}
 	if normalSplitBootMarkerForPolicy(cmdline, policy) != nil {
 		return zero, fmt.Errorf("array split original boot selection missing")
@@ -146,7 +146,7 @@ func arraySplitKernelLayout(config Config) (NormalSplitTopologySnapshot, error) 
 	}
 	return current, nil
 }
-func readArraySplitAddressSpaces(l Limits) (*AddressSpaceEvidence, error) {
+func readArraySplitAddressSpaces(l Limits, gate *compactBeginGate) (*AddressSpaceEvidence, error) {
 	source, _, e := runtimeSource()
 	if e != nil {
 		return nil, e
@@ -169,6 +169,11 @@ func readArraySplitAddressSpaces(l Limits) (*AddressSpaceEvidence, error) {
 	})
 	if e != nil {
 		return nil, e
+	}
+	// A partial snapshot cannot escape. A read-only retry must also
+	// take a fresh first sample after reacquiring the original lock.
+	if gate.shouldYield() {
+		return nil, errCompactBeginPending
 	}
 	after, e := arraySplitKernelLayout(source.Config)
 	if e != nil || !splitSameNode(*layout.Private, *after.Private) || !splitSameNode(*layout.Arrays, *after.Arrays) || !after.Arrays.Empty {

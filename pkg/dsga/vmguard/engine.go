@@ -150,6 +150,15 @@ func (e *engine) observe(ctx context.Context, r *record, s *lockedState) error {
 }
 
 func (e *engine) advance(ctx context.Context) error {
+	return e.advanceObserved(ctx, nil)
+}
+
+// idle is a scheduling hint for this dispatch only. It is never persisted
+// or used for authorization, identity, or command decisions.
+func (e *engine) advanceObserved(ctx context.Context, idle *bool) error {
+	if idle != nil {
+		*idle = false
+	}
 	return e.withRecord(ctx, func(r *record, s *lockedState) error {
 		if e.initialGate != nil {
 			if err := e.initialGate(s); err != nil {
@@ -179,6 +188,9 @@ func (e *engine) advance(ctx context.Context) error {
 			return e.observe(ctx, r, s)
 		}
 		if a.Command == nil {
+			if idle != nil && a.Abort == nil && !a.Dispatch && a.ReplayNonce == "" && a.Denied == nil && (r.Last == nil || r.LastPublished != nil) {
+				*idle = true
+			}
 			return a.Denied
 		}
 		c := *a.Command

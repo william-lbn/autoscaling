@@ -298,26 +298,62 @@ func (r *Runner) QMPArguments() []string {
 // Tick没有通用外部命令入口，仅拉取固定原VM账本。派发失败仍尽力发布已保留的
 // 原结果和当前实际值；所有网络/私有QMP调用在有期限ctx内，取消不清WAL/预算。
 func (r *Runner) Tick(ctx context.Context) error {
+	return r.tickObserved(ctx, nil)
+}
+
+func (r *Runner) tickObserved(ctx context.Context, pace *publicationPace) error {
+	var idle bool
+	cost := observationCost{}
+	if pace != nil {
+		cost = r.observationStart()
+	}
 	// advance包含完整双authority及原QMP；原命令deadline/父ctx仍各自先行拒绝。
 	callCtx, cancel := context.WithTimeout(ctx, runnerAdvanceTimeout)
-	err := r.engine.advance(callCtx)
+	err := r.engine.advanceObserved(callCtx, &idle)
 	cancel()
+	if pace != nil {
+		if err == nil && ctx.Err() == nil && idle && pace.deferOnce(cost, time.Now()) {
+			return nil
+		}
+		pace.clear()
+	}
 	if errors.Is(err, ErrStopped) {
 		return err
 	}
 	// 发布有自己的有限窗口，不借它重新派发；父ctx取消仍立即传播。
 	publishCtx, publishCancel := context.WithTimeout(ctx, runnerPublicationTimeout)
 	defer publishCancel()
-	return errors.Join(err, r.publish(publishCtx))
+	result := errors.Join(err, r.publish(publishCtx))
+	if pace != nil && idle && result == nil {
+		pace.record(cost, time.Now())
+	}
+	return result
+}
+
+func runnerObservationInterval(b Birth) time.Duration {
+	// Compact has no resize path. At 500m, a full publication every second
+	// consumed ~200m checking fixed geometry. Keep the first tick immediate
+	// and use four seconds as the minimum interval for full observations.
+	if b.ProtocolVersion == 2 && b.InitialMode != nil && b.InitialMode.FixedMemory {
+		return compactDispatchInterval
+	}
+	return time.Second
 }
 
 func (r *Runner) Run(ctx context.Context, report func(error)) {
-	timer := time.NewTicker(time.Second)
+	interval := runnerObservationInterval(r.birth)
+	timer := time.NewTicker(interval)
 	defer timer.Stop()
+	var pace *publicationPace
+	if interval == compactDispatchInterval {
+		pace = &publicationPace{}
+	}
 	for {
 		handled, err := r.advanceMigrationSource(ctx)
 		if !handled && err == nil {
-			err = r.Tick(ctx)
+			err = r.tickObserved(ctx, pace)
+		} else if pace != nil {
+			pace.clear()
 		}
 		if err != nil {
 			if errors.Is(err, ErrStopped) {

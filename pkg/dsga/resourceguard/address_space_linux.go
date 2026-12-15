@@ -139,7 +139,7 @@ func postgresUID() (uint64, error) {
 // 创建时先确认空组，入组/降权/exec持同一资源锁；之后只有受限PG的fork/clone/
 // exec可新增成员，硬限及NNP不可被其放宽。root特权迁入仍须平台RBAC隔离，
 // 此函数不把一个枚举快照宣称为跨恶意root写者的原子证明。
-func readAddressSpaces(l Limits) (*AddressSpaceEvidence, error) {
+func readAddressSpaces(l Limits, gate *compactBeginGate) (*AddressSpaceEvidence, error) {
 	if l.AddressSpaceMaxBytes == 0 {
 		return nil, nil
 	}
@@ -155,7 +155,7 @@ func readAddressSpaces(l Limits) (*AddressSpaceEvidence, error) {
 			if entry.Type()&os.ModeSymlink != 0 {
 				return nil, fmt.Errorf("address space domain contains a link")
 			}
-			return readArraySplitAddressSpaces(l)
+			return readArraySplitAddressSpaces(l, gate)
 		}
 	}
 	uid, err := postgresUID()

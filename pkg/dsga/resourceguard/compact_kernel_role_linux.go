@@ -132,6 +132,10 @@ func checkOriginalCompactKernelRoles(state *lockedState, source SourceConfig, ra
 	if err != nil {
 		return err
 	}
+	return checkCompactKernelTargets(state, raw, id, controls)
+}
+
+func checkCompactKernelTargets(state *lockedState, raw []byte, id Identity, controls NormalV1KernelAllocatorControls) error {
 	ns, err := kernelBootstrapNamespaces()
 	if err != nil {
 		return err

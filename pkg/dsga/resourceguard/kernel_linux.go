@@ -343,7 +343,10 @@ func (k *linuxKernel) Read(c Command) (Evidence, error) {
 	return e, nil
 }
 
-func (k *linuxKernel) ReadBounds(expected Identity, c Limits) (e Evidence, err error) {
+func (k *linuxKernel) ReadBounds(expected Identity, c Limits) (Evidence, error) {
+	return k.readBoundsInterruptible(expected, c, nil)
+}
+func (k *linuxKernel) readBoundsInterruptible(expected Identity, c Limits, gate *compactBeginGate) (e Evidence, err error) {
 	e = Evidence{ProtocolVersion: 1}
 	step := "bound_alignment"
 	defer func() {
@@ -471,6 +474,9 @@ func (k *linuxKernel) ReadBounds(expected Identity, c Limits) (e Evidence, err e
 	}
 	step = "cgroup_task_activity"
 	readActivity := func() (processActivity, error) {
+		if gate.shouldYield() {
+			return processActivity{}, errCompactBeginPending
+		}
 		activity, err := readProcessActivity(c.PidsMaxTasks != 0)
 		if err != nil {
 			err = &kernelBoundsSourceError{step: "cgroup_task_activity", err: err}
@@ -480,7 +486,7 @@ func (k *linuxKernel) ReadBounds(expected Identity, c Limits) (e Evidence, err e
 	var activity processActivity
 	if c.AddressSpaceMaxBytes != 0 {
 		step = "process_address_space"
-		activity, e.AddressSpace, err = readProcessBounds(readActivity, func() (*AddressSpaceEvidence, error) { return readAddressSpaces(c) })
+		activity, e.AddressSpace, err = readProcessBounds(readActivity, func() (*AddressSpaceEvidence, error) { return readAddressSpaces(c, gate) })
 	} else {
 		activity, err = readActivity()
 	}

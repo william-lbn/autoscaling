@@ -119,6 +119,7 @@ type NormalSplitTopologySnapshot struct {
 }
 type normalSplitInputs struct {
 	compactRuntime []byte
+	compactPlan    *compactRolePlan
 	source         SourceConfig
 	sourceRaw      []byte
 	policy         NormalSplitTopologyPolicy
@@ -263,7 +264,7 @@ func (g *Guard) normalSplitLocked(ctx context.Context, in normalSplitInputs, op 
 		if op != normalSplitObserve {
 			return NormalSplitTopologyResult{}, ErrUnknown
 		}
-		return g.observeCompactNativeRolesLocked(ctx, in.source, in.compactRuntime, s)
+		return g.observeCompactRolesLocked(ctx, in, s, nil, nil)
 	}
 	var zero NormalSplitTopologyResult
 	unknown := func(err error) (NormalSplitTopologyResult, error) {
