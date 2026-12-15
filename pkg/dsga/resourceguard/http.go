@@ -304,9 +304,9 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// and unsupported platforms, including their failure semantics.
 			_, original := h.guard.(*Guard)
 			if combined, ok := h.guard.(interface {
-				inspectStateQualification(context.Context) (uint32, GuestQualificationArtifact, error)
-			}); original && ok && err == nil && state.Actual.HugeArrayPools != nil {
-				protocol, artifact, artifactErr = combined.inspectStateQualification(ctx)
+				inspectStateQualification(context.Context, bool) (uint32, GuestQualificationArtifact, error)
+			}); original && ok && err == nil {
+				protocol, artifact, artifactErr = combined.inspectStateQualification(ctx, state.Actual.HugeArrayPools != nil)
 				collected = true
 			} else if capability, ok := h.guard.(normalCacheQuotaCapability); ok {
 				protocol = capability.normalCacheQuotaProtocol(ctx)

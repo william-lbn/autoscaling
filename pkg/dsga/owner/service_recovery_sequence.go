@@ -15,7 +15,17 @@ import (
 // 单个受信管理选择只组合原有恢复入口，不改变Run调度、原生期限或WAL。
 // 每个低层方法仍完整审计来源并以原UID/RV落账；任何未知立即交还管理端。
 // 复合调用之间没有周期审计插入，但单方法本身超出原期限仍会安全拒绝。
-func (w *PGWorker) recoverServiceLifecycle(ctx context.Context, selector string) (progress pgexec.Progress, err error) {
+func (w *PGWorker) recoverServiceLifecycle(ctx context.Context, selector string) (pgexec.Progress, error) {
+	return w.recoverServiceLifecycleSelected(ctx, selector, nil)
+}
+
+func (w *PGWorker) recoverServiceLifecycleSelected(ctx context.Context, selector string, attempt *idleRecoveryAttempt) (progress pgexec.Progress, err error) {
+	completionCtx := ctx
+	if attempt != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, attempt.selection.deadline)
+		defer cancel()
+	}
 	currentStage, stageStart := lifecyclePreflight, time.Now()
 	defer func() {
 		if err != nil {
@@ -36,6 +46,9 @@ func (w *PGWorker) recoverServiceLifecycle(ctx context.Context, selector string)
 	if err := load(lifecyclePreflight); err != nil {
 		return pgexec.AwaitingFact, err
 	}
+	if attempt != nil && !w.idleSelectionCurrent(attempt.selection, s) {
+		return pgexec.AwaitingFact, ErrServiceSafety
+	}
 	if c := s.State().ServiceClosure; c != nil && c.Reopen != nil {
 		return w.recoverClosedReopenLifecycle(ctx, selector)
 	}
@@ -49,7 +62,7 @@ func (w *PGWorker) recoverServiceLifecycle(ctx context.Context, selector string)
 			return pgexec.AwaitingFact, ErrServiceSafety
 		}
 		_, _, closed, _ := c.Selection()
-		if err := w.fenceClosedBudget(ctx, s, closed); err != nil {
+		if err := w.checkClosedBudget(ctx, s, closed, attempt == nil); err != nil {
 			return pgexec.AwaitingFact, err
 		}
 	} else {
@@ -108,9 +121,12 @@ func (w *PGWorker) recoverServiceLifecycle(ctx context.Context, selector string)
 		}
 		rearmSHA = latest.CommandSHA256
 	}
-	if err := timed(lifecycleReopen, func() error { _, err := w.reopenService(ctx, selector); return err }); err != nil {
+	if err := timed(lifecycleReopen, func() error { _, err := w.reopenServiceSelected(ctx, completionCtx, selector, attempt); return err }); err != nil {
 		return pgexec.AwaitingFact, err
 	}
+	// The exact durable intent and original native reply now constrain
+	// subsequent reads. Never restart the policy request timer here.
+	ctx = completionCtx
 	if err := load(lifecycleAfterReopen); err != nil {
 		return pgexec.AwaitingFact, err
 	}

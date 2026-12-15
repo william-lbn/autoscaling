@@ -32,6 +32,13 @@ func (w *PGWorker) readIdleRoot(ctx context.Context, original *journal.Snapshot)
 		facts.process, err = w.resourceOwner.client.InspectProcess(ctx)
 		return
 	}
+	if attempt, ok := ctx.Value(idleRecoveryAuditKey{}).(*idleRecoveryAttempt); ok {
+		// A closed service cannot use the open-service retry predicate below.
+		// Classify the exact GET failure before it can be wrapped in a joined error.
+		facts, err := read(ctx)
+		attempt.retryRead = retryIdleRootAudit(ctx, facts.stage, err)
+		return facts, err
+	}
 	return reobserveIdleRoot(ctx, read, func(ctx context.Context) error {
 		m := original.State()
 		if !original.Dispatchable() || m.Owner != w.session.Actor() || m.Active != nil || m.ServiceClosure != nil || m.MigrationBlocksResources() || m.PGInstance == nil || m.ResourceIdentity == nil || w.client.Pending() != nil || w.resourceOwner.client.Pending() != nil {

@@ -44,6 +44,9 @@ type guestRootFixture struct {
 	idleReadPath     string
 	idleReadStatus   int
 	idleReadFailures int
+	idleStateReads   int
+	idleProcessReads int
+	rootFencePosts   int
 }
 
 func guestRoot(t *testing.T, store *journal.Store) (*guestRootFixture, resourceguard.ClientConfig) {
@@ -64,6 +67,7 @@ func guestRoot(t *testing.T, store *journal.Store) (*guestRootFixture, resourceg
 			require.NoError(t, err)
 			require.Equal(t, &req.Identity, snapshot.State().ResourceIdentity)
 			f.mu.Lock()
+			f.rootFencePosts++
 			f.view.IssuerFloorEpoch = req.IssuerEpoch
 			f.mu.Unlock()
 			pgReply(w, req.Identity)
@@ -103,6 +107,16 @@ func guestRoot(t *testing.T, store *journal.Store) (*guestRootFixture, resourceg
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		// Count requests before fault injection so a failed state GET is
+		// distinguishable from a complete state/process audit.
+		if r.Method == http.MethodGet {
+			switch r.URL.Path {
+			case "/dsg/v1/resource/state":
+				f.idleStateReads++
+			case "/dsg/v1/resource/process":
+				f.idleProcessReads++
+			}
+		}
 		if f.idleReadStatus != 0 && r.Method == http.MethodGet && r.URL.Path == f.idleReadPath {
 			status := f.idleReadStatus
 			if f.idleReadFailures <= 1 {

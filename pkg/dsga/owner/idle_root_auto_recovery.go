@@ -17,12 +17,13 @@ import (
 // inspect the durable closure, while preserving the existing operator path for
 // recovering a closure whose original observation class is unavailable.
 type idleRootRecovery struct {
-	owner    journal.Owner
-	instance control.Instance
-	selector string
-	policy   idleRecoveryPolicy
-	nextRead time.Time
-	deadline time.Time
+	owner              journal.Owner
+	instance           control.Instance
+	selector           string
+	policy             idleRecoveryPolicy
+	nextRead           time.Time
+	deadline           time.Time
+	completionDeadline time.Time
 }
 
 func idleRootResponseContext(err error) (status int, part string) {
@@ -53,28 +54,40 @@ func transientIdleRootResponse(stage string, err error) bool {
 	}
 }
 
-func (r *idleRootRecovery) matches(m journal.Model) bool {
+func (r *idleRootRecovery) originalClose(m journal.Model) bool {
 	c := m.ServiceClosure
 	if c == nil || m.Active != nil || m.MigrationBlocksResources() || m.PGInstance == nil || *m.PGInstance != r.instance || m.Owner != r.owner ||
 		c.Origin != r.owner || c.Reason != "idle_source_unconfirmed" || c.SuspensionOperation != "" ||
 		c.Original != nil || c.Continuation != nil || c.Reopen != nil || c.Rearm != nil || c.RearmContinuation != nil {
 		return false
 	}
-	return c.Phase == journal.Settled && c.CommandSHA256 == r.selector && c.Request.Instance == r.instance &&
-		!c.Request.Open && c.Receipt != nil && c.Receipt.Confirms() && !c.Receipt.Observed.AdmissionOpen
+	return c.CommandSHA256 == r.selector && c.Request.Instance == r.instance && !c.Request.Open
+}
+
+func (r *idleRootRecovery) awaitingOriginalClose(m journal.Model) bool {
+	return r.originalClose(m) && m.ServiceClosure.Phase == journal.Unconfirmed && m.ServiceClosure.Receipt == nil
+}
+
+func (r *idleRootRecovery) matches(m journal.Model) bool {
+	c := m.ServiceClosure
+	return r.originalClose(m) && c.Phase == journal.Settled && c.Receipt != nil && c.Receipt.Confirms() && !c.Receipt.Observed.AdmissionOpen
 }
 
 // 只借用原策略的采样节奏。v3 固定内存只配置缓存策略，不能为恢复
 // 注入第二个内存策略。策略被替换、停止或有提案待决时丢弃本地选择。
 type idleRecoveryPolicy struct {
-	memory   *automaticMemory
-	cache    *automaticCache
-	interval time.Duration
-	gap      time.Duration
+	memory     *automaticMemory
+	cache      *automaticCache
+	interval   time.Duration
+	gap        time.Duration
+	request    time.Duration
+	generation control.Uint64
+	digest     string
 }
 
 func (w *PGWorker) currentIdleRecoveryPolicy() (idleRecoveryPolicy, bool) {
 	var interval, gap uint
+	var request time.Duration
 	if w.suspensionOperation != "" || w.runtimeStatus != nil && (w.runtimeStatus.State != "applied" ||
 		w.runtimeStatus.AppliedGeneration != w.runtimeStatus.DesiredGeneration ||
 		w.runtimeStatus.AppliedSHA256 != w.runtimeStatus.DesiredSHA256) {
@@ -83,38 +96,53 @@ func (w *PGWorker) currentIdleRecoveryPolicy() (idleRecoveryPolicy, bool) {
 	switch {
 	case w.automatic != nil && w.cacheAutomatic == nil && w.automatic.pending == nil:
 		c := w.automatic.config
+		request = time.Duration(c.RequestDeadlineSeconds) * time.Second
 		interval, gap = c.SampleIntervalSeconds, c.MaximumSampleGapSeconds
 	case w.automatic == nil && w.cacheAutomatic != nil && !w.pendingAutomaticCache() &&
 		w.cacheAutomatic.engine != nil && w.cacheAllocationSource != nil && w.qualification != nil &&
 		w.cacheAllocationSource.Claim != w.qualification.Claim:
 		c := w.cacheAutomatic.config.Policy
+		request = time.Duration(w.cacheAutomatic.config.RequestDeadlineSeconds) * time.Second
 		interval, gap = c.SampleIntervalSeconds, c.MaximumSampleGapSeconds
 	default:
 		return idleRecoveryPolicy{}, false
 	}
-	if interval == 0 || interval >= gap {
+	if interval == 0 || interval >= gap || request <= time.Duration(interval)*time.Second {
 		return idleRecoveryPolicy{}, false
 	}
-	return idleRecoveryPolicy{memory: w.automatic, cache: w.cacheAutomatic, interval: time.Duration(interval) * time.Second, gap: time.Duration(gap) * time.Second}, true
+	p := idleRecoveryPolicy{memory: w.automatic, cache: w.cacheAutomatic, interval: time.Duration(interval) * time.Second, gap: time.Duration(gap) * time.Second, request: request}
+	if w.runtimeStatus != nil {
+		p.generation, p.digest = w.runtimeStatus.AppliedGeneration, w.runtimeStatus.AppliedSHA256
+	}
+	return p, true
 }
 
-func (w *PGWorker) rememberIdleRootRecovery(m journal.Model, err error) {
+func (w *PGWorker) rememberIdleRootRecovery(m journal.Model, err error, closeStarted time.Time) {
 	selected, ok := w.currentIdleRecoveryPolicy()
 	if !ok || w.idleServiceDiagnostic == nil || m.ServiceClosure == nil || m.PGInstance == nil ||
 		w.client.AdmissionPolicy() != control.AdmissionPolicyEnforcedBudget ||
 		!transientIdleRootResponse(w.idleServiceDiagnostic.Stage(), err) {
 		return
 	}
-	now := time.Now()
+	deadline, eligible := idleRootRecoveryReadDeadline(closeStarted, time.Now(), selected)
+	if !eligible {
+		w.idleRootRecovery = nil
+		return
+	}
 	// Reuse the original qualified automatic policy's configured cadence and
 	// sample gap. No timer can extend the exact closed Owner's authority.
 	w.idleRootRecovery = &idleRootRecovery{
 		owner: m.Owner, instance: *m.PGInstance, selector: m.ServiceClosure.CommandSHA256,
-		policy: selected, nextRead: now.Add(selected.interval),
-		deadline: now.Add(selected.gap),
+		policy: selected, nextRead: closeStarted.Add(selected.interval),
+		deadline:           deadline,
+		completionDeadline: closeStarted.Add(selected.request),
 	}
 }
 
+func idleRootRecoveryReadDeadline(start, acknowledged time.Time, p idleRecoveryPolicy) (time.Time, bool) {
+	end := start.Add(min(p.gap, p.request))
+	return end, !start.IsZero() && !acknowledged.Before(start) && acknowledged.Before(end)
+}
 func (w *PGWorker) advanceIdleRootRecovery(ctx context.Context) (bool, pgexec.Progress, error) {
 	r := w.idleRootRecovery
 	if r == nil {
@@ -136,6 +164,11 @@ func (w *PGWorker) advanceIdleRootRecovery(ctx context.Context) (bool, pgexec.Pr
 	if err != nil {
 		return true, pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)
 	}
+	if snapshot.Dispatchable() && r.awaitingOriginalClose(snapshot.State()) {
+		// Let ordinary reconciliation query the existing close, without
+		// granting eligibility to reopen or extending either deadline.
+		return false, pgexec.AwaitingFact, nil
+	}
 	if !snapshot.Dispatchable() || !r.matches(snapshot.State()) || w.resourceOwner == nil ||
 		w.client.Pending() != nil || w.client.PendingLFCAllocation() != nil || w.resourceOwner.client.Pending() != nil {
 		w.idleRootRecovery = nil
@@ -144,16 +177,23 @@ func (w *PGWorker) advanceIdleRootRecovery(ctx context.Context) (bool, pgexec.Pr
 	if open, close := w.client.PendingAdmission(); open != nil || close != nil {
 		return false, pgexec.AwaitingFact, nil
 	}
-	if _, err := w.readIdleRoot(readCtx, snapshot); err != nil {
-		return true, pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)
-	}
-	// Consume the selection before any native write. From this point onward,
-	// ordinary observation must reconcile the exact durable original reopen.
+	// The source audit before the WAL intent is the first read. A separate
+	// probe would duplicate the most expensive operation and cannot authorize
+	// reopening. Both clocks start at the original closure, never on retry.
+	attempt := &idleRecoveryAttempt{selection: r}
+	workCtx, stop := context.WithDeadline(ctx, r.completionDeadline)
+	defer stop()
 	w.idleRootRecovery = nil
 	selection := control.CoordinationCommand{Action: control.CoordinationRecoverServiceLifecycle, Selector: r.selector}
-	ctx = w.scopeServiceRecoveryLease(readCtx, selection, snapshot)
-	progress, err := w.recoverServiceLifecycle(ctx, r.selector)
+	workCtx = w.scopeServiceRecoveryLease(workCtx, selection, snapshot)
+	progress, err := w.recoverServiceLifecycleSelected(workCtx, r.selector, attempt)
 	if err != nil {
+		// Only the first direct Root GET can mark this attempt as read-only.
+		// No write, low-floor Fence or lost CAS response can reach this branch.
+		if attempt.retryRead && readCtx.Err() == nil && w.idleSelectionCurrent(r, snapshot) {
+			w.idleRootRecovery = r
+			klog.InfoS("DSGA idle Root audit deferred before reopening", "vm_uid", r.instance.VMUID, "owner_epoch", r.owner.Epoch, "remaining_ms", time.Until(r.deadline).Milliseconds())
+		}
 		klog.InfoS("DSGA same-owner idle Root recovery awaiting original proof", "vm_uid", r.instance.VMUID,
 			"owner_epoch", r.owner.Epoch, "outcome", progress, "source_type", idleServiceFailureType(err))
 		return true, progress, errors.Join(ErrServiceSafety, err)
@@ -161,4 +201,61 @@ func (w *PGWorker) advanceIdleRootRecovery(ctx context.Context) (bool, pgexec.Pr
 	klog.InfoS("DSGA same-owner idle Root recovery evaluated", "vm_uid", r.instance.VMUID,
 		"owner_epoch", r.owner.Epoch, "outcome", progress)
 	return true, progress, nil
+}
+
+// idleRecoveryAttempt exists only during this serialized call. Neither a
+// historical diagnostic nor a later journal read can restore write authority.
+type idleRecoveryAttempt struct {
+	selection *idleRootRecovery
+	retryRead bool
+}
+
+type idleRecoveryAuditKey struct{}
+
+func (w *PGWorker) idleSelectionCurrent(r *idleRootRecovery, s *journal.Snapshot) bool {
+	policy, ok := w.currentIdleRecoveryPolicy()
+	if !ok || r.policy != policy || !time.Now().Before(r.deadline) ||
+		!s.Dispatchable() || w.session.Actor() != r.owner || !r.matches(s.State()) ||
+		w.client.AdmissionPolicy() != control.AdmissionPolicyEnforcedBudget ||
+		w.resourceOwner == nil || w.client.Pending() != nil || w.client.PendingLFCAllocation() != nil ||
+		w.resourceOwner.client.Pending() != nil {
+		return false
+	}
+	open, close := w.client.PendingAdmission()
+	return open == nil && close == nil
+}
+
+func retryIdleRootAudit(ctx context.Context, stage string, err error) bool {
+	if ctx.Err() != nil || (stage != "root_state_read" && stage != "root_process_read") {
+		return false
+	}
+	if transientIdleRootResponse(stage, err) {
+		return true
+	}
+	// This is a direct GET failure inside an already selected closed service.
+	// A transport failure alone still cannot nominate a new closure.
+	e, ok := err.(*resourceguard.ClientError)
+	return ok && e != nil && e.Code == "transport_unconfirmed"
+}
+
+// Fresh read before the first intent. Do not mutate the policy while the
+// serialized recovery is in progress or reuse the periodic selection cache.
+func (w *PGWorker) confirmIdleRuntime(ctx context.Context, r *idleRootRecovery) bool {
+	if ctx.Err() != nil || r == nil || w.suspensionOperation != "" {
+		return false
+	}
+	st := w.runtimeStatus
+	if w.runtimeReader == nil {
+		return st == nil && r.policy.generation == 0 && r.policy.digest == ""
+	}
+	if st == nil || st.State != "applied" || st.DesiredGeneration != st.AppliedGeneration ||
+		st.DesiredSHA256 != st.AppliedSHA256 || st.AppliedGeneration != r.policy.generation ||
+		st.AppliedSHA256 != r.policy.digest || w.session == nil {
+		return false
+	}
+	selected, err := w.runtimeReader(ctx)
+	return err == nil && ctx.Err() == nil && selected != nil && selected.Validate() == nil &&
+		selected.Namespace == w.session.binding.Namespace && selected.Name == w.session.binding.Name &&
+		selected.Incarnation == w.session.binding.Incarnation && selected.Instance == r.instance &&
+		selected.SuspensionOperation == "" && selected.Generation == r.policy.generation && selected.Digest() == r.policy.digest
 }

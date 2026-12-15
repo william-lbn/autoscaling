@@ -46,7 +46,7 @@ func attachIdleCachePolicy(t *testing.T, worker *PGWorker) {
 		Policy: policy.CacheConfig{
 			Targets:               []policy.CacheTarget{{ID: "cold", SharedBuffers: 128}, {ID: "warm", SharedBuffers: 512, LFCLimitBytes: 32 << 20}},
 			Edges:                 []policy.CacheEdge{{From: "cold", To: "warm"}, {From: "warm", To: "cold"}},
-			SampleIntervalSeconds: 2, MaximumSampleGapSeconds: 90, GrowWindowSeconds: 4, ShrinkWindowSeconds: 100, CooldownSeconds: 7, UseLimitPermille: 800, NormalGuardPermille: 900,
+			SampleIntervalSeconds: 10, MaximumSampleGapSeconds: 30, GrowWindowSeconds: 30, ShrinkWindowSeconds: 180, CooldownSeconds: 60, UseLimitPermille: 800, NormalGuardPermille: 900,
 		}}
 	require.NoError(t, config.Validate())
 	engine, err := policy.NewCache(config.Policy)
@@ -62,8 +62,8 @@ func TestIdleCacheRecoveryRequiresOriginalPolicy(t *testing.T) {
 	attachIdleCachePolicy(t, w)
 	orig, ok := w.currentIdleRecoveryPolicy()
 	require.True(t, ok)
-	require.Equal(t, 2*time.Second, orig.interval)
-	require.Equal(t, 90*time.Second, orig.gap)
+	require.Equal(t, 10*time.Second, orig.interval)
+	require.Equal(t, 30*time.Second, orig.gap)
 	for name, mutate := range map[string]func(*PGWorker){
 		"pending":     func(w *PGWorker) { w.cacheAutomatic.pending = &cachePolicyProposal{} },
 		"suspend":     func(w *PGWorker) { w.suspensionOperation = "suspend" },
@@ -92,6 +92,7 @@ func verifyAutomaticIdleRootRecovery(t *testing.T, cacheOnly bool, ctx context.C
 	httpStatus := http.StatusServiceUnavailable
 	if cacheOnly {
 		attachIdleCachePolicy(t, worker)
+		prepareIdleUnknown(t, worker)
 		require.Nil(t, worker.automatic)
 		httpStatus = http.StatusBadGateway
 	} else {
@@ -113,6 +114,14 @@ func verifyAutomaticIdleRootRecovery(t *testing.T, cacheOnly bool, ctx context.C
 	root.idleReadFailures = 20
 	root.mu.Unlock()
 
+	clockCase := t.Name() == "TestAdvanceIdleClosureClock"
+	if clockCase {
+		api.mu.Lock()
+		api.observedVMPatchAt = time.Time{}
+		api.observeNextVMPatch = true
+		api.mu.Unlock()
+	}
+	beforeAdvance := time.Now()
 	progress, err := worker.Advance(ctx)
 	diagnostic := worker.diagnosticTick(progress, err)
 	require.NoError(t, err)
@@ -129,20 +138,181 @@ func verifyAutomaticIdleRootRecovery(t *testing.T, cacheOnly bool, ctx context.C
 	require.False(t, pg.shared().Observed.AdmissionOpen)
 	require.NotNil(t, worker.idleRootRecovery)
 	require.True(t, worker.idleRootRecovery.matches(closed.State()))
+	if clockCase {
+		api.mu.Lock()
+		committedAt := api.observedVMPatchAt
+		api.mu.Unlock()
+		require.False(t, committedAt.IsZero())
+		r := worker.idleRootRecovery
+		start := r.nextRead.Add(-r.policy.interval)
+		require.False(t, start.Before(beforeAdvance))
+		require.False(t, start.After(committedAt), "clock must include CAS response latency")
+		require.True(t, r.deadline.Equal(start.Add(min(r.policy.gap, r.policy.request))))
+		require.True(t, r.completionDeadline.Equal(start.Add(r.policy.request)))
+		for _, duration := range []time.Duration{r.policy.interval, r.policy.gap, r.policy.request} {
+			end, ok := idleRootRecoveryReadDeadline(start, start.Add(duration), r.policy)
+			require.Equal(t, r.deadline, end)
+			require.Equal(t, duration < min(r.policy.gap, r.policy.request), ok)
+		}
+		_, exact := idleRootRecoveryReadDeadline(start, r.deadline, r.policy)
+		require.False(t, exact)
+		_, justBefore := idleRootRecoveryReadDeadline(start, r.deadline.Add(-time.Nanosecond), r.policy)
+		require.True(t, justBefore)
+		t.Log("closure clock bounded by first VM mutation")
+	}
 
-	root.mu.Lock()
-	root.idleReadStatus, root.idleReadFailures = 0, 0
-	root.mu.Unlock()
 	pg.mu.Lock()
 	pg.reopenFixture = &serviceReopenPG{mode: "normal", api: api, root: root}
 	pg.mu.Unlock()
-	timer := time.NewTimer(time.Until(worker.idleRootRecovery.nextRead))
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		require.NoError(t, ctx.Err())
-	case <-timer.C:
+	root.mu.Lock()
+	root.idleReadStatus, root.idleReadFailures = 0, 0
+	if cacheOnly {
+		root.idleReadStatus, root.idleReadFailures = http.StatusBadGateway, 1
+		if t.Name() == "TestJointIdleProcessRetry" {
+			root.idleReadPath = "/dsg/v1/resource/process"
+		}
 	}
+	stateReads, processReads := root.idleStateReads, root.idleProcessReads
+	fences, cancellations := root.rootFencePosts, root.cancellations
+	root.mu.Unlock()
+	if cacheOnly {
+		// The first formal source audit still sees a 502. It may only
+		// schedule another read under the original choice and both deadlines.
+		selected := worker.idleRootRecovery
+		original := *selected
+		require.Equal(t, 20*time.Second, original.deadline.Sub(original.nextRead))
+		require.Equal(t, 90*time.Second, original.completionDeadline.Sub(original.deadline))
+		closedPG := pg.shared().Observed
+		closedPosts, _, closedResizes := pg.counts()
+		selected.nextRead = time.Now().Add(-time.Nanosecond)
+		started := time.Now()
+		progress, err = worker.Advance(ctx)
+		require.ErrorIs(t, err, ErrServiceSafety)
+		require.Equal(t, pgexec.AwaitingFact, progress)
+		require.Same(t, selected, worker.idleRootRecovery)
+		require.Equal(t, original.selector, selected.selector)
+		require.Equal(t, original.owner, selected.owner)
+		require.Equal(t, original.instance, selected.instance)
+		require.True(t, original.policy == selected.policy)
+		require.Equal(t, original.deadline, selected.deadline)
+		require.Equal(t, original.completionDeadline, selected.completionDeadline)
+		require.False(t, selected.nextRead.Before(started.Add(10*time.Second)))
+		waiting, loadErr := store.Load(ctx)
+		require.NoError(t, loadErr)
+		require.Equal(t, closed.ResourceVersion(), waiting.ResourceVersion())
+		require.Equal(t, closed.State(), waiting.State())
+		require.Equal(t, closedPG, pg.shared().Observed)
+		posts, _, resizes := pg.counts()
+		require.Equal(t, closedPosts, posts)
+		require.Equal(t, closedResizes, resizes)
+		pg.mu.Lock()
+		openWrites, closeWrites, renewWrites := pg.reopenFixture.posts, pg.reopenFixture.closes, pg.leaseRenewals
+		pg.mu.Unlock()
+		require.Zero(t, openWrites)
+		require.Zero(t, closeWrites)
+		require.Zero(t, renewWrites)
+		root.mu.Lock()
+		failedReads, failedProcesses := root.idleStateReads, root.idleProcessReads
+		writes, changedFloor, cancelled := root.posts, root.rootFencePosts, root.cancellations
+		root.mu.Unlock()
+		require.Equal(t, stateReads+1, failedReads)
+		if t.Name() == "TestJointIdleProcessRetry" {
+			require.Equal(t, processReads+1, failedProcesses)
+			processReads = failedProcesses
+		} else {
+			require.Equal(t, processReads, failedProcesses)
+		}
+		require.Equal(t, rootPosts, writes)
+		require.Equal(t, fences, changedFloor)
+		require.Equal(t, cancellations, cancelled)
+		stateReads = failedReads
+		if exerciseIdleUnknown(t, ctx, api, store, worker, pg, root, closed) {
+			return
+		}
+		if t.Name() == "TestAdvanceIdleExpired" || t.Name() == "TestAdvanceIdleSuspend" {
+			selected.nextRead = time.Now().Add(-time.Second)
+			if t.Name() == "TestAdvanceIdleExpired" {
+				selected.deadline = time.Now().Add(-time.Nanosecond)
+				require.True(t, time.Now().Before(selected.completionDeadline))
+			} else {
+				worker.suspensionOperation = "op_suspend"
+			}
+			outcome, advanceErr := worker.Advance(ctx)
+			require.ErrorIs(t, advanceErr, ErrServiceSafety)
+			if t.Name() == "TestAdvanceIdleExpired" {
+				require.Equal(t, pgexec.AwaitingFact, outcome)
+			} else {
+				if outcome == pgexec.Reconciled {
+					require.NotNil(t, worker.suspensionDrain)
+				} else {
+					require.Equal(t, pgexec.AwaitingFact, outcome)
+					var suspensionErr *SuspensionSourceError
+					require.ErrorAs(t, advanceErr, &suspensionErr)
+					require.Contains(t, []string{"native_drain", "drain_validation"}, suspensionErr.Stage)
+				}
+				t.Log("Advance authenticated suspension reached drain")
+			}
+			require.Nil(t, worker.idleRootRecovery)
+			latest, readErr := store.Load(ctx)
+			require.NoError(t, readErr)
+			require.Equal(t, closed.ResourceVersion(), latest.ResourceVersion())
+			require.Equal(t, closed.State(), latest.State())
+			require.Equal(t, closedPG, pg.shared().Observed)
+			pg.mu.Lock()
+			no, nc, nr := pg.reopenFixture.posts, pg.reopenFixture.closes, pg.leaseRenewals
+			pg.mu.Unlock()
+			require.Zero(t, no)
+			require.Zero(t, nc)
+			require.Zero(t, nr)
+			root.mu.Lock()
+			ns, np := root.idleStateReads, root.idleProcessReads
+			wp, wf, wc := root.posts, root.rootFencePosts, root.cancellations
+			root.mu.Unlock()
+			require.Equal(t, failedReads, ns)
+			require.Equal(t, failedProcesses, np)
+			require.Equal(t, rootPosts, wp)
+			require.Equal(t, fences, wf)
+			require.Equal(t, cancellations, wc)
+			t.Log("Advance retained original closed state without reopen")
+			return
+		}
+		// 只推进原自动选择，避免普通轮询在断言前消费待核事实。
+		if t.Name() == "TestJointIdleDeadline" || t.Name() == "TestJointIdleSuspension" {
+			selected.nextRead = time.Now().Add(-time.Second)
+			if t.Name() == "TestJointIdleDeadline" {
+				selected.deadline = time.Now().Add(-time.Nanosecond)
+				require.True(t, time.Now().Before(selected.completionDeadline))
+			} else {
+				worker.suspensionOperation = "op_suspend"
+			}
+			handled, outcome, advanceErr := worker.advanceIdleRootRecovery(ctx)
+			require.NoError(t, advanceErr)
+			require.False(t, handled)
+			require.Equal(t, pgexec.AwaitingFact, outcome)
+			require.Nil(t, worker.idleRootRecovery)
+			latest, readErr := store.Load(ctx)
+			require.NoError(t, readErr)
+			require.Equal(t, closed.ResourceVersion(), latest.ResourceVersion())
+			require.Equal(t, closed.State(), latest.State())
+			require.Equal(t, closedPG, pg.shared().Observed)
+			root.mu.Lock()
+			ns, np, nw, nf := root.idleStateReads, root.idleProcessReads, root.posts, root.rootFencePosts
+			root.mu.Unlock()
+			require.Equal(t, failedReads, ns)
+			require.Equal(t, failedProcesses, np)
+			require.Equal(t, rootPosts, nw)
+			require.Equal(t, fences, nf)
+			pg.mu.Lock()
+			no, nc, nr := pg.reopenFixture.posts, pg.reopenFixture.closes, pg.leaseRenewals
+			pg.mu.Unlock()
+			require.Zero(t, no)
+			require.Zero(t, nc)
+			require.Zero(t, nr)
+			t.Log("joint guard stopped before reads and writes")
+			return
+		}
+	}
+	worker.idleRootRecovery.nextRead = time.Now().Add(-time.Nanosecond)
 	progress, err = worker.Advance(ctx)
 	require.NoError(t, err)
 	require.Equal(t, pgexec.Recorded, progress)
@@ -171,8 +341,14 @@ func verifyAutomaticIdleRootRecovery(t *testing.T, cacheOnly bool, ctx context.C
 	require.Zero(t, renewals)
 	root.mu.Lock()
 	laterRootPosts := root.posts
+	laterStateReads, laterProcessReads := root.idleStateReads, root.idleProcessReads
 	root.mu.Unlock()
 	require.Equal(t, rootPosts, laterRootPosts)
+	if cacheOnly {
+		// Before intent CAS, before setter, after setter, before completion CAS.
+		require.Equal(t, 4, laterStateReads-stateReads)
+		require.Equal(t, 4, laterProcessReads-processReads)
+	}
 	t.Logf("Root %d exhausted the original read window; one native reopen restored the same permanent budget, Owner and PG boot", httpStatus)
 }
 
@@ -342,4 +518,28 @@ func verifyOpenBudgetTakeover(t *testing.T, ctx context.Context, drift bool, f *
 	gatePosts, _, resizePosts := pg.counts()
 	require.Equal(t, posts, gatePosts)
 	require.Equal(t, resizes, resizePosts)
+}
+
+func TestJointIdleProcessRetry(t *testing.T) {
+	productionInitialService(t, "enforced-budget-recovery-cache-idle-root")
+}
+
+func TestJointIdleDeadline(t *testing.T) {
+	productionInitialService(t, "enforced-budget-recovery-cache-idle-root")
+}
+
+func TestJointIdleSuspension(t *testing.T) {
+	productionInitialService(t, "enforced-budget-recovery-cache-idle-root")
+}
+
+func TestAdvanceIdleClosureClock(t *testing.T) {
+	productionInitialService(t, "enforced-budget-recovery-cache-idle-root")
+}
+
+func TestAdvanceIdleExpired(t *testing.T) {
+	productionInitialService(t, "enforced-budget-recovery-cache-idle-root")
+}
+
+func TestAdvanceIdleSuspend(t *testing.T) {
+	productionInitialService(t, "enforced-budget-recovery-cache-idle-root")
 }

@@ -42,6 +42,10 @@ func (g *Guard) ReplayNormalSplitTopology(ctx context.Context) (NormalSplitTopol
 	return g.normalSplit(ctx, in, normalSplitReplay)
 }
 func (g *Guard) normalSplitRuntimeInputs(ctx context.Context) (normalSplitInputs, error) {
+	return g.normalSplitInputsWithOrigin(ctx, g.ObservePhysicalKernelOrigin)
+}
+
+func (g *Guard) normalSplitInputsWithOrigin(ctx context.Context, observe func(context.Context) (PhysicalKernelOrigin, error)) (normalSplitInputs, error) {
 	var in normalSplitInputs
 	if os.Getuid() != 0 || os.Geteuid() != 0 {
 		return in, fmt.Errorf("split topology requires real root")
@@ -95,7 +99,7 @@ func (g *Guard) normalSplitRuntimeInputs(ctx context.Context) (normalSplitInputs
 	if policy.RuntimeDocumentSHA256 != physicalDigest(runtimeRaw) {
 		return in, fmt.Errorf("split runtime exact bytes differ")
 	}
-	origin, err := g.ObservePhysicalKernelOrigin(ctx)
+	origin, err := observe(ctx)
 	if err != nil {
 		return in, err
 	}

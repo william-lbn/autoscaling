@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/budget"
@@ -520,13 +521,16 @@ func (w *PGWorker) advanceServiceSafetySelected(ctx context.Context, replay stri
 		return true, pgexec.AwaitingFact, ErrServiceSafety
 	}
 	request := control.AdmissionRequest{ProtocolVersion: 1, Instance: instance, IssuerEpoch: epoch, Revision: pg.AdmissionRevision + 1, ExpectedCapacityGeneration: pg.CapacityGeneration, Open: false, BudgetCommitmentID: budgetID}
+	// The closure CAS may complete well before its acknowledgement arrives.
+	// Count that time even if the original request needed a read-back.
+	closeStarted := time.Now()
 	s, dispatch, err := w.session.store.StartServiceClosure(ctx, s, m.Owner, request)
 	if err != nil {
 		// 旧预算若缺新格式所需的原Runner来源，不能投影补造后升级。
 		// 仍保留原owner与异常事实等待恢复，不将一次拒绝变成反复换主。
 		return true, pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)
 	}
-	w.rememberIdleRootRecovery(s.State(), idleRootFailure)
+	w.rememberIdleRootRecovery(s.State(), idleRootFailure, closeStarted)
 	fact, err := w.client.SetAdmission(ctx, dispatch.Request)
 	if err != nil || !fact.Confirms() {
 		return true, pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)

@@ -243,6 +243,11 @@ func (g *Guard) withRecord(ctx context.Context, fn func(*record, *lockedState) e
 	if err != nil {
 		return err
 	}
+	return g.withLockedRecord(s, id, fn)
+}
+
+// 两个入口都在原锁内重新取得内核身份，再重读本次磁盘记录。
+func (g *Guard) withLockedRecord(s *lockedState, id Identity, fn func(*record, *lockedState) error) error {
 	if id.VMUID != g.config.VMUID || id.ComputeInstanceID != g.config.ComputeInstanceID || g.config.SystemCgroup != (id.SystemCgroupInode != 0) {
 		return fmt.Errorf("resource config binding differs")
 	}

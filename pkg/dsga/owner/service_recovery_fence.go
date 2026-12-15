@@ -81,6 +81,10 @@ func (w *PGWorker) observeServiceAdmission(ctx context.Context) (control.Service
 // 明确选择已结清的原关闭后，才允许推进同 boot 的 PG 单调写者下界。
 // Fence 不改准入和容量，不重放未知动作。等待旧操作或丢失回复均停在原记录。
 func (w *PGWorker) fenceClosedBudget(ctx context.Context, s *journal.Snapshot, closed control.AdmissionRequest) error {
+	return w.checkClosedBudget(ctx, s, closed, true)
+}
+
+func (w *PGWorker) checkClosedBudget(ctx context.Context, s *journal.Snapshot, closed control.AdmissionRequest, allowFence bool) error {
 	instance, epoch := w.Binding()
 	if closed.Instance != instance || closed.Open || !s.Dispatchable() || s.State().Owner != w.session.Actor() {
 		return ErrServiceSafety
@@ -95,6 +99,10 @@ func (w *PGWorker) fenceClosedBudget(ctx context.Context, s *journal.Snapshot, c
 	}
 	if pg.IssuerFloorEpoch == epoch {
 		return w.checkReopenSnapshot(ctx, s)
+	}
+	// Automatic recovery is read-only until its original reopen CAS.
+	if !allowFence {
+		return ErrServiceSafety
 	}
 	if err := w.checkReopenSnapshot(ctx, s); err != nil {
 		return err

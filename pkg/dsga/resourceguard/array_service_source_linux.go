@@ -75,48 +75,62 @@ func arrayAuthorityRuntimeProtocol(sealed SourceConfig) (uint32, error) {
 	return deriveArrayAuthorityRuntimeProtocol(raw, sealed)
 }
 func deriveArrayAuthorityRuntimeProtocol(raw []byte, sealed SourceConfig) (uint32, error) {
+	verified, err := deriveArrayAuthorityRuntime(raw, sealed)
+	return verified.protocol, err
+}
+
+// 仅保留本次原始字节派生的策略。每次布局核验仍独立重读 ISO、封存文件、
+// 原生闭包、启动参数、历史记录和实时 cgroup。
+type arrayAuthorityRuntime struct {
+	protocol uint32
+	split    NormalSplitTopologyPolicy
+	splitRaw []byte
+}
+
+func deriveArrayAuthorityRuntime(raw []byte, sealed SourceConfig) (arrayAuthorityRuntime, error) {
+	var zero arrayAuthorityRuntime
 	var doc RuntimeDocument
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return 0, err
+		return zero, err
 	}
 	actual, err := doc.Source()
 	if err != nil || !reflect.DeepEqual(actual, sealed) {
-		return 0, fmt.Errorf("array capability original runtime/source mismatch")
+		return zero, fmt.Errorf("array capability original runtime/source mismatch")
 	}
 	assets, err := RenderRuntimePolicyAssets(raw)
 	if err != nil {
-		return 0, err
+		return zero, err
 	}
 	if doc.ProtocolVersion == 1 {
-		return 0, nil
+		return zero, nil
 	}
 	// 前缀尚未到native的Runtime不启用该阶段，但不得把已声明helper的坏组静默降级。
 	native, exists := assets["dsga-native-birth.json"]
 	if !exists {
-		return 0, nil
+		return zero, nil
 	}
 	var policy nativeBirthPolicy
 	if err = json.Unmarshal(native, &policy); err != nil {
-		return 0, err
+		return zero, err
 	}
 	if policy.ArrayHelperProtocolVersion == 0 {
-		return 0, nil
+		return zero, nil
 	}
 	if err = validateNativeArrayHelperPolicy(policy, true); err != nil {
-		return 0, err
+		return zero, err
 	}
 	// v3还渲染public Compute配置。按策略名称核原前缀，public不计入数组能力来源。
 	for _, name := range runtimePolicyAssetOrder {
 		if len(assets[name]) == 0 {
-			return 0, fmt.Errorf("array capability original policy %q missing", name)
+			return zero, fmt.Errorf("array capability original policy %q missing", name)
 		}
 	}
 	if policy.ResourceSourceSHA256 != doc.SourceSHA256 || policy.RuntimeDocumentSHA256 != physicalDigest(raw) {
-		return 0, fmt.Errorf("array capability full original topology/native binding incomplete")
+		return zero, fmt.Errorf("array capability full original topology/native binding incomplete")
 	}
 	split, err := runtimeSplitTopologyPolicy(assets["dsga-normal-split.json"], raw, doc, sealed)
 	if err != nil {
-		return 0, err
+		return zero, err
 	}
 	initialBytes := uint64(0)
 	for _, element := range policy.ElementBytes {
@@ -125,11 +139,11 @@ func deriveArrayAuthorityRuntimeProtocol(raw []byte, sealed SourceConfig) (uint3
 	if !policy.ArrayProvider.empty() {
 		initialBytes = 0
 		if err := policy.ArrayProvider.validateBudget(policy.StartupBuffers, policy.ElementBytes, sealed.Limits); err != nil {
-			return 0, err
+			return zero, err
 		}
 	}
 	if uint64(policy.ArrayHelperReserveBytes) > uint64(split.InitialArraysMemoryMaxBytes) || initialBytes > uint64(split.InitialArraysMemoryMaxBytes-policy.ArrayHelperReserveBytes) {
-		return 0, fmt.Errorf("original arrays cap lacks startup and fixed helper reserve")
+		return zero, fmt.Errorf("original arrays cap lacks startup and fixed helper reserve")
 	}
-	return 1, nil
+	return arrayAuthorityRuntime{protocol: 1, split: split, splitRaw: assets["dsga-normal-split.json"]}, nil
 }

@@ -33,22 +33,25 @@ import (
 // 仅本机HTTP/RFC6902和Lease UID/RV语义夹具，不是apiserver/etcd、真实RBAC或
 // VM许可。选主循环使用锁定版本的生产client-go，journal走真实生成clientset。
 type ownerAPI struct {
-	mu                 sync.Mutex
-	vm                 *vmv1.VirtualMachine
-	lease              *coordination.Lease
-	hostCoord          coordclient.CoordinationV1Interface
-	p1HostStop         func()
-	p1HostLeaseReadUID types.UID
-	vmVersion          int
-	leaseVersion       int
-	denyLeaseWrites    bool
-	denyLeaseHolder    string
-	loseJournalReply   bool
-	loseLeaseReply     bool
-	calls              int
-	config             *rest.Config
-	blockVMGet         bool
-	blockVMGetStarted  chan<- struct{}
+	abortIdleStartReply bool
+	observeNextVMPatch  bool
+	observedVMPatchAt   time.Time
+	mu                  sync.Mutex
+	vm                  *vmv1.VirtualMachine
+	lease               *coordination.Lease
+	hostCoord           coordclient.CoordinationV1Interface
+	p1HostStop          func()
+	p1HostLeaseReadUID  types.UID
+	vmVersion           int
+	leaseVersion        int
+	denyLeaseWrites     bool
+	denyLeaseHolder     string
+	loseJournalReply    bool
+	loseLeaseReply      bool
+	calls               int
+	config              *rest.Config
+	blockVMGet          bool
+	blockVMGetStarted   chan<- struct{}
 }
 
 func binding() journal.Binding {
@@ -188,6 +191,14 @@ func (api *ownerAPI) serve(w http.ResponseWriter, r *http.Request) {
 		api.vmVersion++
 		next.ResourceVersion = "vm-rv-" + strconv.Itoa(api.vmVersion)
 		api.vm = &next
+		if api.abortIdleStartReply {
+			api.abortIdleStartReply = false
+			panic(http.ErrAbortHandler)
+		}
+		if api.observeNextVMPatch {
+			api.observedVMPatchAt = time.Now()
+			api.observeNextVMPatch = false
+		}
 		if api.loseJournalReply {
 			api.loseJournalReply = false
 			status(w, http.StatusServiceUnavailable)

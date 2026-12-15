@@ -16,7 +16,11 @@ import (
 // 先审 Root/出生/完整预算/资格/Runner，再固定当前有效原生期限；取得
 // UID/RV 写前确认后必须再次审计，不能把第一次通过当成发送时的许可。
 // 本入口只完成新原生开放，业务解锁仍须独立后继完成及生命周期归档。
-func (w *PGWorker) reopenService(ctx context.Context, selector string) (progress pgexec.Progress, resultErr error) {
+func (w *PGWorker) reopenService(ctx context.Context, selector string) (pgexec.Progress, error) {
+	return w.reopenServiceSelected(ctx, ctx, selector, nil)
+}
+
+func (w *PGWorker) reopenServiceSelected(ctx, completionCtx context.Context, selector string, attempt *idleRecoveryAttempt) (progress pgexec.Progress, resultErr error) {
 	stage, started := "load", time.Now()
 	defer func() { recordServiceReopenCheck(stage, started, resultErr) }()
 	s, err := w.session.store.Load(ctx)
@@ -34,9 +38,16 @@ func (w *PGWorker) reopenService(ctx context.Context, selector string) (progress
 		return pgexec.AwaitingFact, fmt.Errorf("reopen requires latest complete closure selector")
 	}
 	stage = "finalization"
-	s, err = w.ensureServiceFinalization(ctx, s, selector)
-	if err != nil {
-		return pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)
+	if attempt != nil {
+		// This automatic path has no Active operation to finalize.
+		if !w.idleSelectionCurrent(attempt.selection, s) {
+			return pgexec.AwaitingFact, ErrServiceSafety
+		}
+	} else {
+		s, err = w.ensureServiceFinalization(ctx, s, selector)
+		if err != nil {
+			return pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)
+		}
 	}
 	stage = "stable_model"
 	if stableErr := s.State().CheckStableServiceRecovery(); stableErr != nil {
@@ -46,7 +57,11 @@ func (w *PGWorker) reopenService(ctx context.Context, selector string) (progress
 	}
 	m = s.State()
 	stage = "source_audit"
-	if err := w.inspectServiceRecovery(ctx, s); err != nil {
+	auditCtx := ctx
+	if attempt != nil {
+		auditCtx = context.WithValue(ctx, idleRecoveryAuditKey{}, attempt)
+	}
+	if err := w.inspectServiceRecovery(auditCtx, s); err != nil {
 		return pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)
 	}
 	stage = "native_observe"
@@ -54,11 +69,18 @@ func (w *PGWorker) reopenService(ctx context.Context, selector string) (progress
 	if err != nil {
 		return pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)
 	}
+	stage = "runtime_selection"
+	if attempt != nil && !w.confirmIdleRuntime(ctx, attempt.selection) {
+		return pgexec.AwaitingFact, ErrServiceSafety
+	}
 	stage = "snapshot_check"
 	if err := w.checkReopenSnapshot(ctx, s); err != nil {
 		return pgexec.AwaitingFact, err
 	}
 	stage = "store_start"
+	if attempt != nil && (ctx.Err() != nil || !w.idleSelectionCurrent(attempt.selection, s)) {
+		return pgexec.AwaitingFact, ErrServiceSafety
+	}
 	s, _, err = w.session.store.StartServiceReopenObserved(ctx, s, m.Owner, selector, before)
 	if err != nil {
 		// 即使服务端已写入而回复丢失，这里也没有派发票据。原 WAL
@@ -66,7 +88,7 @@ func (w *PGWorker) reopenService(ctx context.Context, selector string) (progress
 		return pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)
 	}
 	stage = "send"
-	return w.sendServiceReopen(ctx, s)
+	return w.sendServiceReopen(completionCtx, s)
 }
 
 func (w *PGWorker) reopenSourcesAvailable() bool {

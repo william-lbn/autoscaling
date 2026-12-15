@@ -3,7 +3,9 @@
 package resourceguard
 
 import (
+	"bytes"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -69,8 +71,36 @@ func TestArrayAuthorityCapabilityDerivedFromOriginalRuntimeAndHelperABI(t *testi
 			if err != nil || got != want {
 				t.Fatal(got, want, err)
 			}
+			verified, err := deriveArrayAuthorityRuntime(raw, source)
+			if err != nil || verified.protocol != want {
+				t.Fatal(verified.protocol, want, err)
+			}
+			if want == 0 {
+				if verified.splitRaw != nil || !reflect.DeepEqual(verified.split, NormalSplitTopologyPolicy{}) {
+					t.Fatal("disabled helper exposed split policy")
+				}
+			} else {
+				// 原布局读者独立二次渲染的结果必须与同次能力核验完全一致。
+				assets, err := RenderRuntimePolicyAssets(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				expected := assets["dsga-normal-split.json"]
+				policy, err := runtimeSplitTopologyPolicy(expected, raw, doc, source)
+				if err != nil || len(expected) == 0 || !bytes.Equal(verified.splitRaw, expected) || !reflect.DeepEqual(verified.split, policy) {
+					t.Fatal("split differs from independent render", err)
+				}
+				verified.splitRaw[0] ^= 1
+				next, err := deriveArrayAuthorityRuntime(raw, source)
+				if err != nil || !bytes.Equal(next.splitRaw, expected) {
+					t.Fatal("split material shared across reads", err)
+				}
+			}
 			foreign := source
 			foreign.Config.VMUID = "other"
+			if v, e := deriveArrayAuthorityRuntime(raw, foreign); e == nil || !reflect.DeepEqual(v, arrayAuthorityRuntime{}) {
+				t.Fatal("foreign source returned split material")
+			}
 			if _, err = deriveArrayAuthorityRuntimeProtocol(raw, foreign); err == nil {
 				t.Fatal("capability borrowed foreign source")
 			}

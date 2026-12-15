@@ -318,6 +318,9 @@ func (p *initialServicePG) serveReopenFixture(t *testing.T, w http.ResponseWrite
 	fact := serviceReopenNativeResponse(t, q, p.current().Observed, false)
 	if !f.setterFault {
 		switch f.mode {
+		case "abort-idle-setter":
+			f.setterFault = true
+			panic(http.ErrAbortHandler)
 		case "source-after-setter", "source-after-unknown-setter", "close-lost-start", "close-before", "close-after", "close-lost-record":
 			f.root.mu.Lock()
 			f.root.view.Actual.MemoryMaxBytes++

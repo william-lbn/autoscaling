@@ -21,8 +21,8 @@ func arraySplitKernelLayout(config Config) (NormalSplitTopologySnapshot, error) 
 	if e != nil {
 		return zero, e
 	}
-	version, e := deriveArrayAuthorityRuntimeProtocol(raw, source)
-	if e != nil || version != 1 || source.Config != config {
+	verified, e := deriveArrayAuthorityRuntime(raw, source)
+	if e != nil || verified.protocol != 1 || source.Config != config {
 		return zero, fmt.Errorf("explicit original array split source missing: %v", e)
 	}
 	if e = matchSealedFile(FixedSealedRuntimePath, raw); e != nil {
@@ -36,19 +36,7 @@ func arraySplitKernelLayout(config Config) (NormalSplitTopologySnapshot, error) 
 	if !reflect.DeepEqual(native.resource, source) {
 		return zero, fmt.Errorf("array split native/resource original source differs")
 	}
-	assets, e := RenderRuntimePolicyAssets(raw)
-	if e != nil {
-		return zero, e
-	}
-	policyRaw := assets["dsga-normal-split.json"]
-	var doc RuntimeDocument
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return zero, err
-	}
-	policy, e := runtimeSplitTopologyPolicy(policyRaw, raw, doc, source)
-	if e != nil {
-		return zero, fmt.Errorf("array split fixed policy invalid")
-	}
+	policy, policyRaw := verified.split, verified.splitRaw
 	f, e := rootFile(FixedNormalSplitTopologyPolicyPath, false)
 	if e != nil {
 		return zero, e
