@@ -8,6 +8,7 @@ import (
 	"github.com/neondatabase/autoscaling/pkg/dsga/budget"
 	"github.com/neondatabase/autoscaling/pkg/dsga/budgetclaims"
 	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
+	"reflect"
 	"time"
 )
 
@@ -82,18 +83,25 @@ func (c *Collector) CollectNormalAllocation(ctx context.Context, source budget.Q
 	original := *c
 	original.config = c.config
 	original.config.PreviousQualification = &source
-	collected, e := original.collectBase(ctx)
+	parent, bundle, proposed, e := original.gatherInputs(ctx)
 	if e != nil {
 		return zero, e
 	}
-	var parent Report
-	if e = json.Unmarshal(collected.Bundle.Report, &parent); e != nil || parent.ProtocolVersion != 2 {
+	if parent.ProtocolVersion != 2 {
 		return zero, fmt.Errorf("cache source requires original complete Host/Guest report2")
+	}
+	// Report3 proves the same full Base and additionally validates the exact
+	// cache vectors and edges. Only collapse the nested reads for identical
+	// qualifications. Keep the original independent proof for other cases.
+	if !sameAllocationBase(parent.Qualification, base) {
+		if _, e = original.confirmBase(ctx, parent, bundle, proposed); e != nil {
+			return zero, e
+		}
 	}
 	var linux struct {
 		Artifact resourceguard.GuestQualificationArtifact `json:"artifact"`
 	}
-	if e = json.Unmarshal(collected.Bundle.LinuxArtifact, &linux); e != nil || linux.Artifact.Validate() != nil || linux.Artifact.ProtocolVersion != 2 {
+	if e = json.Unmarshal(bundle.LinuxArtifact, &linux); e != nil || linux.Artifact.Validate() != nil || linux.Artifact.ProtocolVersion != 2 {
 		return zero, fmt.Errorf("original actual cache Artifact2 unavailable")
 	}
 	q, e := BuildNormalAllocationQualification(linux.Artifact, source, base, intents, edges)
@@ -106,12 +114,12 @@ func (c *Collector) CollectNormalAllocation(ctx context.Context, source budget.Q
 	if e != nil {
 		return zero, e
 	}
-	collected.Bundle.Report, e = json.Marshal(report)
+	bundle.Report, e = json.Marshal(report)
 	if e != nil {
 		return zero, e
 	}
-	collected.ProposedIssuerConfig.ReportSHA256 = SHA256(collected.Bundle.Report)
-	inspector, e := New(c.core, c.coord, c.vm, c.root, collected.ProposedIssuerConfig)
+	proposed.ReportSHA256 = SHA256(bundle.Report)
+	inspector, e := New(c.core, c.coord, c.vm, c.root, proposed)
 	if e != nil {
 		return zero, e
 	}
@@ -127,9 +135,15 @@ func (c *Collector) CollectNormalAllocation(ctx context.Context, source budget.Q
 		return zero, &collectionFailure{"cache_capture_drift", fmt.Errorf("original cache/Host/Owner source changed")}
 	}
 	_, view, e := c.root.Read(ctx, c.config.Binding)
-	if e != nil || view.GuestQualification == nil || view.GuestQualificationUnavailable != nil || view.GuestQualification.MatchView(view) != nil || !sameGuestArtifact(linux.Artifact, *view.GuestQualification) {
+	if e != nil {
+		return zero, &collectionFailure{"cache_final_source", e}
+	}
+	if view.GuestQualification == nil || view.GuestQualificationUnavailable != nil || view.GuestQualification.MatchView(view) != nil || !sameGuestArtifact(linux.Artifact, *view.GuestQualification) {
 		return zero, &collectionFailure{"cache_final_source", fmt.Errorf("cache source changed after complete capture")}
 	}
-	collected.SnapshotSHA256 = last
-	return collected, nil
+	return Collection{Bundle: bundle, ProposedIssuerConfig: proposed, SnapshotSHA256: last}, nil
+}
+
+func sameAllocationBase(gathered, protected budget.PlatformQualification) bool {
+	return gathered.Validate() == nil && protected.Validate() == nil && reflect.DeepEqual(gathered, protected)
 }

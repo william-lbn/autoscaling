@@ -26,6 +26,8 @@ func TestAutomaticQualificationRetriesOnlyReadOnlyCollection(t *testing.T) {
 		{"physical_outside", true, qualificationissuer.ErrOutsideBudgetBelowProof, 1},
 		{"physical_target", true, qualificationissuer.ErrTargetBudgetAboveUsableMemory, 1},
 		{"huge_physical_source", true, qualificationissuer.ErrGuestHugePhysicalSourceRequired, 1},
+		{"huge_binding_pending", true, qualificationissuer.ErrGuestHugeBindingPending, 2},
+		{"huge_binding_manual", false, qualificationissuer.ErrGuestHugeBindingPending, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			calls := 0
@@ -115,5 +117,22 @@ func TestQualificationSupplyRejectsAmbiguousOrMissingInputs(t *testing.T) {
 		if err := runCollectMode(context.Background(), filepath.Join(t.TempDir(), "missing"), "", publish); err == nil {
 			t.Fatal("missing original input reached publication")
 		}
+	}
+}
+
+func TestBindingWaitKeepsExistingDeadline(t *testing.T) {
+	if qualificationReason(qualificationissuer.ErrGuestHugeBindingPending) != "agent_original_journal_unconfirmed" {
+		t.Fatal("unrecognized job reason")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	_, err := collectQualification(ctx, func(context.Context) (qualificationissuer.Collection, error) {
+		calls++
+		cancel()
+		return qualificationissuer.Collection{}, qualificationissuer.ErrGuestHugeBindingPending
+	}, true, time.Second)
+	if calls != 1 || !errors.Is(err, qualificationissuer.ErrGuestHugeBindingPending) {
+		t.Fatal(calls, err)
 	}
 }

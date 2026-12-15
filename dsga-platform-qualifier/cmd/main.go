@@ -268,6 +268,8 @@ func qualificationReason(err error) string {
 		reason = "target_budget_above_usable_memory"
 	case errors.Is(err, qualificationissuer.ErrGuestHugeHostSourceRequired):
 		reason = "guest_huge_host_source_required"
+	case errors.Is(err, qualificationissuer.ErrGuestHugeBindingPending):
+		reason = "agent_original_journal_unconfirmed"
 	case errors.Is(err, qualificationissuer.ErrGuestHugePhysicalSourceRequired):
 		reason = "guest_huge_physical_source_required"
 	case errors.Is(err, context.DeadlineExceeded):

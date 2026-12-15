@@ -252,15 +252,29 @@ func (c *Collector) collectBase(ctx context.Context) (Collection, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(c.config.TimeoutSeconds)*time.Second)
 	defer cancel()
+	report, bundle, proposed, e := c.gatherInputs(ctx)
+	if e != nil {
+		return zero, e
+	}
+	return c.confirmBase(ctx, report, bundle, proposed)
+}
+
+// gatherInputs reads fresh sources. Its output is not a verified Collection.
+func (c *Collector) gatherInputs(ctx context.Context) (Report, Bundle, Config, error) {
 	report, bundle, e := c.gather(ctx)
 	if e != nil {
 		var failure *collectionFailure
 		if errors.As(e, &failure) {
-			return zero, e
+			return Report{}, Bundle{}, Config{}, e
 		}
-		return zero, &collectionFailure{"gather", e}
+		return Report{}, Bundle{}, Config{}, &collectionFailure{"gather", e}
 	}
 	proposed := Config{ProtocolVersion: 1, Binding: c.config.Binding, NodeName: c.config.NodeName, NodeUID: c.config.NodeUID, ReportSHA256: SHA256(bundle.Report), ControlSocketPath: c.config.ControlSocketPath, TimeoutSeconds: c.config.TimeoutSeconds, ReportPath: filepath.Join(c.config.OutputDirectory, "report.json"), LinuxArtifactPath: filepath.Join(c.config.OutputDirectory, "linux-artifact.json"), ContinuousArtifactPath: filepath.Join(c.config.OutputDirectory, "continuous-artifact.json")}
+	return report, bundle, proposed, nil
+}
+
+func (c *Collector) confirmBase(ctx context.Context, report Report, bundle Bundle, proposed Config) (Collection, error) {
+	var zero Collection
 	inspector, e := New(c.core, c.coord, c.vm, c.root, proposed)
 	if e != nil {
 		return zero, e
@@ -331,9 +345,22 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 			view.GuestQualificationUnavailable != nil || view.GuestQualification.MatchView(view) != nil {
 			return report, bundle, &collectionFailure{"gather_guest_huge_physical", ErrGuestHugePhysicalSourceRequired}
 		}
-		pg := view.GuestQualification.GuestHugeRoot.PGBootID
-		if model.PGInstance == nil || model.PGInstance.PGBootID != pg || discovered.Instance.PGBootID != pg {
-			return report, bundle, &collectionFailure{"gather_guest_huge_root", ErrGuestHugePhysicalSourceRequired}
+		err := checkHugeBootWindow(model, discovered, *view.GuestQualification, func() (journal.Model, error) {
+			latest, err := c.vm.NeonvmV1().VirtualMachines(b.Namespace).Get(ctx, b.Name, metav1.GetOptions{})
+			if err != nil {
+				return journal.Model{}, err
+			}
+			if latest == nil || latest.UID != b.VMUID || latest.DeletionTimestamp != nil || latest.Spec.DSGABootstrap == nil || latest.Spec.DSGABootstrap.Incarnation != b.Incarnation {
+				return journal.Model{}, ErrGuestHugePhysicalSourceRequired
+			}
+			fresh, err := journal.Inspect(latest, b)
+			if err != nil {
+				return journal.Model{}, ErrGuestHugePhysicalSourceRequired
+			}
+			return fresh.State(), nil
+		})
+		if err != nil {
+			return report, bundle, &collectionFailure{"gather_guest_huge_root", err}
 		}
 	}
 	if view.GuestQualification == nil || view.GuestQualificationUnavailable != nil {
