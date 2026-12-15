@@ -12,12 +12,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-type lockedState struct{ dir, lock *os.File }
+type lockedState struct {
+	dir, lock *os.File
+	turn      *journalTurn
+}
 
 func privateRegular(fd int, mode uint32) error {
 	var stat unix.Stat_t
@@ -63,31 +65,7 @@ func lockState(ctx context.Context, path string) (*lockedState, error) {
 		s.close()
 		return nil, err
 	}
-	if ctx != nil {
-		if cost, _ := ctx.Value(rootReadCostKey{}).(*rootReadCost); cost != nil {
-			defer cost.addLock(time.Now())
-		}
-	}
-	for {
-		if err := ctx.Err(); err != nil {
-			s.close()
-			return nil, err
-		}
-		err = unix.Flock(lockfd, unix.LOCK_EX|unix.LOCK_NB)
-		if err == nil {
-			return s, nil
-		}
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
-			s.close()
-			return nil, err
-		}
-		select {
-		case <-ctx.Done():
-			s.close()
-			return nil, ctx.Err()
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
+	return s.acquire(ctx, path)
 }
 
 func (s *lockedState) close() {
@@ -97,6 +75,7 @@ func (s *lockedState) close() {
 	if s.dir != nil {
 		s.dir.Close()
 	}
+	s.turn.finish()
 }
 
 func (s *lockedState) load() (*record, error) {

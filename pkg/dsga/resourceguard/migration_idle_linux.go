@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 )
 
 type migrationIdleArrayStamp struct {
@@ -373,24 +372,5 @@ func lockMigrationIdleExisting(ctx context.Context, path string) (*lockedState, 
 		s.close()
 		return nil, e
 	}
-	for {
-		if e = ctx.Err(); e != nil {
-			s.close()
-			return nil, e
-		}
-		e = unix.Flock(lockfd, unix.LOCK_EX|unix.LOCK_NB)
-		if e == nil {
-			return s, nil
-		}
-		if !errors.Is(e, unix.EWOULDBLOCK) && !errors.Is(e, unix.EINTR) {
-			s.close()
-			return nil, e
-		}
-		select {
-		case <-ctx.Done():
-			s.close()
-			return nil, ctx.Err()
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
+	return s.acquire(ctx, path)
 }
