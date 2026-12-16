@@ -39,33 +39,89 @@ func hugeBootBinding(m journal.Model, owner localcontrol.OwnerBinding, a resourc
 	return ErrGuestHugeBindingPending
 }
 
+// Only the original, non-retriable HugeTLB rejection can carry a sub-check.
+// Never print the VM, journal values, PG identity or an upstream error.
+type hugeBootConflict string
+
+func (hugeBootConflict) Error() string { return ErrGuestHugePhysicalSourceRequired.Error() }
+func (hugeBootConflict) Unwrap() error { return ErrGuestHugePhysicalSourceRequired }
+
+// HugeBootDiagnostic returns a fixed terminal code for the collector. The
+// ordinary stage and reason are still used for classification and retries.
+func HugeBootDiagnostic(err error) string {
+	var f *collectionFailure
+	if !errors.As(err, &f) || f.stage != "gather_guest_huge_root" {
+		return ""
+	}
+	code, ok := f.cause.(hugeBootConflict)
+	if !ok {
+		return ""
+	}
+	switch code {
+	case "root_boot", "owner_instance", "owner_boot", "journal_instance", "journal_boot",
+		"binding_guard", "owner_transition", "refresh_invalid", "refresh_stale",
+		"refresh_identity", "refresh_binding":
+		return string(code)
+	}
+	return ""
+}
+
+func hugeBootCollectionFailure(detail string, err error) error {
+	if detail != "" && err == ErrGuestHugePhysicalSourceRequired {
+		err = hugeBootConflict(detail)
+	}
+	return &collectionFailure{"gather_guest_huge_root", err}
+}
+
 // Read the journal again only if discovery spanned the initial resource bind
 // or a forward owner transition. Discard the mixed observation even on success.
-func checkHugeBootWindow(m journal.Model, o localcontrol.OwnerBinding, a resourceguard.GuestQualificationArtifact, refresh func() (journal.Model, error)) error {
+func checkHugeBootWindow(m journal.Model, o localcontrol.OwnerBinding, a resourceguard.GuestQualificationArtifact, refresh func() (journal.Model, error)) (string, error) {
 	root := a.GuestHugeRoot
-	if root == nil || root.PGBootID == 0 || o.Instance.VMUID != a.Identity.VMUID || o.Instance.ComputeInstanceID != a.Identity.ComputeInstanceID ||
-		o.Instance.PGBootID != 0 && o.Instance.PGBootID != root.PGBootID ||
-		m.PGInstance != nil && (m.PGInstance.PGBootID != root.PGBootID || m.PGInstance.VMUID != a.Identity.VMUID || m.PGInstance.ComputeInstanceID != a.Identity.ComputeInstanceID) {
-		return ErrGuestHugePhysicalSourceRequired
+	switch {
+	case root == nil || root.PGBootID == 0:
+		return "root_boot", ErrGuestHugePhysicalSourceRequired
+	case o.Instance.VMUID != a.Identity.VMUID || o.Instance.ComputeInstanceID != a.Identity.ComputeInstanceID:
+		return "owner_instance", ErrGuestHugePhysicalSourceRequired
+	case o.Instance.PGBootID != 0 && o.Instance.PGBootID != root.PGBootID:
+		return "owner_boot", ErrGuestHugePhysicalSourceRequired
+	case m.PGInstance != nil && (m.PGInstance.VMUID != a.Identity.VMUID || m.PGInstance.ComputeInstanceID != a.Identity.ComputeInstanceID):
+		return "journal_instance", ErrGuestHugePhysicalSourceRequired
+	case m.PGInstance != nil && m.PGInstance.PGBootID != root.PGBootID:
+		return "journal_boot", ErrGuestHugePhysicalSourceRequired
 	}
 	if m.ResourceIdentity != nil && m.Owner.Epoch == o.OwnerEpoch {
-		return hugeBootBinding(m, o, a)
+		err := hugeBootBinding(m, o, a)
+		if err == ErrGuestHugePhysicalSourceRequired {
+			return "binding_guard", err
+		}
+		return "", err
 	}
 	if m.Incarnation != a.Incarnation || m.VMUID != a.Identity.VMUID || m.Owner.Epoch > o.OwnerEpoch ||
 		m.ResourceIdentity != nil && *m.ResourceIdentity != a.Identity || o.OwnerEpoch == 0 || o.OwnerEpoch != root.IssuerFloorEpoch {
-		return ErrGuestHugePhysicalSourceRequired
+		return "owner_transition", ErrGuestHugePhysicalSourceRequired
 	}
 	fresh, err := refresh()
-	if err != nil {
-		return err
+	if err == ErrGuestHugePhysicalSourceRequired {
+		return "refresh_invalid", err
 	}
-	if fresh.Sequence <= m.Sequence || fresh.Owner.Epoch != o.OwnerEpoch || fresh.ResourceIdentity == nil ||
-		*fresh.ResourceIdentity != a.Identity || fresh.VMUID != m.VMUID || fresh.Incarnation != m.Incarnation ||
-		m.PGInstance != nil && fresh.PGInstance == nil {
-		return ErrGuestHugePhysicalSourceRequired
+	if err != nil {
+		return "", err
+	}
+	if fresh.Sequence <= m.Sequence {
+		return "refresh_stale", ErrGuestHugePhysicalSourceRequired
+	}
+	if fresh.Owner.Epoch != o.OwnerEpoch || fresh.ResourceIdentity == nil ||
+		*fresh.ResourceIdentity != a.Identity || fresh.VMUID != m.VMUID || fresh.Incarnation != m.Incarnation {
+		return "refresh_identity", ErrGuestHugePhysicalSourceRequired
+	}
+	if m.PGInstance != nil && fresh.PGInstance == nil {
+		return "refresh_binding", ErrGuestHugePhysicalSourceRequired
 	}
 	if err = hugeBootBinding(fresh, o, a); err != nil {
-		return err
+		if err == ErrGuestHugePhysicalSourceRequired {
+			return "refresh_binding", err
+		}
+		return "", err
 	}
-	return ErrGuestHugeBindingPending
+	return "", ErrGuestHugeBindingPending
 }

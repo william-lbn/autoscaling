@@ -167,7 +167,7 @@ func NewAutoscaleEnforcerPlugin(
 	case <-time.After(timeout):
 		logger.Error("Timed out handling initial events")
 		// intentionally use separate log lines, to emit *something* if it deadlocks.
-		logger.Warn("Objects remaining to be reconciled", zap.Any("Remaining", initEvents.Remaining()))
+		logger.Warn("Objects remaining to be reconciled", zap.Any("Remaining", initEvents.PendingObjects()))
 		return nil, fmt.Errorf("timed out after %s while handling initial events", time.Since(start))
 	case <-initEvents.Done():
 		logger.Info("Handled all initial events", zap.Duration("duration", time.Since(start)))

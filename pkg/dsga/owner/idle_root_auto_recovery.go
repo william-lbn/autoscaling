@@ -21,6 +21,8 @@ type idleRootRecovery struct {
 	instance           control.Instance
 	selector           string
 	policy             idleRecoveryPolicy
+	selectedAt         time.Time
+	closeSequence      control.Uint64
 	nextRead           time.Time
 	deadline           time.Time
 	completionDeadline time.Time
@@ -133,6 +135,7 @@ func (w *PGWorker) rememberIdleRootRecovery(m journal.Model, err error, closeSta
 	// sample gap. No timer can extend the exact closed Owner's authority.
 	w.idleRootRecovery = &idleRootRecovery{
 		owner: m.Owner, instance: *m.PGInstance, selector: m.ServiceClosure.CommandSHA256,
+		selectedAt: closeStarted, closeSequence: m.ServiceClosure.StartedSequence,
 		policy: selected, nextRead: closeStarted.Add(selected.interval),
 		deadline:           deadline,
 		completionDeadline: closeStarted.Add(selected.request),
@@ -194,20 +197,27 @@ func (w *PGWorker) advanceIdleRootRecovery(ctx context.Context) (bool, pgexec.Pr
 			w.idleRootRecovery = r
 			klog.InfoS("DSGA idle Root audit deferred before reopening", "vm_uid", r.instance.VMUID, "owner_epoch", r.owner.Epoch, "remaining_ms", time.Until(r.deadline).Milliseconds())
 		}
-		klog.InfoS("DSGA same-owner idle Root recovery awaiting original proof", "vm_uid", r.instance.VMUID,
-			"owner_epoch", r.owner.Epoch, "outcome", progress, "source_type", idleServiceFailureType(err))
+		klog.InfoS("DSGA same-owner idle Root recovery awaiting original proof", append([]any{"vm_uid", r.instance.VMUID,
+			"owner_epoch", r.owner.Epoch, "outcome", progress, "source_type", idleServiceFailureType(err)}, attempt.timingFields()...)...)
 		return true, progress, errors.Join(ErrServiceSafety, err)
 	}
-	klog.InfoS("DSGA same-owner idle Root recovery evaluated", "vm_uid", r.instance.VMUID,
-		"owner_epoch", r.owner.Epoch, "outcome", progress)
+	klog.InfoS("DSGA same-owner idle Root recovery evaluated", append([]any{"vm_uid", r.instance.VMUID,
+		"owner_epoch", r.owner.Epoch, "outcome", progress}, attempt.timingFields()...)...)
 	return true, progress, nil
 }
 
 // idleRecoveryAttempt exists only during this serialized call. Neither a
 // historical diagnostic nor a later journal read can restore write authority.
 type idleRecoveryAttempt struct {
-	selection *idleRootRecovery
-	retryRead bool
+	selection      *idleRootRecovery
+	retryRead      bool
+	lifecycleStage serviceLifecycleStage
+	reopenStage    string
+
+	// Diagnostic bounds only. These never grant or extend a write.
+	intentStarted, intentConfirmed, verifiedAt time.Time
+	recordedSequence                           control.Uint64
+	readbackAccepted                           bool
 }
 
 type idleRecoveryAuditKey struct{}

@@ -128,7 +128,7 @@ func serviceReopenErrorLeaf(err error) string {
 }
 func serviceReopenDiagnosticStage(stage string) string {
 	switch stage {
-	case "load", "selection", "finalization", "stable_model", "source_audit", "native_observe", "snapshot_check", "store_start", "send", "audit_source", "audit_renew", "actual_pg_reconcile", "actual_budget", "actual_qualification":
+	case "load", "selection", "finalization", "stable_model", "source_audit", "native_observe", "runtime_selection", "snapshot_check", "store_start", "send", "audit_source", "audit_renew", "actual_pg_reconcile", "actual_budget", "actual_qualification":
 		return stage
 	default:
 		return "unclassified"

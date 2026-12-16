@@ -1,6 +1,8 @@
 package qualificationissuer
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
@@ -111,10 +113,97 @@ func TestHugeBootDiscoveryWindow(t *testing.T) {
 				reads = 0
 			}
 			calls := 0
-			err := checkHugeBootWindow(first, o, a, func() (journal.Model, error) { calls++; return last, nil })
+			_, err := checkHugeBootWindow(first, o, a, func() (journal.Model, error) { calls++; return last, nil })
 			if err != want || calls != reads {
 				t.Fatalf("err=%v reads=%d", err, calls)
 			}
 		})
+	}
+}
+
+func TestHugeBootDiagnosticPreservesBindingAndReadBudget(t *testing.T) {
+	for _, name := range []string{
+		"root_boot", "owner_instance", "owner_boot", "journal_instance", "journal_boot",
+		"binding_guard", "owner_transition", "refresh_invalid", "refresh_stale", "refresh_identity", "refresh_binding",
+		"ready", "waiting", "mixed", "api",
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := resourceguard.Identity{VMUID: "private-vm", ComputeInstanceID: "private-compute"}
+			a := resourceguard.GuestQualificationArtifact{Identity: id, Incarnation: "private-generation", GuestHugeRoot: &resourceguard.GuestHugeQualificationRoot{PGBootID: 42, IssuerFloorEpoch: 4}}
+			o := localcontrol.OwnerBinding{ProtocolVersion: 1, Instance: control.CoordinationBinding{VMUID: id.VMUID, ComputeInstanceID: id.ComputeInstanceID, PGBootID: 42}, OwnerEpoch: 4}
+			first := journal.Model{VMUID: id.VMUID, Incarnation: a.Incarnation, ResourceIdentity: &id, Sequence: 5}
+			first.Owner.Epoch = 4
+			first.PGInstance = &control.Instance{VMUID: id.VMUID, ComputeInstanceID: id.ComputeInstanceID, PGBootID: 42}
+			last := first
+			last.Sequence++
+			reads, want, code := 0, ErrGuestHugePhysicalSourceRequired, name
+			var source error
+			switch name {
+			case "root_boot":
+				a.GuestHugeRoot.PGBootID = 0
+			case "owner_instance":
+				o.Instance.ComputeInstanceID = "another"
+			case "owner_boot":
+				o.Instance.PGBootID++
+			case "journal_instance":
+				first.PGInstance.VMUID = "another"
+			case "journal_boot":
+				first.PGInstance.PGBootID++
+			case "binding_guard":
+				o.Instance.PGBootID = 0
+				first.InitialHeld = &journal.HeldInitialBudget{}
+			case "owner_transition":
+				first.Owner.Epoch++
+			case "ready":
+				want, code = nil, ""
+			case "waiting":
+				first.PGInstance = nil
+				want, code = ErrGuestHugeBindingPending, ""
+			default:
+				first.Owner.Epoch--
+				reads = 1
+				switch name {
+				case "refresh_invalid":
+					source = ErrGuestHugePhysicalSourceRequired
+				case "refresh_stale":
+					last.Sequence = first.Sequence
+				case "refresh_identity":
+					last.Incarnation = "another"
+				case "refresh_binding":
+					last.PGInstance = nil
+				case "mixed":
+					want, code = ErrGuestHugeBindingPending, ""
+				case "api":
+					source = errors.New("private API error")
+					want, code = source, ""
+				default:
+					t.Fatal("unexpected test")
+				}
+			}
+			calls := 0
+			detail, err := checkHugeBootWindow(first, o, a, func() (journal.Model, error) { calls++; return last, source })
+			if detail != code || err != want || calls != reads {
+				t.Fatalf("code=%q error=%v reads=%d", detail, err, calls)
+			}
+			if err == nil {
+				return
+			}
+			wrapped := hugeBootCollectionFailure(detail, err)
+			if !errors.Is(wrapped, want) || wrapped.Error() != want.Error() ||
+				CollectionStage(wrapped) != "gather_guest_huge_root" ||
+				HugeBootDiagnostic(fmt.Errorf("outer: %w", wrapped)) != code {
+				t.Fatal("classification or bounded detail changed")
+			}
+		})
+	}
+	for _, err := range []error{
+		hugeBootCollectionFailure("private\nvalue", ErrGuestHugePhysicalSourceRequired),
+		hugeBootCollectionFailure("owner_boot", ErrGuestHugeBindingPending),
+		&collectionFailure{"gather_guest_root", hugeBootConflict("owner_boot")},
+		hugeBootConflict("owner_boot"), ErrGuestHugePhysicalSourceRequired, nil,
+	} {
+		if HugeBootDiagnostic(err) != "" {
+			t.Fatal("unexpected detail escaped")
+		}
 	}
 }

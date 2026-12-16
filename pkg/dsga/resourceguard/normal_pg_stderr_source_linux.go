@@ -292,6 +292,54 @@ func normalPgStderrEndpoints(files [2]*os.File) (uint64, uint64, error) {
 	}
 	return objects[0].Dev, objects[0].Ino, nil
 }
+
+// Registration precedes pre-exec Begin. Keep the check and all registration
+// effects under the same resource lock. The current protocol cannot start
+// either a new server or an auxiliary process after Birth has been saved.
+func (q *normalPgStderrRegistry) withStartupRecord(ctx context.Context, register func(*record, *lockedState) error) error {
+	return q.service.guard.withRecord(ctx, func(r *record, state *lockedState) error {
+		if r.Birth != nil {
+			return errors.Join(ErrUnknown, fmt.Errorf("PG stderr registration after original Birth"))
+		}
+		return register(r, state)
+	})
+}
+
+// The resource lock and q.mu are held. An empty pipe after process exit
+// permits reclaiming an auxiliary slot only. It cannot attest PG shutdown.
+// Check the whole set before releasing any pin so a conflict preserves it.
+func (q *normalPgStderrRegistry) retireAuxiliaryLocked(state *lockedState) error {
+	if state == nil || state.dir == nil || q.closed {
+		return ErrUnknown
+	}
+	var retired []*normalPgStderrPin
+	for nonce, p := range q.pins {
+		if p == nil || p.registry != q || p.nonce != nonce || p.unknown {
+			return ErrUnknown
+		}
+		if !p.bound {
+			continue
+		}
+		// A bound server here would contradict the locked absence of Birth.
+		if p.action != 2 || p.finalized {
+			return ErrUnknown
+		}
+		if !p.retirable() {
+			continue
+		}
+		if err := p.recheckOriginalStagesLocked(state); err != nil {
+			p.unknown = true
+			return err
+		}
+		retired = append(retired, p)
+	}
+	for _, p := range retired {
+		p.close()
+		delete(q.pins, p.nonce)
+	}
+	return nil
+}
+
 func (q *normalPgStderrRegistry) register(ctx context.Context, conn *net.UnixConn) error {
 	deadline, _ := ctx.Deadline()
 	files, packet, e := normalPgStderrReceive(conn, deadline)
@@ -318,7 +366,7 @@ func (q *normalPgStderrRegistry) register(ctx context.Context, conn *net.UnixCon
 	if e != nil {
 		return e
 	}
-	e = q.service.guard.withRecord(ctx, func(r *record, state *lockedState) error {
+	e = q.withStartupRecord(ctx, func(r *record, state *lockedState) error {
 		var lease *normalSystemOriginalComputeLease
 		var trusted *trustedControllerComputePin
 		var computeNonce string
@@ -356,15 +404,8 @@ func (q *normalPgStderrRegistry) register(ctx context.Context, conn *net.UnixCon
 		}()
 		q.mu.Lock()
 		defer q.mu.Unlock()
-		if q.closed {
-			return ErrUnknown
-		}
-		// 仅在原任务已退出、无writer且队列为空时退役；不read，不窃取Rust日志。
-		for nonce, p := range q.pins {
-			if p.retirable() {
-				p.close()
-				delete(q.pins, nonce)
-			}
+		if err := q.retireAuxiliaryLocked(state); err != nil {
+			return err
 		}
 		if len(q.pins) >= normalPgStderrSlots {
 			return ErrUnknown
@@ -530,8 +571,22 @@ func normalPgStderrBindBeginLocked(ctx context.Context, s *arrayNativeServices, 
 	}
 	// aux根本没有NativeFinal，只认证System stdio；以真实Begin action决定，非caller自报。
 	if action == 2 {
-		match.write.Close()
-		match.write = nil
+		return match.releaseAuxWriterLocked()
+	}
+	return nil
+}
+
+// releaseAuxWriterLocked runs under the registry lock, after the bound witness
+// was saved. A failed close cannot be retried or interpreted as evidence of EOF.
+func (p *normalPgStderrPin) releaseAuxWriterLocked() error {
+	if p == nil || p.unknown || !p.bound || p.action != 2 || p.finalized || p.write == nil {
+		return ErrUnknown
+	}
+	writer := p.write
+	p.write = nil
+	if err := writer.Close(); err != nil {
+		p.unknown = true
+		return errors.Join(ErrUnknown, err)
 	}
 	return nil
 }

@@ -345,7 +345,7 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 			view.GuestQualificationUnavailable != nil || view.GuestQualification.MatchView(view) != nil {
 			return report, bundle, &collectionFailure{"gather_guest_huge_physical", ErrGuestHugePhysicalSourceRequired}
 		}
-		err := checkHugeBootWindow(model, discovered, *view.GuestQualification, func() (journal.Model, error) {
+		detail, err := checkHugeBootWindow(model, discovered, *view.GuestQualification, func() (journal.Model, error) {
 			latest, err := c.vm.NeonvmV1().VirtualMachines(b.Namespace).Get(ctx, b.Name, metav1.GetOptions{})
 			if err != nil {
 				return journal.Model{}, err
@@ -360,7 +360,7 @@ func (c *Collector) gather(ctx context.Context) (Report, Bundle, error) {
 			return fresh.State(), nil
 		})
 		if err != nil {
-			return report, bundle, &collectionFailure{"gather_guest_huge_root", err}
+			return report, bundle, hugeBootCollectionFailure(detail, err)
 		}
 	}
 	if view.GuestQualification == nil || view.GuestQualificationUnavailable != nil {

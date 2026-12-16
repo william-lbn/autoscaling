@@ -282,3 +282,370 @@ func TestStateObservationPreservesKernelSourceWithoutReturningPrivateDetail(t *t
 		t.Fatalf("unrecognized error became a source step: %q", got)
 	}
 }
+
+// 沿用正式处理器及原有签名夹具。只替换待测读取，禁止访问真实节点或集群。
+type rootBudgetProbe struct {
+	resourceBackend
+	read                                 func(context.Context) error
+	idle                                 func(context.Context) error
+	qualification                        func(context.Context) error
+	reads, idleReads, qualificationReads int
+	compactReads                         int
+}
+
+func (p *rootBudgetProbe) InspectState(ctx context.Context) (View, error) {
+	p.reads++
+	var view View
+	if p.idle != nil {
+		view.Actual.HugeArrayPools = &HugeArrayPoolsEvidence{}
+	}
+	return view, p.read(ctx)
+}
+
+func (p *rootBudgetProbe) InspectProcess(ctx context.Context) (ProcessIdentity, error) {
+	p.reads++
+	return ProcessIdentity{}, p.read(ctx)
+}
+
+func (p *rootBudgetProbe) ObserveMigrationIdle(ctx context.Context) (MigrationIdleReadback, error) {
+	p.idleReads++
+	return MigrationIdleReadback{}, p.idle(ctx)
+}
+
+func (p *rootBudgetProbe) InspectGuestQualificationArtifact(ctx context.Context) (GuestQualificationArtifact, error) {
+	p.qualificationReads++
+	if p.qualification != nil {
+		return GuestQualificationArtifact{}, p.qualification(ctx)
+	}
+	return GuestQualificationArtifact{}, errors.New("qualification unavailable")
+}
+
+func (p *rootBudgetProbe) InspectCompactGuestQualification(ctx context.Context) (CompactGuestQualification, error) {
+	p.qualificationReads++
+	p.compactReads++
+	if p.qualification != nil {
+		return CompactGuestQualification{}, p.qualification(ctx)
+	}
+	return CompactGuestQualification{}, errors.New("qualification unavailable")
+}
+
+func rootBudgetGET(ctx context.Context, h *resourceHTTP, path, token string, budget, deadline []string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, "/dsg/v1/resource/"+path, nil).WithContext(ctx)
+	r.Header.Set("Authorization", "Bearer "+token)
+	for _, v := range budget {
+		r.Header.Add("X-Neon-Dsga-Read-Budget-Ms", v)
+	}
+	for _, v := range deadline {
+		r.Header.Add("X-Neon-Dsga-Read-Deadline-Ms", v)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestRootReadBudgetArrivalAndCanonicalLimits(t *testing.T) {
+	now := time.UnixMilli(1700000000000).Add(999 * time.Microsecond)
+	negative := time.UnixMilli(-1)
+	headers := make(http.Header)
+	if end, ok := rootReadDeadline(headers, negative); !ok || !end.IsZero() {
+		t.Fatal("unbudgeted legacy request rejected")
+	}
+	headers.Set("X-Neon-Dsga-Read-Budget-Ms", "120000")
+	headers.Set("X-Neon-Dsga-Read-Deadline-Ms", "9223372036854775807")
+	if end, ok := rootReadDeadline(headers, negative); !ok || !end.Equal(negative) {
+		t.Fatal("negative arrival time extended the deadline")
+	}
+	for _, tc := range []struct {
+		budget, end string
+		ms          int64
+	}{
+		{"1", "9223372036854775807", 1},
+		{"120000", "9223372036854775807", 120000},
+		{"80", "1700000000011", 11},
+		{"80", "1700000000081", 80},
+		{"80", "1700000000000", 0},
+		{"80", "1", 0},
+	} {
+		headers := make(http.Header)
+		headers.Set("X-Neon-Dsga-Read-Budget-Ms", tc.budget)
+		headers.Set("X-Neon-Dsga-Read-Deadline-Ms", tc.end)
+		end, ok := rootReadDeadline(headers, now)
+		if !ok || end.Sub(now) != time.Duration(tc.ms)*time.Millisecond {
+			t.Fatalf("arrival-relative deadline mismatch for %#v", tc)
+		}
+	}
+}
+
+func TestRootReadBudgetMalformedHeadersAndAuthentication(t *testing.T) {
+	h, key, g, k, _ := resourceHTTPFixture(t)
+	p := &rootBudgetProbe{resourceBackend: g, read: func(context.Context) error { return nil }}
+	h.guard = p
+	token := resourceToken(t, h, key, nil)
+	budget, end := []string{"120000"}, []string{"9223372036854775807"}
+	for _, path := range []string{"state", "process"} {
+		check := func(token string, b, d []string, want int) {
+			t.Helper()
+			w := rootBudgetGET(context.Background(), h, path, token, b, d)
+			if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || w.Body.String() != `{"error":"resource_unconfirmed","vm_shrink_permit":false}` {
+				t.Fatalf("%s status %d, expected original denial %d", path, w.Code, want)
+			}
+		}
+		check("", []string{"bad"}, nil, 401)
+		check(resourceToken(t, h, key, func(c *resourceClaims) { c.VMUID = "different" }), budget, end, 401)
+		check(token, nil, end, 400)
+		check(token, budget, nil, 400)
+		check(token, []string{"120001"}, end, 400)
+		check(token, []string{"4", "4"}, end, 400)
+		check(token, budget, []string{"5", "5"}, 400)
+		for _, bad := range []string{"", "0", "00", "01", "+1", "-1", " 1", "1 ", "1e2", "1.0", "1,1", "1_0", "9223372036854775808", "10000000000000000000"} {
+			check(token, []string{bad}, end, 400)
+			check(token, budget, []string{bad}, 400)
+		}
+		check(token, budget, []string{"1"}, 504)
+		expired, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		w := rootBudgetGET(expired, h, path, token, budget, end)
+		stop()
+		if w.Code != 504 {
+			t.Errorf("expired parent %s status %d", path, w.Code)
+		}
+	}
+	if p.reads != 0 || p.qualificationReads != 0 || resourceHTTPKernelWrites(k) != 0 {
+		t.Fatal("early rejection reached a backend")
+	}
+}
+
+func TestRootReadBudgetLegacyAndParent(t *testing.T) {
+	h, key, g, _, _ := resourceHTTPFixture(t)
+	token := resourceToken(t, h, key, nil)
+	p := &rootBudgetProbe{resourceBackend: g}
+	h.guard = p
+	for _, path := range []string{"state", "process"} {
+		p.read = func(ctx context.Context) error {
+			if _, ok := ctx.Deadline(); ok {
+				t.Fatal("missing headers changed the old read")
+			}
+			if ctx.Value(rootReadCostKey{}) == nil {
+				t.Fatal("missing original read audit")
+			}
+			return nil
+		}
+		first := rootBudgetGET(context.Background(), h, path, token, nil, nil)
+		ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		want, _ := ctx.Deadline()
+		p.read = func(ctx context.Context) error {
+			got, ok := ctx.Deadline()
+			if !ok || !got.Equal(want) || ctx.Value(rootReadCostKey{}) == nil {
+				t.Fatal("parent or audit lost")
+			}
+			return nil
+		}
+		second := rootBudgetGET(ctx, h, path, token, []string{"120000"}, []string{"9223372036854775807"})
+		stop()
+		if first.Code != 200 || second.Code != 200 || first.Body.String() != second.Body.String() {
+			t.Fatalf("%s original success changed", path)
+		}
+	}
+	if p.reads != 4 {
+		t.Fatalf("unexpected primary calls %d", p.reads)
+	}
+}
+
+func TestRootReadBudgetLateCompletionAndSourceFailures(t *testing.T) {
+	for _, path := range []string{"state", "process"} {
+		h, key, g, _, _ := resourceHTTPFixture(t)
+		token := resourceToken(t, h, key, nil)
+		h.source.Config.ExecutionModel = TrustedControllerExecutionModel
+		h.source.CompactBoot = nil
+		for _, tc := range []struct {
+			name string
+			err  error
+			wait bool
+			want int
+		}{
+			{"late-success", nil, true, 504},
+			{"expired", context.DeadlineExceeded, true, 504},
+			{"source-error", ErrUnknown, true, 409},
+			{"combined", errors.Join(ErrUnknown, context.DeadlineExceeded), true, 409},
+			{"cancelled-and-expired", context.Canceled, true, 409},
+			{"inner-deadline", context.DeadlineExceeded, false, 409},
+			{"cancelled", context.Canceled, false, 409},
+		} {
+			t.Run(path+"-"+tc.name, func(t *testing.T) {
+				p := &rootBudgetProbe{resourceBackend: g}
+				h.guard = p
+				p.read = func(ctx context.Context) error {
+					if tc.wait {
+						select {
+						case <-ctx.Done():
+							if ctx.Err() != context.DeadlineExceeded {
+								t.Fatal("wrong deadline cause")
+							}
+						case <-time.After(3 * time.Second):
+							t.Fatal("deadline did not reach backend")
+						}
+					}
+					return tc.err
+				}
+				ms := "120000"
+				if tc.wait {
+					ms = "100"
+				}
+				w := rootBudgetGET(context.Background(), h, path, token, []string{ms}, []string{"9223372036854775807"})
+				if w.Code != tc.want || p.reads != 1 || p.qualificationReads != 0 || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("status %d, primary %d, qualification %d", w.Code, p.reads, p.qualificationReads)
+				}
+			})
+		}
+	}
+}
+
+func TestRootReadBudgetStopsBeforeAdditionalObservation(t *testing.T) {
+	h, key, g, _, _ := resourceHTTPFixture(t)
+	token := resourceToken(t, h, key, nil)
+	h.source.Config.ExecutionModel = TrustedControllerExecutionModel
+	h.source.CompactBoot = nil
+	for _, duringIdle := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		p := &rootBudgetProbe{resourceBackend: g}
+		h.guard = p
+		p.read = func(context.Context) error {
+			if !duringIdle {
+				cancel()
+			}
+			return nil
+		}
+		p.idle = func(context.Context) error { cancel(); return context.Canceled }
+		expectedIdle := 0
+		if duringIdle {
+			expectedIdle = 1
+		}
+		w := rootBudgetGET(ctx, h, "state", token, []string{"120000"}, []string{"9223372036854775807"})
+		cancel()
+		if w.Code != 409 || p.reads != 1 || p.idleReads != expectedIdle || p.qualificationReads != 0 {
+			t.Fatalf("status %d, primary %d, idle %d, qualification %d", w.Code, p.reads, p.idleReads, p.qualificationReads)
+		}
+	}
+}
+
+func TestRootReadBudgetIgnoresOtherRoutes(t *testing.T) {
+	h, key, _, k, c := resourceHTTPFixture(t)
+	token := resourceToken(t, h, key, nil)
+	if w := rootBudgetGET(context.Background(), h, "identity", token, []string{"bad"}, nil); w.Code != 200 {
+		t.Fatalf("identity status %d", w.Code)
+	}
+	body, _ := json.Marshal(c)
+	request := httptest.NewRequest(http.MethodPost, "/dsg/v1/resource/apply", bytes.NewReader(body))
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Neon-Dsga-Read-Deadline-Ms", "1")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, request)
+	if w.Code != 200 || resourceHTTPKernelWrites(k) != 1 {
+		t.Fatalf("unexpected write path status %d", w.Code)
+	}
+}
+
+// 首读成功后，可选来源可能在回包时与上级截止并发。没有读取错误也必须
+// 核对证明所属的 Root。特意返回空证明以触发真实匹配函数拒绝。
+func TestRootReadBudgetSourceMismatchAndDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		idle, compact, expireAtIdle bool
+		failure                     error
+		want                        int
+	}{
+		{"idle-mismatch", true, false, true, nil, 409},
+		{"idle-deadline", true, false, true, context.DeadlineExceeded, 504},
+		{"idle-mismatch-then-deadline", true, false, false, context.DeadlineExceeded, 409},
+		{"artifact-mismatch", false, false, false, nil, 409},
+		{"artifact-deadline", false, false, false, context.DeadlineExceeded, 504},
+		{"compact-mismatch", false, true, false, nil, 409},
+		{"compact-mixed", false, true, false, errors.Join(ErrUnknown, context.DeadlineExceeded), 409},
+		{"compact-deadline", false, true, false, context.DeadlineExceeded, 504},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, key, g, k, _ := resourceHTTPFixture(t)
+			h.source.Config.ExecutionModel = TrustedControllerExecutionModel
+			h.source.CompactBoot = nil
+			if tc.compact {
+				h.source.CompactBoot = compactBindingSource(t).CompactBoot
+			}
+			token := resourceToken(t, h, key, nil)
+			late := func(ctx context.Context) error {
+				select {
+				case <-ctx.Done():
+					if ctx.Err() != context.DeadlineExceeded {
+						t.Fatal("未触发上级截止")
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("可选读取没有收到上级截止")
+				}
+				return tc.failure
+			}
+			p := &rootBudgetProbe{resourceBackend: g, read: func(context.Context) error { return nil }, qualification: late}
+			wantIdle, wantQualification, wantCompact := 0, 1, 0
+			if tc.compact {
+				wantCompact = 1
+			}
+			if tc.idle {
+				wantIdle = 1
+				p.idle = func(context.Context) error { return nil }
+				if tc.expireAtIdle {
+					p.idle = late
+					wantQualification = 0
+				}
+			}
+			h.guard = p
+			parent, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			defer cancel()
+			w := rootBudgetGET(parent, h, "state", token, []string{"120000"}, []string{"9223372036854775807"})
+			if parent.Err() != context.DeadlineExceeded || w.Code != tc.want ||
+				p.reads != 1 || p.idleReads != wantIdle || p.qualificationReads != wantQualification || p.compactReads != wantCompact ||
+				w.Header().Get("Cache-Control") != "no-store" || resourceHTTPKernelWrites(k) != 0 ||
+				w.Body.String() != `{"error":"resource_unconfirmed","vm_shrink_permit":false}` {
+				t.Fatalf("状态 %d，主读 %d，空闲读 %d，资格读 %d", w.Code, p.reads, p.idleReads, p.qualificationReads)
+			}
+		})
+	}
+}
+
+// 未耗尽时，资格不符只令可选能力不可用。预算协议不得改变旧响应。
+func TestRootReadBudgetSourceMismatchPreservesOptionalResult(t *testing.T) {
+	for _, name := range []string{"idle", "artifact", "compact", "compact-error"} {
+		t.Run(name, func(t *testing.T) {
+			h, key, g, k, _ := resourceHTTPFixture(t)
+			h.source.Config.ExecutionModel = TrustedControllerExecutionModel
+			h.source.CompactBoot = nil
+			wantCompact := 0
+			if strings.HasPrefix(name, "compact") {
+				h.source.CompactBoot = compactBindingSource(t).CompactBoot
+				wantCompact = 2
+			}
+			p := &rootBudgetProbe{resourceBackend: g, read: func(context.Context) error { return nil }, qualification: func(context.Context) error { return nil }}
+			wantIdle := 0
+			reason := "source_changed_during_collection"
+			if name == "idle" {
+				p.idle = func(context.Context) error { return nil }
+				wantIdle = 2
+			}
+			if name == "compact-error" {
+				p.qualification = func(context.Context) error { return ErrUnknown }
+				reason = "original_source_unconfirmed"
+			}
+			h.guard = p
+			token := resourceToken(t, h, key, nil)
+			legacy := rootBudgetGET(t.Context(), h, "state", token, nil, nil)
+			current := rootBudgetGET(t.Context(), h, "state", token, []string{"120000"}, []string{"9223372036854775807"})
+			var fields map[string]json.RawMessage
+			var unavailable GuestQualificationUnavailable
+			if current.Code != 200 || legacy.Code != 200 || !bytes.Equal(legacy.Body.Bytes(), current.Body.Bytes()) ||
+				json.Unmarshal(current.Body.Bytes(), &fields) != nil ||
+				json.Unmarshal(fields["guest_qualification_unavailable"], &unavailable) != nil ||
+				unavailable.Reason != reason || fields["guest_huge_readback"] != nil ||
+				fields["guest_qualification"] != nil || fields["compact_guest_qualification"] != nil ||
+				p.reads != 2 || p.idleReads != wantIdle || p.qualificationReads != 2 || p.compactReads != wantCompact || resourceHTTPKernelWrites(k) != 0 {
+				t.Fatal("可选证明归属不符时改变了原有状态读语义")
+			}
+		})
+	}
+}

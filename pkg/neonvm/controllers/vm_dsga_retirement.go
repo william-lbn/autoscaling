@@ -188,7 +188,9 @@ func memorySourceFinalizer(cm *core.ConfigMap, vm *vmv1.VirtualMachine) (string,
 	}
 	if kind := cm.Labels[budgetclaims.ClaimLabel]; kind != "" {
 		switch kind {
-		case budgetclaims.OutsideKind, budgetclaims.HostKind, budgetclaims.QualificationKind:
+		case budgetclaims.OutsideKind, budgetclaims.HostKind, budgetclaims.QualificationKind, budgetclaims.AllocationQualificationKind:
+			// v3 固定内存实例同时持有基础资格和独立的 v2 缓存分配资格。
+			// 两者都只在同一个 VM 退役锚点与全部节点结算通过后收集。
 			// 平台资格与Outside共用原VM保护协议。活动VM期间它仍是
 			// 可信配置/当前预算的根，不能随历史淘汰；只有上面的原
 			// Pod退出、VM关闭锚点和全部Node结清同时成立才能清理。
@@ -224,7 +226,8 @@ func (r *VMReconciler) collectManagedMemorySources(ctx context.Context, vm *vmv1
 				return err
 			}
 			got, err := memorySourceFinalizer(cm, vm)
-			if err != nil || got != f || cm.UID == "" || cm.UID != expected.UID || cm.ResourceVersion == "" {
+			if err != nil || got != f || cm.Labels[budgetclaims.ClaimLabel] != expected.Labels[budgetclaims.ClaimLabel] ||
+				cm.Labels[vmguard.ClaimLabel] != expected.Labels[vmguard.ClaimLabel] || cm.UID == "" || cm.UID != expected.UID || cm.ResourceVersion == "" {
 				return fmt.Errorf("original memory source changed during collection")
 			}
 			if slices.Contains(cm.Finalizers, f) {

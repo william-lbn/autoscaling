@@ -93,3 +93,105 @@ func TestCompactInspectStateCancelAtRead(t *testing.T) {
 		})
 	}
 }
+
+// Cancel at the identity boundary. The ordinary record must still validate,
+// the expensive bounds read must not start, and the next reader must get a
+// fresh observation from the original lock and ledger.
+type cancelAfterIdentityKernel struct {
+	*cancelObservationKernel
+	stop context.CancelFunc
+	fail error
+}
+
+func (k *cancelAfterIdentityKernel) Identity() (Identity, error) {
+	id, err := k.fixtureKernel.Identity()
+	k.stop()
+	if err != nil {
+		return id, err
+	}
+	return id, k.fail
+}
+
+func TestJournalWindowCancellationBeforeBounds(t *testing.T) {
+	for _, mode := range []string{"cancel", "identity_failure"} {
+		t.Run(mode, func(t *testing.T) {
+			root, done := context.WithTimeout(context.Background(), 10*time.Second)
+			defer done()
+			g, k, b, _ := freshBootstrapFixture(t)
+			if _, e := g.Bootstrap(root, b); e != nil {
+				t.Fatal(e)
+			}
+			old, e := g.InspectState(root)
+			if e != nil {
+				t.Fatal(e)
+			}
+			writes := k.writes
+			ctx, cancel := context.WithCancel(root)
+			defer cancel()
+			sampler := &cancelObservationKernel{fixtureKernel: k}
+			driver := &cancelAfterIdentityKernel{cancelObservationKernel: sampler, stop: cancel}
+			want := context.Canceled
+			if mode == "identity_failure" {
+				driver.fail = errors.New("identity observation unavailable")
+				want = driver.fail
+			}
+			g.kernel = driver
+			got, err := g.InspectState(ctx)
+			if !errors.Is(err, want) || !reflect.DeepEqual(got, View{}) || sampler.reads != 0 {
+				t.Fatalf("read after cancellation or masked failure: %v, reads=%d", err, sampler.reads)
+			}
+			g.kernel = sampler
+			next, err := g.InspectState(root)
+			if err != nil || !reflect.DeepEqual(next, old) || sampler.reads != 1 || k.writes != writes {
+				t.Fatalf("subsequent sample changed: %v", err)
+			}
+		})
+	}
+}
+
+func TestJournalWindowReadCorrelation(t *testing.T) {
+	root, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	dir := queuedStateDir(t)
+	ctx, a := startRootRead(root)
+	_, b := startRootRead(root)
+	if a.readID == 0 || b.readID == 0 || a.readID == b.readID {
+		t.Fatal("read identity collision")
+	}
+	for i := int64(1); i <= 2; i++ {
+		s, err := lockState(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn := s.turn
+		s.close()
+		if turn == nil || turn.readID != a.readID || turn.role != "" || turn.attempts != 1 || turn.contentions != 0 || turn.interruptions != 0 || turn.outcome != "acquired" || a.locks.Load() != i {
+			t.Fatal("lost lock acquisition or wrong correlation")
+		}
+	}
+	if b.locks.Load() != 0 {
+		t.Fatal("cross-read attribution")
+	}
+	other, err := lockState(root, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.close()
+	if other.turn.readID != 0 || other.turn.role != "" {
+		t.Fatal("unrelated lock got a request ID")
+	}
+}
+
+func TestJournalWindowFixedServiceScope(t *testing.T) {
+	for _, role := range []string{"logs", "clock", "network", "daemon", "udev", "udev-init", "kernel-version", "acpi"} {
+		ctx := systemCheckContext(context.Background(), role)
+		if actual, _ := ctx.Value(journalRoleKey{}).(string); actual != role {
+			t.Fatal("lost fixed service role")
+		}
+	}
+	for _, other := range []string{"", "user_input", "daemon-other", "daemon\nvalue"} {
+		if ctx := systemCheckContext(context.Background(), other); ctx.Value(journalRoleKey{}) != nil {
+			t.Fatal("unvalidated diagnostic label")
+		}
+	}
+}

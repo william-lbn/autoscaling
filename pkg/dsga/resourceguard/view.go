@@ -262,6 +262,12 @@ func (g *Guard) inspectWhenIdle(ctx context.Context) (View, error) {
 		if r.Held != nil {
 			limits = r.Held.limits()
 		}
+		// A read can be canceled during identity, journal or quota validation.
+		// Preserve those failures, but do not begin a fresh kernel scan while
+		// holding the exclusive lock for a caller already known to be gone.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		actual, err := g.snapshotBounds(r.Identity, limits)
 		if errors.Is(err, errCompactBeginPending) {
 			return errCompactBeginPending

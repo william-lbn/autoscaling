@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -134,7 +135,38 @@ func (h *resourceHTTP) verify(r *http.Request) (resourceClaims, error) {
 	return c, nil
 }
 
+// rootReadDeadline 只解析已认证的状态和进程读取。两个头都缺失时保留原协议。
+// 时间提示只能缩短期限，不能替代身份验证或提供写入权限。
+func rootReadDeadline(headers http.Header, arrived time.Time) (time.Time, bool) {
+	budget := headers.Values("X-Neon-Dsga-Read-Budget-Ms")
+	deadline := headers.Values("X-Neon-Dsga-Read-Deadline-Ms")
+	if len(budget) == 0 && len(deadline) == 0 {
+		return time.Time{}, true
+	}
+	number := func(values []string) (int64, bool) {
+		if len(values) != 1 || len(values[0]) == 0 || len(values[0]) > 19 {
+			return 0, false
+		}
+		n, err := strconv.ParseInt(values[0], 10, 64)
+		return n, err == nil && n > 0 && strconv.FormatInt(n, 10) == values[0]
+	}
+	ms, valid := number(budget)
+	end, ok := number(deadline)
+	if !valid || ms > 120000 || !ok {
+		return time.Time{}, false
+	}
+	// 先核实到达时间，防止有符号减法溢出。毫秒差取小后再转换为
+	// Duration。保留到达时的单调时钟，从原预算中扣除验签时间。
+	start := arrived.UnixMilli()
+	if start < 0 || end <= start {
+		return arrived, true
+	}
+	remaining := min(ms, end-start)
+	return arrived.Add(time.Duration(remaining) * time.Millisecond), true
+}
+
 func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	arrived := time.Now()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	deny := func(code int) {
@@ -257,18 +289,66 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(idle)
 		return
 	}
+	readCtx := r.Context()
+	budgeted := false
+	if r.Method == http.MethodGet && (r.URL.Path == "/dsg/v1/resource/state" || r.URL.Path == "/dsg/v1/resource/process") {
+		limit, valid := rootReadDeadline(r.Header, arrived)
+		if !valid {
+			deny(http.StatusBadRequest)
+			return
+		}
+		if !limit.IsZero() {
+			var cancel context.CancelFunc
+			readCtx, cancel = context.WithDeadline(readCtx, limit)
+			defer cancel()
+			budgeted = true
+		}
+	}
+	// 只有带预算且已耗尽时间的读取可以返回 504。记录原始来源错误，
+	// 避免并发超时把身份漂移、取消或复合错误升级为自动恢复候选。
+	sourceFailure := false
+	readEnded := func() bool {
+		if !budgeted {
+			return false
+		}
+		end, _ := readCtx.Deadline()
+		return readCtx.Err() != nil || !time.Now().Before(end)
+	}
+	stopRead := func(readErr error) bool {
+		if !budgeted {
+			return false
+		}
+		if readErr != nil && readErr != context.DeadlineExceeded {
+			sourceFailure = true
+		}
+		if !readEnded() {
+			return false
+		}
+		if sourceFailure || readCtx.Err() == context.Canceled {
+			deny(http.StatusConflict)
+		} else {
+			deny(http.StatusGatewayTimeout)
+		}
+		return true
+	}
 	var result any
 	if r.URL.Path == "/dsg/v1/resource/identity" && r.Method == http.MethodGet {
 		result, err = h.guard.InspectIdentity()
 	} else if r.URL.Path == "/dsg/v1/resource/process" && r.Method == http.MethodGet {
-		ctx, cost := startRootRead(r.Context())
+		ctx, cost := startRootRead(readCtx)
 		defer cost.report("process")
+		if stopRead(nil) {
+			return
+		}
 		result, err = h.guard.InspectProcess(ctx)
 		cost.base = time.Since(cost.start)
 	} else if r.URL.Path == "/dsg/v1/resource/state" && r.Method == http.MethodGet {
 		var state View
-		ctx, cost := startRootRead(r.Context())
+		ctx, cost := startRootRead(readCtx)
 		defer cost.report("state")
+		if stopRead(nil) {
+			return
+		}
 		state, err = h.guard.InspectState(ctx)
 		cost.base = time.Since(cost.start)
 		if err != nil {
@@ -277,6 +357,9 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// underlying error, request, process details, or credentials.
 			klog.InfoS("DSGA Root state observation unavailable", "stage", stage, "reason", reason,
 				"source_step", kernelBoundsSource(err))
+		}
+		if stopRead(err) {
+			return
 		}
 		state.ArrayAuthorityProtocolVersion = h.arrayProtocolVersion
 		var pendingIdle *MigrationIdleReadback
@@ -290,8 +373,17 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if observe, ok := h.guard.(interface {
 				ObserveMigrationIdle(context.Context) (MigrationIdleReadback, error)
 			}); ok {
+				if stopRead(err) {
+					return
+				}
 				idle, readErr := observe.ObserveMigrationIdle(ctx)
-				if readErr == nil && idle.matchHugeView(state) == nil {
+				if readErr == nil {
+					readErr = idle.matchHugeView(state)
+				}
+				if stopRead(readErr) {
+					return
+				}
+				if readErr == nil {
 					pendingIdle = &idle
 				}
 			}
@@ -306,14 +398,22 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if combined, ok := h.guard.(interface {
 				inspectStateQualification(context.Context, bool) (uint32, GuestQualificationArtifact, error)
 			}); original && ok && err == nil {
+				if stopRead(err) {
+					return
+				}
 				protocol, artifact, artifactErr = combined.inspectStateQualification(ctx, state.Actual.HugeArrayPools != nil)
 				collected = true
 			} else if capability, ok := h.guard.(normalCacheQuotaCapability); ok {
+				if stopRead(err) {
+					return
+				}
 				protocol = capability.normalCacheQuotaProtocol(ctx)
 			}
 			if protocol == 3 {
 				state.NormalQuotaProtocolVersion = 3
-				if cancel, ok := h.guard.(cacheCancellationCapability); ok && cancel.cacheCancellationProtocol() == CacheCancellationProtocolVersion {
+				// 合并采集可能已拿到证明。到期后不再查询可选能力，
+				// 仍按下方原流程核实已采集的来源，以免将漂移误判为纯超时。
+				if cancel, ok := h.guard.(cacheCancellationCapability); ok && !readEnded() && cancel.cacheCancellationProtocol() == CacheCancellationProtocolVersion {
 					state.CacheCancellationProtocolVersion = CacheCancellationProtocolVersion
 				}
 			}
@@ -326,7 +426,13 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err == nil && h.source.CompactBoot != nil {
-			h.attachCompactGuestQualification(r.Context(), &state)
+			if stopRead(err) {
+				return
+			}
+			compactErr := h.attachCompactGuestQualification(readCtx, &state)
+			if stopRead(compactErr) {
+				return
+			}
 		} else if err == nil && h.source.Config.ExecutionModel == TrustedControllerExecutionModel {
 			observe, ok := h.guard.(interface {
 				InspectGuestQualificationArtifact(context.Context) (GuestQualificationArtifact, error)
@@ -334,12 +440,22 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reason := "backend_unsupported"
 			if ok {
 				if !collected {
+					if stopRead(err) {
+						return
+					}
 					artifact, artifactErr = observe.InspectGuestQualificationArtifact(ctx)
+				}
+				if artifactErr != nil && stopRead(artifactErr) {
+					return
 				}
 				reason = "original_source_unconfirmed"
 				if artifactErr == nil {
 					reason = "source_changed_during_collection"
-					if artifact.MatchView(state) == nil {
+					matchErr := artifact.MatchView(state)
+					if stopRead(matchErr) {
+						return
+					}
+					if matchErr == nil {
 						previousIdle := state.GuestHugeReadback
 						state.GuestQualification = &artifact
 						raw, sizeErr := json.Marshal(state)
@@ -426,10 +542,27 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if stopRead(err) {
+		return
+	}
 	// 包括参数/内核/持久化/超时失败均不产生NoEffect。上层必须保留写前原意图；
 	// 不把内部错误、部分Evidence或可能已写入的限额包装成成功回执。
 	if err != nil {
 		deny(http.StatusConflict)
+		return
+	}
+	if budgeted {
+		// 成功响应先序列化，再按原截止时刻检查。上游已预留返回
+		// 余量，此处不启动新计时器，也不重复扣减。
+		raw, marshalErr := json.Marshal(result)
+		if marshalErr != nil {
+			deny(http.StatusConflict)
+			return
+		}
+		if stopRead(nil) {
+			return
+		}
+		_, _ = w.Write(append(raw, '\n'))
 		return
 	}
 	_ = json.NewEncoder(w).Encode(result)

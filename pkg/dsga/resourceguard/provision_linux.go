@@ -295,7 +295,7 @@ func CheckSystemService(ctx context.Context, role string) error {
 	if role == "resource" {
 		return g.checkResourceServiceSystem(ctx, source)
 	}
-	view, err := g.InspectState(ctx)
+	view, err := g.InspectState(systemCheckContext(ctx, role))
 	if err != nil {
 		return err
 	}
@@ -331,6 +331,15 @@ func (g *Guard) checkResourceServiceSystem(ctx context.Context, source SourceCon
 		}
 		return ctx.Err()
 	})
+}
+
+// Include only a fixed System role in slow lock diagnostics. No caller
+// input is logged verbatim. This context value never authorizes a check.
+func systemCheckContext(ctx context.Context, role string) context.Context {
+	if !fixedRuntimeSystemRole(role) {
+		return ctx
+	}
+	return context.WithValue(ctx, journalRoleKey{}, role)
 }
 
 func fixedRuntimeSystemRole(role string) bool {

@@ -251,7 +251,14 @@ func main() {
 			stage = failed.stage
 		}
 		reason := qualificationReason(err)
-		fmt.Fprintf(os.Stderr, "qualification not issued stage=%s reason=%s; preserve original input and any unconfirmed protected object\n", stage, reason)
+		// Only terminal hard failures receive detail. Keep the automatic
+		// attempt stream and successful Job transcript byte-for-byte unchanged.
+		if detail := qualificationissuer.HugeBootDiagnostic(err); detail != "" &&
+			stage == "collection_gather_guest_huge_root" && reason == "guest_huge_physical_source_required" {
+			fmt.Fprintf(os.Stderr, "qualification not issued stage=%s reason=%s detail=%s; preserve all originals\n", stage, reason, detail)
+		} else {
+			fmt.Fprintf(os.Stderr, "qualification not issued stage=%s reason=%s; preserve original input and any unconfirmed protected object\n", stage, reason)
+		}
 		os.Exit(1)
 	}
 }

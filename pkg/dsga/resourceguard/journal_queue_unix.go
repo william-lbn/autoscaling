@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -43,14 +44,17 @@ func referenceLine(id journalLockID) (*journalLine, int) {
 }
 
 type journalTurn struct {
-	id                  journalLockID
-	line                *journalLine
-	once                sync.Once
-	start, head, locked time.Time
-	ahead               int
-	outcome             string
-	callers             [9]uintptr
-	count               int
+	readID                               uint64
+	role                                 string
+	attempts, contentions, interruptions uint64
+	id                                   journalLockID
+	line                                 *journalLine
+	once                                 sync.Once
+	start, head, locked                  time.Time
+	ahead                                int
+	outcome                              string
+	callers                              [9]uintptr
+	count                                int
 }
 
 // Resolve only code symbols for slow acquisitions, never arguments,
@@ -99,7 +103,10 @@ func (t *journalTurn) finish() {
 		if locked.IsZero() {
 			locked = end
 		}
-		klog.InfoS("DSGA journal lock timing", "source", t.source(), "result", t.outcome,
+		klog.InfoS("DSGA journal lock timing",
+			"guard_pid", os.Getpid(), "read_id", t.readID, "service_role", t.role,
+			"lock_device", t.id.device, "lock_inode", t.id.inode,
+			"flock_calls", t.attempts, "flock_busy", t.contentions, "flock_intr", t.interruptions, "source", t.source(), "result", t.outcome,
 			"local_ahead", t.ahead, "queue_ms", head.Sub(t.start).Milliseconds(),
 			"flock_ms", locked.Sub(head).Milliseconds(), "hold_ms", end.Sub(locked).Milliseconds())
 	})
@@ -111,7 +118,8 @@ func (s *lockedState) acquire(ctx context.Context, path string) (*lockedState, e
 		return nil, fmt.Errorf("missing resource lock context")
 	}
 	started := time.Now()
-	if cost, _ := ctx.Value(rootReadCostKey{}).(*rootReadCost); cost != nil {
+	cost, _ := ctx.Value(rootReadCostKey{}).(*rootReadCost)
+	if cost != nil {
 		defer cost.addLock(started)
 	}
 	fd := int(s.lock.Fd())
@@ -121,6 +129,10 @@ func (s *lockedState) acquire(ctx context.Context, path string) (*lockedState, e
 		return nil, err
 	}
 	t := &journalTurn{start: started, id: journalLockID{uint64(st.Dev), uint64(st.Ino)}}
+	if cost != nil {
+		t.readID = cost.readID
+	}
+	t.role, _ = ctx.Value(journalRoleKey{}).(string)
 	t.count = runtime.Callers(2, t.callers[:])
 	t.line, t.ahead = referenceLine(t.id)
 	s.turn = t
@@ -143,6 +155,7 @@ func (s *lockedState) acquire(ctx context.Context, path string) (*lockedState, e
 		if err := ctx.Err(); err != nil {
 			return fail(err)
 		}
+		t.attempts++
 		err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
 			t.locked = time.Now()
@@ -160,7 +173,13 @@ func (s *lockedState) acquire(ctx context.Context, path string) (*lockedState, e
 			t.outcome = "acquired"
 			return s, nil
 		}
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
+		// Count contention separately from interruptions. The existing retry
+		// cadence, lock identity checks and cancellation fence stay unchanged.
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			t.contentions++
+		} else if errors.Is(err, unix.EINTR) {
+			t.interruptions++
+		} else {
 			return fail(err)
 		}
 		select {

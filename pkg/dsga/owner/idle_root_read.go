@@ -12,13 +12,28 @@ import (
 )
 
 type idleRootFacts struct {
-	view    resourceguard.View
-	process resourceguard.ProcessIdentity
-	stage   string
+	// Attribute this GET to the requesting Owner. These diagnostic labels
+	// never authenticate the peer or replace the original snapshot checks.
+	vmUID                string
+	ownerEpoch, pgBootID control.Uint64
+	view                 resourceguard.View
+	process              resourceguard.ProcessIdentity
+	stage                string
+}
+
+func (f *idleRootFacts) logIdentity() []any {
+	if f.vmUID == "" || f.ownerEpoch == 0 || f.pgBootID == 0 {
+		return nil
+	}
+	return []any{"vm_uid", f.vmUID, "owner_epoch", f.ownerEpoch, "pg_boot_id", f.pgBootID}
 }
 
 func (w *PGWorker) readIdleRoot(ctx context.Context, original *journal.Snapshot) (idleRootFacts, error) {
 	read := func(ctx context.Context) (facts idleRootFacts, err error) {
+		if w.client != nil {
+			instance, epoch := w.Binding()
+			facts.vmUID, facts.ownerEpoch, facts.pgBootID = instance.VMUID, epoch, instance.PGBootID
+		}
 		facts.stage = "root_state_read"
 		facts.view, err = w.resourceOwner.client.InspectState(ctx)
 		if err != nil {
@@ -88,7 +103,7 @@ func reobserveIdleRoot(ctx context.Context, read func(context.Context) (idleRoot
 			return facts, err
 		}
 		status := failure.HTTPStatus
-		klog.InfoS("DSGA idle Root read unconfirmed", "source_stage", facts.stage, "http_status", status, "response_part", failure.ResponsePart(), "attempt", attempt)
+		klog.InfoS("DSGA idle Root read unconfirmed", append([]any{"source_stage", facts.stage, "http_status", status, "response_part", failure.ResponsePart(), "attempt", attempt}, facts.logIdentity()...)...)
 		switch status {
 		case http.StatusUnauthorized, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		case http.StatusOK:
@@ -117,7 +132,7 @@ func reobserveIdleRoot(ctx context.Context, read func(context.Context) (idleRoot
 			if e := current(bounded); e != nil {
 				return facts, e
 			}
-			klog.InfoS("DSGA idle Root read confirmed", "attempt", attempt+1)
+			klog.InfoS("DSGA idle Root read confirmed", append([]any{"attempt", attempt + 1}, facts.logIdentity()...)...)
 			return facts, nil
 		}
 	}

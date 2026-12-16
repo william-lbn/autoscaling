@@ -22,7 +22,12 @@ func (w *PGWorker) reopenService(ctx context.Context, selector string) (pgexec.P
 
 func (w *PGWorker) reopenServiceSelected(ctx, completionCtx context.Context, selector string, attempt *idleRecoveryAttempt) (progress pgexec.Progress, resultErr error) {
 	stage, started := "load", time.Now()
-	defer func() { recordServiceReopenCheck(stage, started, resultErr) }()
+	defer func() {
+		if attempt != nil {
+			attempt.reopenStage = serviceReopenDiagnosticStage(stage)
+		}
+		recordServiceReopenCheck(stage, started, resultErr)
+	}()
 	s, err := w.session.store.Load(ctx)
 	if err != nil {
 		return pgexec.AwaitingFact, err
@@ -81,11 +86,17 @@ func (w *PGWorker) reopenServiceSelected(ctx, completionCtx context.Context, sel
 	if attempt != nil && (ctx.Err() != nil || !w.idleSelectionCurrent(attempt.selection, s)) {
 		return pgexec.AwaitingFact, ErrServiceSafety
 	}
+	if attempt != nil {
+		attempt.intentStarted = time.Now()
+	}
 	s, _, err = w.session.store.StartServiceReopenObserved(ctx, s, m.Owner, selector, before)
 	if err != nil {
 		// 即使服务端已写入而回复丢失，这里也没有派发票据。原 WAL
 		// 只能查询，或由原 owner 持完整摘要显式重放；不重选 revision。
 		return pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)
+	}
+	if attempt != nil {
+		attempt.intentConfirmed = time.Now()
 	}
 	stage = "send"
 	return w.sendServiceReopen(completionCtx, s)
@@ -298,6 +309,16 @@ func (w *PGWorker) checkReopenSnapshot(ctx context.Context, s *journal.Snapshot)
 	return nil
 }
 
+// 仅贯穿同一 Owner 的单次自动恢复。普通轮询和显式重放均没有此值。
+type idleReopenCompletionKey struct{}
+
+func (w *PGWorker) idleCompletionCurrent(ctx context.Context, until time.Time) bool {
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(until) {
+		until = deadline
+	}
+	return ctx.Err() == nil && w.session.Context().Err() == nil && time.Now().Before(until)
+}
+
 // auditServiceReopen 同时检查完整原预算来源和当前 PG 期限/容量/floor。
 // 只接受原关闭或本次原开放两个准确边界；后者允许原 owner 幂等重放
 // 已应用但丢回复的同一请求。当前较新 open 不能完成或授权旧请求。
@@ -330,7 +351,25 @@ func (w *PGWorker) auditServiceReopenCurrent(ctx context.Context, s *journal.Sna
 	if !b.ValidRead(q.Instance, m.Owner.Epoch, false) || !b.AtLeast(r.Before) || pg.CapacityGeneration != q.ExpectedCapacityGeneration || !opened && (!closed || requireOpen) {
 		return control.ServiceAdmission{}, ErrServiceSafety
 	}
-	return b, w.checkReopenSnapshot(ctx, s)
+	// ConfigMap 变更不必改变 VM RV。自动开放在 setter 前、setter 后和归档前
+	// 各直读一次原策略，保留最后的 Session 与 VM RV 屏障。此处已有持久意图，
+	// 不能恢复首次 GET 重试资格；写后失配由原调用方按同一开放执行保护关闭。
+	choice, automatic := ctx.Value(idleReopenCompletionKey{}).(idleRootRecovery)
+	if automatic {
+		policy, ok := w.currentIdleRecoveryPolicy()
+		if !ok || policy != choice.policy || m.Owner != choice.owner || r.Origin != choice.owner ||
+			m.ServiceClosure.CommandSHA256 != choice.selector || q.Instance != choice.instance ||
+			!w.idleCompletionCurrent(ctx, choice.completionDeadline) || !w.confirmIdleRuntime(ctx, &choice) {
+			return control.ServiceAdmission{}, ErrServiceSafety
+		}
+	}
+	if err := w.checkReopenSnapshot(ctx, s); err != nil {
+		return b, err
+	}
+	if automatic && !w.idleCompletionCurrent(ctx, choice.completionDeadline) {
+		return control.ServiceAdmission{}, ErrServiceSafety
+	}
+	return b, nil
 }
 
 func (w *PGWorker) sendServiceReopen(ctx context.Context, s *journal.Snapshot) (pgexec.Progress, error) {

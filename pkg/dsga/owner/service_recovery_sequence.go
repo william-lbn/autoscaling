@@ -22,12 +22,18 @@ func (w *PGWorker) recoverServiceLifecycle(ctx context.Context, selector string)
 func (w *PGWorker) recoverServiceLifecycleSelected(ctx context.Context, selector string, attempt *idleRecoveryAttempt) (progress pgexec.Progress, err error) {
 	completionCtx := ctx
 	if attempt != nil {
+		// 仅原自动选择可进入后续三轮复核。传值保留原总期限，不携带
+		// 首次只读失败的重试标记，也不把首笔意图的短窗口延至写后。
+		completionCtx = context.WithValue(completionCtx, idleReopenCompletionKey{}, *attempt.selection)
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, attempt.selection.deadline)
 		defer cancel()
 	}
 	currentStage, stageStart := lifecyclePreflight, time.Now()
 	defer func() {
+		if attempt != nil {
+			attempt.lifecycleStage = currentStage
+		}
 		if err != nil {
 			klog.InfoS("DSGA explicit service lifecycle stopped", "stage", string(currentStage), "elapsed_ms", time.Since(stageStart).Milliseconds(), "result", "stopped", "error_type", fmt.Sprintf("%T", err))
 		}
@@ -162,6 +168,15 @@ func (w *PGWorker) recoverServiceLifecycleSelected(ctx context.Context, selector
 	_, _, _, completedSelector := frozen.ServiceClosure.Selection()
 	if completedSelector != selector {
 		return pgexec.AwaitingFact, ErrServiceSafety
+	}
+	// 最后一次 Load 也可能迟到。持久记录保留，不能把迟到的回读算作限时完成。
+	if attempt != nil {
+		attempt.verifiedAt = time.Now()
+		attempt.recordedSequence = l.RecordedSequence
+		if !w.idleCompletionCurrent(ctx, attempt.selection.completionDeadline) {
+			return pgexec.AwaitingFact, ErrServiceSafety
+		}
+		attempt.readbackAccepted = true
 	}
 	return pgexec.Recorded, nil
 }
