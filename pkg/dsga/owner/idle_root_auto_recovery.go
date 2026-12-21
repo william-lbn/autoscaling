@@ -119,27 +119,51 @@ func (w *PGWorker) currentIdleRecoveryPolicy() (idleRecoveryPolicy, bool) {
 	return p, true
 }
 
-func (w *PGWorker) rememberIdleRootRecovery(m journal.Model, err error, closeStarted time.Time) {
+// 只记录未进入恢复审计的选择终止。已执行的尝试沿用原 timingFields，
+// 不从日志推断关闭生效、曾经重开或 SQL 可用。日志不含 selector、调用错误或租约。
+func (r *idleRootRecovery) logSelectionStop(reason string, observed time.Time) {
+	switch reason {
+	case "close_ack_outside_window", "first_window_elapsed", "owner_changed",
+		"policy_unavailable", "policy_changed", "snapshot_not_dispatchable",
+		"original_close_not_confirmed", "resource_owner_missing", "pending_command", "suspension_selected":
+	default:
+		reason = "unclassified"
+	}
+	elapsed := int64(-1)
+	if !r.selectedAt.IsZero() && !observed.Before(r.selectedAt) {
+		elapsed = observed.Sub(r.selectedAt).Nanoseconds()
+	}
+	a := idleRecoveryAttempt{selection: r, lifecycleStage: "before_recovery", reopenStage: "selection"}
+	klog.InfoS("DSGA idle Root recovery selection stopped", append([]any{
+		"reason", reason, "owner_epoch", r.owner.Epoch, "selection_elapsed_ns", elapsed,
+	}, a.timingFields()...)...)
+}
+
+// 返回值只供关闭路径退出时记录。冻结原 CAS 返回时刻，不把发送耗时计入该判定。
+func (w *PGWorker) rememberIdleRootRecovery(m journal.Model, err error, closeStarted time.Time) func() {
 	selected, ok := w.currentIdleRecoveryPolicy()
 	if !ok || w.idleServiceDiagnostic == nil || m.ServiceClosure == nil || m.PGInstance == nil ||
 		w.client.AdmissionPolicy() != control.AdmissionPolicyEnforcedBudget ||
 		!transientIdleRootResponse(w.idleServiceDiagnostic.Stage(), err) {
-		return
+		return nil
 	}
-	deadline, eligible := idleRootRecoveryReadDeadline(closeStarted, time.Now(), selected)
-	if !eligible {
-		w.idleRootRecovery = nil
-		return
-	}
+	ack := time.Now()
+	deadline, eligible := idleRootRecoveryReadDeadline(closeStarted, ack, selected)
 	// Reuse the original qualified automatic policy's configured cadence and
 	// sample gap. No timer can extend the exact closed Owner's authority.
-	w.idleRootRecovery = &idleRootRecovery{
+	r := &idleRootRecovery{
 		owner: m.Owner, instance: *m.PGInstance, selector: m.ServiceClosure.CommandSHA256,
 		selectedAt: closeStarted, closeSequence: m.ServiceClosure.StartedSequence,
 		policy: selected, nextRead: closeStarted.Add(selected.interval),
 		deadline:           deadline,
 		completionDeadline: closeStarted.Add(selected.request),
 	}
+	if !eligible {
+		w.idleRootRecovery = nil
+		return func() { r.logSelectionStop("close_ack_outside_window", ack) }
+	}
+	w.idleRootRecovery = r
+	return nil
 }
 
 func idleRootRecoveryReadDeadline(start, acknowledged time.Time, p idleRecoveryPolicy) (time.Time, bool) {
@@ -153,9 +177,21 @@ func (w *PGWorker) advanceIdleRootRecovery(ctx context.Context) (bool, pgexec.Pr
 	}
 	now := time.Now()
 	selected, ok := w.currentIdleRecoveryPolicy()
-	if !now.Before(r.deadline) || w.session.Actor() != r.owner || !ok || selected != r.policy {
+	// 保持原短路顺序。多个条件同时不满足时只报告第一个阻断点。
+	stopSelection := func(reason string, at time.Time) (bool, pgexec.Progress, error) {
 		w.idleRootRecovery = nil
+		r.logSelectionStop(reason, at)
 		return false, pgexec.AwaitingFact, nil
+	}
+	switch {
+	case !now.Before(r.deadline):
+		return stopSelection("first_window_elapsed", now)
+	case w.session.Actor() != r.owner:
+		return stopSelection("owner_changed", now)
+	case !ok:
+		return stopSelection("policy_unavailable", now)
+	case selected != r.policy:
+		return stopSelection("policy_changed", now)
 	}
 	if now.Before(r.nextRead) {
 		return false, pgexec.AwaitingFact, nil
@@ -172,10 +208,15 @@ func (w *PGWorker) advanceIdleRootRecovery(ctx context.Context) (bool, pgexec.Pr
 		// granting eligibility to reopen or extending either deadline.
 		return false, pgexec.AwaitingFact, nil
 	}
-	if !snapshot.Dispatchable() || !r.matches(snapshot.State()) || w.resourceOwner == nil ||
-		w.client.Pending() != nil || w.client.PendingLFCAllocation() != nil || w.resourceOwner.client.Pending() != nil {
-		w.idleRootRecovery = nil
-		return false, pgexec.AwaitingFact, nil
+	switch {
+	case !snapshot.Dispatchable():
+		return stopSelection("snapshot_not_dispatchable", time.Now())
+	case !r.matches(snapshot.State()):
+		return stopSelection("original_close_not_confirmed", time.Now())
+	case w.resourceOwner == nil:
+		return stopSelection("resource_owner_missing", time.Now())
+	case w.client.Pending() != nil || w.client.PendingLFCAllocation() != nil || w.resourceOwner.client.Pending() != nil:
+		return stopSelection("pending_command", time.Now())
 	}
 	if open, close := w.client.PendingAdmission(); open != nil || close != nil {
 		return false, pgexec.AwaitingFact, nil

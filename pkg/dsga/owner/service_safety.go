@@ -530,7 +530,9 @@ func (w *PGWorker) advanceServiceSafetySelected(ctx context.Context, replay stri
 		// 仍保留原owner与异常事实等待恢复，不将一次拒绝变成反复换主。
 		return true, pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)
 	}
-	w.rememberIdleRootRecovery(s.State(), idleRootFailure, closeStarted)
+	if report := w.rememberIdleRootRecovery(s.State(), idleRootFailure, closeStarted); report != nil {
+		defer report()
+	}
 	fact, err := w.client.SetAdmission(ctx, dispatch.Request)
 	if err != nil || !fact.Confirms() {
 		return true, pgexec.AwaitingFact, errors.Join(ErrServiceSafety, err)

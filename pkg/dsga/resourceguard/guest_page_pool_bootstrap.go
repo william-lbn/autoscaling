@@ -40,8 +40,29 @@ func guestPagePoolOriginalInputs(k kernel, s *lockedState, c BootstrapCommand) (
 	if !ok {
 		return nil, nil
 	}
-	return original.guestPagePoolBootstrapOriginal(s, c)
+	source, err := original.guestPagePoolBootstrapOriginal(s, c)
+	if err != nil || source == nil {
+		return nil, err
+	}
+	// 启动时允许观察到零池或部分进度，页数不得超过原启动目标。
+	if err = source.current.validate(c.Identity, c.Limits.HugePools, false); err != nil {
+		return nil, err
+	}
+	return source, nil
 }
+
+func (o guestPagePoolObservation) validateExact(id Identity, target []HugePool) error {
+	if err := o.validate(id, target, false); err != nil {
+		return err
+	}
+	for i, p := range target {
+		if o.Pools[i].Pages != p.Pages {
+			return fmt.Errorf("actual whole Guest pool target differs")
+		}
+	}
+	return nil
+}
+
 func guestPagePoolBootstrapSHA(c BootstrapCommand) string {
 	raw, e := json.Marshal(c)
 	if e != nil {
@@ -221,7 +242,13 @@ func (g *Guard) guestPagePoolStageFreshLocked(ctx context.Context, s *lockedStat
 	if g == nil || ctx == nil || ctx.Err() != nil || r == nil || r.Bootstrap == nil || !r.Bootstrap.Applied || r.Bootstrap.GuestPagePool == nil || r.Original != nil && !r.Applied || r.validate(r.Identity) != nil {
 		return zero, ErrUnknown
 	}
-	source, e := guestPagePoolOriginalInputs(g.kernel, s, r.Bootstrap.Original)
+	k, ok := g.kernel.(guestPagePoolBootstrapKernel)
+	if !ok {
+		return zero, ErrUnknown
+	}
+	// 先核原始启动记录，再按已生效的日志目标精确比对两次实测。
+	// 原始上限只约束 Held 的合法范围，不能用来代替当前持有量。
+	source, e := k.guestPagePoolBootstrapOriginal(s, r.Bootstrap.Original)
 	if e != nil {
 		return zero, errors.Join(ErrUnknown, e)
 	}
@@ -232,10 +259,12 @@ func (g *Guard) guestPagePoolStageFreshLocked(ctx context.Context, s *lockedStat
 	l := r.Bootstrap.Original.Limits
 	if r.Held != nil {
 		l = r.Held.limits()
+		if e = guestPagePoolImmutableTarget(source.plan, source.source, l); e != nil {
+			return zero, errors.Join(ErrUnknown, e)
+		}
 	}
-	k, ok := g.kernel.(guestPagePoolBootstrapKernel)
-	if !ok {
-		return zero, ErrUnknown
+	if e = source.current.validateExact(r.Identity, l.HugePools); e != nil {
+		return zero, errors.Join(ErrUnknown, e)
 	}
 	if e = k.guestPagePoolReadFinal(r.Identity, l, source.native); e != nil {
 		return zero, errors.Join(ErrUnknown, e)

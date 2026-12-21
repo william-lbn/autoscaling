@@ -221,7 +221,10 @@ func (m Model) validateMigration() error {
 	if op.Target != nil && (op.TargetIntent == nil || op.TargetHold == nil || op.Target.Pod != op.TargetHold.Pod || op.Target.HostHold != op.TargetHold.Claim || op.Target.HostHoldSHA256 != op.TargetHold.ClaimSHA256 || op.Target.ValidateFor(*op.TargetIntent, op.Source) != nil) {
 		return fmt.Errorf("migration lost original paused target")
 	}
-	if op.SourceNoResumeIntentSequence != 0 && (op.Target == nil || op.SourceNoResumeIntentSequence < op.AcceptedSequence || op.SourceNoResumeIntentSequence > m.Sequence) {
+	// 同一 VM 每次 CAS 只推进一条事实。允许中途接管等附加写入，但不能压掉
+	// 计划、持有、暂停出生、禁回源这四步。先比较再相减，避免无符号回绕。
+	if op.SourceNoResumeIntentSequence != 0 && (op.Target == nil || op.SourceNoResumeIntentSequence < op.AcceptedSequence ||
+		op.SourceNoResumeIntentSequence-op.AcceptedSequence < 4 || op.SourceNoResumeIntentSequence > m.Sequence) {
 		return fmt.Errorf("source no-resume intent requires persisted paused target")
 	}
 	if op.SourceRouteClosureSHA256 != "" && (op.SourceNoResumeIntentSequence == 0 || !lifecycleDigest(op.SourceRouteClosureSHA256)) {
@@ -230,7 +233,9 @@ func (m Model) validateMigration() error {
 	if op.SourceExit != nil && (op.SourceRouteClosureSHA256 == "" || op.SourceExit.ValidateFor(op.Source) != nil) {
 		return fmt.Errorf("source exit seal lacks original route closure and actual completion/Wait")
 	}
-	if op.TargetMayHaveRunSequence != 0 && (op.SourceExit == nil || op.TargetMayHaveRunSequence > m.Sequence || op.TargetMayHaveRunSequence <= op.SourceNoResumeIntentSequence) {
+	// 禁回源之后依次写入旧路由关闭、源退出、目标授权。
+	if op.TargetMayHaveRunSequence != 0 && (op.SourceExit == nil || op.TargetMayHaveRunSequence > m.Sequence ||
+		op.TargetMayHaveRunSequence < op.SourceNoResumeIntentSequence || op.TargetMayHaveRunSequence-op.SourceNoResumeIntentSequence < 3) {
 		return fmt.Errorf("target may run only after durable original source exit seal")
 	}
 	if m.RuntimeBinding != nil {
@@ -239,14 +244,16 @@ func (m Model) validateMigration() error {
 			return fmt.Errorf("handoff changed original accepted target")
 		}
 	}
-	if op.TargetRouteSHA256 != "" && (m.RuntimeBinding == nil || !lifecycleDigest(op.TargetRouteSHA256)) {
-		return fmt.Errorf("target route lacks native runtime handoff")
-	}
-	if op.SourceRetirementSHA256 != "" && (op.SourceExit == nil || !lifecycleDigest(op.SourceRetirementSHA256)) {
-		return fmt.Errorf("source retirement lacks unique original exit")
-	}
-	if op.CompletedSequence != 0 && (op.CompletedSequence > m.Sequence || op.TargetRouteSHA256 == "" || op.SourceRetirementSHA256 == "") {
-		return fmt.Errorf("migration complete requires target route and whole original source retirement")
+	// 两份终态凭证与完成序号由同一次 VM CAS 落盘。恢复时不拼接半份凭证，
+	// 目标授权后还须依次持久化运行绑定和完成凭证才能解除互斥。
+	if op.CompletedSequence == 0 {
+		if op.TargetRouteSHA256 != "" || op.SourceRetirementSHA256 != "" {
+			return fmt.Errorf("migration completion evidence without its atomic completion sequence")
+		}
+	} else if m.RuntimeBinding == nil || op.CompletedSequence < op.TargetMayHaveRunSequence ||
+		op.CompletedSequence-op.TargetMayHaveRunSequence < 2 ||
+		op.CompletedSequence > m.Sequence || !lifecycleDigest(op.TargetRouteSHA256) || !lifecycleDigest(op.SourceRetirementSHA256) {
+		return fmt.Errorf("migration complete requires native handoff, target route and whole original source retirement after authorization")
 	}
 	return nil
 }
@@ -430,6 +437,18 @@ func (m Model) BindMigrationRuntime(actor Owner, uid string, binding RuntimeBind
 	return next, next.Validate()
 }
 func (m Model) CompleteMigration(actor Owner, uid, targetRouteSHA, wholeSourceRetirementSHA string) (Model, error) {
+	// 完成写入可能已成功而调用方失去回复。只允许现任 Owner 用原 UID 和
+	// 两份完全相同的凭证读回终态。Store.apply 仍要重读并核对资源版本。
+	if op := m.Migration; op != nil && op.CompletedSequence != 0 {
+		if err := m.Validate(); err != nil {
+			return m, err
+		}
+		if actor != m.Owner || uid != op.Migration.UID ||
+			targetRouteSHA != op.TargetRouteSHA256 || wholeSourceRetirementSHA != op.SourceRetirementSHA256 {
+			return m, fmt.Errorf("completed migration owner, UID or evidence changed")
+		}
+		return m.Clone(), nil
+	}
 	next, err := m.migrationNext(actor, uid)
 	if err != nil {
 		return m, err

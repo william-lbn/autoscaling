@@ -112,7 +112,8 @@ func TestMigrationPendingCannotBeOverwrittenAndTargetIdentityFreezes(t *testing.
 	_, err := m.PlanMigrationTarget(m.Owner, m.Migration.Migration.UID, intent)
 	require.Error(t, err)
 }
-func TestMigrationSourceActualExitMustPrecedeTargetAuthorizationAndNeverResumes(t *testing.T) {
+func migrationReadyToComplete(t *testing.T) Model {
+	t.Helper()
 	m := pausedMigration(t)
 	uid := m.Migration.Migration.UID
 	_, err := m.AuthorizeMigrationTarget(m.Owner, uid)
@@ -149,7 +150,13 @@ func TestMigrationSourceActualExitMustPrecedeTargetAuthorizationAndNeverResumes(
 	binding := RuntimeBinding{ProtocolVersion: 1, OriginalBirth: m.Migration.Source.Birth, CurrentBirth: m.Migration.Target.Birth, CurrentRunnerPod: m.Migration.Target.Pod, CurrentNode: m.Migration.TargetIntent.Node, CurrentHostOrigin: m.Migration.TargetIntent.HostOrigin, Migration: m.Migration.Migration, Handoff: budget.ObjectRef{Name: "handoff", UID: "handoff-uid"}, HandoffSHA256: strings.Repeat("c", 64), Guest: *m.ResourceIdentity, PG: *m.PGInstance}
 	m, err = m.BindMigrationRuntime(m.Owner, uid, binding)
 	require.NoError(t, err)
-	_, err = m.CompleteMigration(m.Owner, uid, strings.Repeat("d", 64), "")
+	return m
+}
+
+func TestMigrationSourceActualExitMustPrecedeTargetAuthorizationAndNeverResumes(t *testing.T) {
+	m := migrationReadyToComplete(t)
+	uid := m.Migration.Migration.UID
+	_, err := m.CompleteMigration(m.Owner, uid, strings.Repeat("d", 64), "")
 	require.Error(t, err, "QEMU Wait不释放wholePod/native持有")
 	m, err = m.CompleteMigration(m.Owner, uid, strings.Repeat("d", 64), strings.Repeat("e", 64))
 	require.NoError(t, err)
@@ -205,4 +212,49 @@ func TestMigrationTargetRequiresIndependentNodeAndLedger(t *testing.T) {
 			require.Error(t, restored.Validate())
 		})
 	}
+}
+
+func TestMigrationCompletionRejectsPartialOrReorderedJournal(t *testing.T) {
+	ready := migrationReadyToComplete(t)
+	done, err := ready.CompleteMigration(ready.Owner, ready.Migration.Migration.UID, strings.Repeat("d", 64), strings.Repeat("e", 64))
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name        string
+		breakRecord func(*MigrationOperation)
+	}{
+		{"missing sequence", func(op *MigrationOperation) { op.CompletedSequence = 0 }},
+		{"route only", func(op *MigrationOperation) { op.CompletedSequence = 0; op.SourceRetirementSHA256 = "" }},
+		{"retirement only", func(op *MigrationOperation) { op.CompletedSequence = 0; op.TargetRouteSHA256 = "" }},
+		{"no resume at acceptance", func(op *MigrationOperation) { op.SourceNoResumeIntentSequence = op.AcceptedSequence }},
+		{"missing paused birth step", func(op *MigrationOperation) { op.SourceNoResumeIntentSequence = op.AcceptedSequence + 3 }},
+		{"missing exit step", func(op *MigrationOperation) { op.TargetMayHaveRunSequence = op.SourceNoResumeIntentSequence + 2 }},
+		{"missing handoff step", func(op *MigrationOperation) { op.CompletedSequence = op.TargetMayHaveRunSequence + 1 }},
+		{"completion at authorization", func(op *MigrationOperation) { op.CompletedSequence = op.TargetMayHaveRunSequence }},
+		{"completion before authorization", func(op *MigrationOperation) { op.CompletedSequence = op.SourceNoResumeIntentSequence }},
+		{"invalid route", func(op *MigrationOperation) { op.TargetRouteSHA256 = "invalid" }},
+		{"missing retirement", func(op *MigrationOperation) { op.SourceRetirementSHA256 = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broken := done.Clone()
+			tc.breakRecord(broken.Migration)
+			require.Error(t, broken.Validate())
+			op := broken.Migration
+			_, err := broken.CompleteMigration(broken.Owner, op.Migration.UID, op.TargetRouteSHA256, op.SourceRetirementSHA256)
+			require.Error(t, err)
+		})
+	}
+	require.NoError(t, done.Validate())
+
+	// 接管后可核实原有完成回执，但旧任失去读回权限，现任也不能重新授权目标。
+	owner := done.Owner
+	taken, err := done.Takeover(owner, "post-completion-owner")
+	require.NoError(t, err)
+	op := taken.Migration
+	_, err = taken.CompleteMigration(owner, op.Migration.UID, op.TargetRouteSHA256, op.SourceRetirementSHA256)
+	require.Error(t, err)
+	replayed, err := taken.CompleteMigration(taken.Owner, op.Migration.UID, op.TargetRouteSHA256, op.SourceRetirementSHA256)
+	require.NoError(t, err)
+	require.Equal(t, taken, replayed)
+	_, err = taken.AuthorizeMigrationTarget(taken.Owner, op.Migration.UID)
+	require.Error(t, err)
 }

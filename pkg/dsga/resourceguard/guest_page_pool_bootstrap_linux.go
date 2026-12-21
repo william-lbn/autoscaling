@@ -73,9 +73,7 @@ func (k *linuxKernel) guestPagePoolBootstrapOriginal(s *lockedState, c Bootstrap
 	if e != nil {
 		return nil, e
 	}
-	if e = current.validate(c.Identity, c.Limits.HugePools, false); e != nil {
-		return nil, e
-	}
+	// 持锁调用方按所处阶段核对本次读数，分别使用原启动预算或当前日志目标。
 	return &guestPagePoolBootstrapSource{source: source, plan: plan, earlySHA: physicalDigest(earlyRaw), current: current, native: native.binding}, nil
 }
 func (k *linuxKernel) guestPagePoolApplyNormal(l Limits) error {
@@ -126,13 +124,8 @@ func (k *linuxKernel) guestPagePoolReadFinal(id Identity, l Limits, source nativ
 	if e != nil {
 		return e
 	}
-	if e = facts.validate(id, l.HugePools, false); e != nil {
+	if e = facts.validateExact(id, l.HugePools); e != nil {
 		return e
-	}
-	for i, p := range l.HugePools {
-		if facts.Pools[i].Pages != p.Pages {
-			return fmt.Errorf("actual whole Guest pool target differs")
-		}
 	}
 	if _, e = hugeArrayReadOriginal(source, id, l); e != nil {
 		return e

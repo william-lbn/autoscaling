@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	core "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"strings"
 	"testing"
 )
 
@@ -105,4 +106,59 @@ func TestMigrationStoreRejectsChangedOriginalSourceWithoutAnyCAS(t *testing.T) {
 			api.mu.Unlock()
 		})
 	}
+}
+
+func TestMigrationStoreLostCompletionRecoversWithoutNewWrite(t *testing.T) {
+	api, store, _, _, _, _ := migrationStoreFixture(t)
+	ctx := context.Background()
+	ready := migrationReadyToComplete(t)
+	_, encoded, err := encode(ready, MaxEncodedBytes)
+	require.NoError(t, err)
+	api.change(func(vm *vmv1.VirtualMachine) {
+		vm.Annotations[control.JournalAnnotation] = encoded
+		vm.Status.Phase = vmv1.VmMigrating
+	})
+	before, err := store.Load(ctx)
+	require.NoError(t, err)
+	uid := ready.Migration.Migration.UID
+	route, retirement := strings.Repeat("d", 64), strings.Repeat("e", 64)
+	api.mu.Lock()
+	api.failAfterCommit = true
+	count := api.patches
+	api.mu.Unlock()
+	_, err = store.CompleteMigration(ctx, before, ready.Owner, uid, route, retirement)
+	var unknown *UnconfirmedWrite
+	require.ErrorAs(t, err, &unknown)
+
+	// 只按原 VM 读回。再次核对终态不可写第二次，旧快照也不可充当新证据。
+	restarted := api.client(t)
+	after, err := restarted.Load(ctx)
+	require.NoError(t, err)
+	done := after.State()
+	require.Equal(t, ready.Sequence+1, done.Sequence)
+	require.Equal(t, done.Sequence, done.Migration.CompletedSequence)
+	require.True(t, done.SourceRunnerExecutionForbidden(done.Migration.Source.RunnerPod.UID))
+	result, err := restarted.CompleteMigration(ctx, after, ready.Owner, uid, route, retirement)
+	require.NoError(t, err)
+	require.Equal(t, after.ResourceVersion(), result.ResourceVersion())
+	require.Equal(t, done, result.State())
+	for _, tc := range []struct {
+		owner              Owner
+		id, target, source string
+	}{
+		{ready.Migration.Origin, uid, route, retirement},
+		{ready.Owner, "other-uid", route, retirement},
+		{ready.Owner, uid, retirement, retirement},
+		{ready.Owner, uid, route, route},
+	} {
+		_, err := restarted.CompleteMigration(ctx, after, tc.owner, tc.id, tc.target, tc.source)
+		require.Error(t, err)
+	}
+	api.change(func(vm *vmv1.VirtualMachine) { vm.Annotations["keep"] = "advanced" })
+	_, err = restarted.CompleteMigration(ctx, after, ready.Owner, uid, route, retirement)
+	require.ErrorContains(t, err, "snapshot is stale")
+	api.mu.Lock()
+	writes := api.patches - count
+	api.mu.Unlock()
+	require.Equal(t, 1, writes)
 }

@@ -176,7 +176,10 @@ func (w *PGWorker) advanceSelectedSuspension(ctx context.Context) (bool, pgexec.
 	}
 	// An authenticated suspension supersedes any local automatic reopen.
 	// Discard only the in-memory choice. The closing WAL still owns recovery.
-	w.idleRootRecovery = nil
+	if r := w.idleRootRecovery; r != nil {
+		w.idleRootRecovery = nil
+		defer r.logSelectionStop("suspension_selected", time.Now())
+	}
 	snapshot, err := w.session.store.Load(ctx)
 	if err != nil {
 		return true, pgexec.AwaitingFact, err
