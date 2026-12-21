@@ -105,7 +105,7 @@ func (g *Guard) checkNormalQuotaResourceLocked(s *lockedState, r *record) error 
 	}
 	ref := r.NormalSplitQuota
 	original, count, w, e := normalSplitQuotaRead(s, normalSplitQuotaCommandKey(ref.Command))
-	if e != nil || count != normalSplitQuotaCompleteCount(original) || w.SHA[0] != ref.IntentSHA256 || !reflect.DeepEqual(original.Command, ref.Command) {
+	if e != nil || count != normalSplitQuotaCompleteCount(original) || ref.ProtocolVersion != normalSplitQuotaEntryVersion(original) || w.SHA[0] != ref.IntentSHA256 || !reflect.DeepEqual(original.Command, ref.Command) {
 		return errors.Join(ErrUnknown, e, fmt.Errorf("quota resource reference lacks complete original prefix"))
 	}
 	if e = g.rejectNormalSplitQuotaPendingLocked(s); e != nil {
@@ -179,6 +179,14 @@ func (g *Guard) recoverNormalQuotaAncestorsLocked(ctx context.Context, s *locked
 		}
 		if i > 0 {
 			prev := all[i-1].original
+			// 大页变化必须从上次完整交接的池开始。相邻普通事务不能隐藏另一次调池。
+			if h := x.original.HugeTransition; h != nil {
+				if !reflect.DeepEqual(prev.Command.HugePools, h.Original.HugePools) {
+					return errors.Join(ErrUnknown, fmt.Errorf("huge quota original pool discontinuity"))
+				}
+			} else if !reflect.DeepEqual(prev.Command.HugePools, x.original.Command.HugePools) {
+				return errors.Join(ErrUnknown, fmt.Errorf("normal quota changed original pool"))
+			}
 			if prev.Command.Revision >= x.original.Command.Revision || prev.Command.IssuerEpoch > x.original.Command.IssuerEpoch || x.original.Original.Parent.MemoryMaxBytes < prev.Command.MemoryMaxBytes || x.original.Original.Arrays.MemoryMaxBytes != prev.TargetArraysBytes || x.original.Original.Private.MemoryMaxBytes != normalSplitQuotaPrivateTarget(prev) {
 				return errors.Join(ErrUnknown, fmt.Errorf("quota ancestor ordering/cap continuity differs"))
 			}
@@ -235,7 +243,7 @@ func normalQuotaCloneRecord(r *record) (*record, error) {
 func (g *Guard) normalQuotaHandoffLocked(ctx context.Context, s *lockedState, r *record, auth normalSplitQuotaAuthorization, mode string, disk normalQuotaHandoffIO) (Evidence, error) {
 	var zero Evidence
 	unknown := func(e error) (Evidence, error) { return zero, errors.Join(ErrUnknown, e) }
-	if ctx == nil || r == nil || auth.check == nil || auth.original.validate() != nil || disk.save == nil || disk.syncState == nil || disk.quota.create == nil || disk.quota.syncFile == nil || disk.quota.syncDir == nil {
+	if ctx == nil || r == nil || auth.check == nil || (auth.original.HugeTransition != nil) != (auth.hugeMove != nil) || auth.original.validate() != nil || disk.save == nil || disk.syncState == nil || disk.quota.create == nil || disk.quota.syncFile == nil || disk.quota.syncDir == nil {
 		return unknown(fmt.Errorf("quota handoff original source/backend missing"))
 	}
 	if mode != "apply" && mode != "observe" && mode != "replay" && mode != "recover" {
@@ -364,7 +372,11 @@ func (g *Guard) normalQuotaHandoffLocked(ctx context.Context, s *lockedState, r 
 		if r.Held != nil {
 			held, budget = r.Held.limits(), r.Held.BudgetCommitmentID
 		}
-		if auth.original.Original.Parent.MemoryMaxBytes != held.MemoryMaxBytes || c.BudgetCommitmentID != budget && !normalQuotaBudgetHandoffMatches(auth.budgetHandoff, budget, c, auth.original.PGRequestSHA256) || c.OutsideUpperBytes != held.OutsideUpperBytes || !reflect.DeepEqual(c.HugePools, held.HugePools) {
+		poolMatches := reflect.DeepEqual(c.HugePools, held.HugePools)
+		if h := auth.original.HugeTransition; h != nil {
+			poolMatches = auth.hugeMove != nil && reflect.DeepEqual(h.Original, held) && h.validate(auth.original) == nil
+		}
+		if auth.original.Original.Parent.MemoryMaxBytes != held.MemoryMaxBytes || c.BudgetCommitmentID != budget && !normalQuotaBudgetHandoffMatches(auth.budgetHandoff, budget, c, auth.original.PGRequestSHA256) || c.OutsideUpperBytes != held.OutsideUpperBytes || !poolMatches {
 			return unknown(fmt.Errorf("quota changes original held budget/pools/outside envelope"))
 		}
 		before, e := g.kernel.ReadBounds(r.Identity, held)

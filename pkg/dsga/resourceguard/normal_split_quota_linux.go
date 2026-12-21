@@ -28,6 +28,7 @@ var normalSplitQuotaStages = [...]string{"pending", "first-applied", "second-app
 // P固定；缩容先A再N，扩容先N再A。F与counter是连续来源上界，不是current/RSS。
 type normalSplitQuotaOriginal struct {
 	CacheAllocation       *normalSplitCacheQuotaOriginal `json:"cache_allocation,omitempty"`
+	HugeTransition        *hugeQuotaTransition           `json:"huge_transition,omitempty"`
 	Command               Command                        `json:"command"`
 	SourceSHA256          string                         `json:"source_sha256"`
 	SplitIntentSHA256     string                         `json:"split_intent_sha256"`
@@ -60,6 +61,15 @@ func (v normalSplitQuotaOriginal) validate() error {
 	}
 	if v.TargetArraysBytes == 0 || uint64(v.TargetArraysBytes) >= math.MaxInt64 || uint64(v.TargetArraysBytes)%(64<<10) != 0 || uint64(v.Command.MemoryMaxBytes)%(64<<10) != 0 || v.Command.PidsMaxTasks != n.PidsMaxTasks {
 		return fmt.Errorf("quota target changes original task profile or alignment")
+	}
+	if h := v.HugeTransition; h != nil {
+		// 大页事务沿用四阶段，但不允许借此调整普通域的任一上限。
+		if v.CacheAllocation != nil || v.Command.MemoryMaxBytes != n.MemoryMaxBytes || v.TargetArraysBytes != a.MemoryMaxBytes {
+			return fmt.Errorf("huge transition changed normal quota or cache allocation")
+		}
+		if err := h.validate(v); err != nil {
+			return err
+		}
 	}
 	if v.CacheAllocation != nil {
 		return normalSplitCacheQuotaValidate(v)
@@ -99,6 +109,7 @@ type normalSplitQuotaAuthorization struct {
 	original      normalSplitQuotaOriginal
 	check         func(context.Context, *lockedState, *record, normalSplitQuotaOriginal) error
 	budgetHandoff *normalQuotaBudgetHandoff
+	hugeMove      func(context.Context, int) error
 }
 type normalSplitQuotaKernel interface {
 	normalSplitRead() (NormalSplitTopologySnapshot, error)
@@ -273,15 +284,12 @@ func (g *Guard) rejectNormalSplitQuotaPendingLocked(s *lockedState) error {
 }
 
 func normalSplitQuotaMatches(v normalSplitQuotaOriginal, now NormalSplitTopologySnapshot, firstDone, secondDone bool) error {
-	if v.CacheAllocation != nil {
-		if !firstDone || !secondDone {
-			return ErrUnknown
-		}
-		return normalSplitCacheQuotaMatches(v, now, 3)
+	if v.HugeTransition != nil && (secondDone && !firstDone || v.validate() != nil) {
+		return ErrUnknown
 	}
 	if v.CacheAllocation != nil {
 		if !firstDone || !secondDone {
-			return fmt.Errorf("P/A/N requires exact three-domain stage")
+			return ErrUnknown
 		}
 		return normalSplitCacheQuotaMatches(v, now, 3)
 	}
@@ -322,12 +330,13 @@ func normalSplitQuotaMatches(v normalSplitQuotaOriginal, now NormalSplitTopology
 // 私有有界事务，只由完整normal生产信封消费者交入opaque授权，不输出VM许可。
 // 普通Apply的原降限拒绝保持；本函数不改state.json/Held，交接由独立handoff完成。
 func (g *Guard) normalSplitQuotaLocked(ctx context.Context, s *lockedState, r *record, auth normalSplitQuotaAuthorization, mode string, disk normalSplitQuotaIO) (NormalSplitTopologySnapshot, error) {
-	if auth.original.CacheAllocation != nil {
-		return g.normalSplitCacheQuotaLocked(ctx, s, r, auth, mode, disk)
-	}
 	var zero NormalSplitTopologySnapshot
 	unknown := func(e error) (NormalSplitTopologySnapshot, error) { return zero, errors.Join(ErrUnknown, e) }
 	v := auth.original
+	huge := v.HugeTransition != nil
+	if huge != (auth.hugeMove != nil) {
+		return unknown(fmt.Errorf("huge transition and physical operation differ"))
+	}
 	if v.CacheAllocation != nil {
 		return g.normalSplitCacheQuotaLocked(ctx, s, r, auth, mode, disk)
 	}
@@ -341,10 +350,16 @@ func (g *Guard) normalSplitQuotaLocked(ctx context.Context, s *lockedState, r *r
 	if disk.create == nil || disk.syncFile == nil || disk.syncDir == nil {
 		return unknown(fmt.Errorf("quota durability backend missing"))
 	}
-	if e := auth.check(ctx, s, r, v); e != nil {
-		return unknown(e)
+	check := func() error {
+		if e := ctx.Err(); e != nil {
+			return e
+		}
+		if e := auth.check(ctx, s, r, v); e != nil {
+			return e
+		}
+		return g.rejectArrayPendingLocked(s, r)
 	}
-	if e := g.rejectArrayPendingLocked(s, r); e != nil {
+	if e := check(); e != nil {
 		return unknown(e)
 	}
 	key := normalSplitQuotaKey(v)
@@ -370,13 +385,15 @@ func (g *Guard) normalSplitQuotaLocked(ctx context.Context, s *lockedState, r *r
 			return unknown(fmt.Errorf("quota original revision/floor regressed"))
 		}
 	}
-	_, count, w, e := normalSplitQuotaRead(s, key)
+	old, count, w, e := normalSplitQuotaRead(s, key)
 	if e != nil {
 		return unknown(e)
 	}
+	if exists != (count > 0) {
+		return unknown(fmt.Errorf("quota prefix changed during inventory"))
+	}
 	if exists {
-		old, _, _, e := normalSplitQuotaRead(s, key)
-		if e != nil || !reflect.DeepEqual(old, v) {
+		if !reflect.DeepEqual(old, v) {
 			return unknown(fmt.Errorf("quota replay changed original intent"))
 		}
 		if count < 4 && mode != "replay" {
@@ -403,20 +420,37 @@ func (g *Guard) normalSplitQuotaLocked(ctx context.Context, s *lockedState, r *r
 	if mode == "observe" {
 		return unknown(fmt.Errorf("quota observation is not completed"))
 	}
+	// N/P/A 不变时，普通域读回无法区分两个物理步骤。每步只能
+	// 消费本次已核对的原前缀，不能在同步期间替换文件或跨过阶段。
+	prefix := func(index int) (normalSplitQuotaWitness, error) {
+		old, n, b, e := normalSplitQuotaRead(s, key)
+		if e != nil || n != index || !reflect.DeepEqual(old, v) || huge && b != w {
+			return b, errors.Join(e, fmt.Errorf("quota original prefix changed"))
+		}
+		return b, nil
+	}
 	appendStage := func(index int) error {
 		prev := ""
 		if index > 0 {
-			_, n, b, e := normalSplitQuotaRead(s, key)
-			if e != nil || n != index {
-				return errors.Join(e, fmt.Errorf("quota original prefix changed"))
+			b, e := prefix(index)
+			if e != nil {
+				return e
 			}
 			prev = b.SHA[index-1]
 		}
-		b, e := json.Marshal(normalSplitQuotaEntry{1, normalSplitQuotaScope, normalSplitQuotaStages[index], v, prev})
+		b, e := json.Marshal(normalSplitQuotaEntry{normalSplitQuotaEntryVersion(v), normalSplitQuotaEntryScope(v), normalSplitQuotaStages[index], v, prev})
 		if e != nil {
 			return e
 		}
-		return disk.create(s, normalSplitQuotaName(key, normalSplitQuotaStages[index]), b)
+		if e = disk.create(s, normalSplitQuotaName(key, normalSplitQuotaStages[index]), b); e != nil || !huge {
+			return e
+		}
+		_, n, next, e := normalSplitQuotaRead(s, key)
+		w.SHA[index], w.FileIDs[index] = physicalDigest(b), next.FileIDs[index]
+		if e != nil || n != index+1 || next != w {
+			return errors.Join(e, fmt.Errorf("huge quota stage did not extend original prefix"))
+		}
+		return nil
 	}
 	if !exists {
 		now, e := k.normalSplitRead()
@@ -440,13 +474,7 @@ func (g *Guard) normalSplitQuotaLocked(ctx context.Context, s *lockedState, r *r
 		if count >= step+2 {
 			continue
 		}
-		if e = ctx.Err(); e != nil {
-			return unknown(e)
-		}
-		if e = auth.check(ctx, s, r, v); e != nil {
-			return unknown(e)
-		}
-		if e = g.rejectArrayPendingLocked(s, r); e != nil {
+		if e = check(); e != nil {
 			return unknown(e)
 		}
 		for i := 0; i < count; i++ {
@@ -457,6 +485,14 @@ func (g *Guard) normalSplitQuotaLocked(ctx context.Context, s *lockedState, r *r
 		if e = disk.syncDir(s); e != nil {
 			return unknown(e)
 		}
+		if huge {
+			if _, e = prefix(step + 1); e != nil {
+				return unknown(e)
+			}
+			if e = check(); e != nil {
+				return unknown(e)
+			}
+		}
 		now, e := k.normalSplitRead()
 		if e != nil {
 			return unknown(e)
@@ -466,7 +502,16 @@ func (g *Guard) normalSplitQuotaLocked(ctx context.Context, s *lockedState, r *r
 		if beforeErr != nil && afterErr != nil {
 			return unknown(fmt.Errorf("quota actual partial step is neither original before nor exact after"))
 		}
-		if beforeErr == nil {
+		if huge {
+			// 只有原物理执行器可判定这一步已经生效、需要续写或必须拒绝。
+			// 失败时保留原前缀，绝不改写普通域或自动重试。
+			if e = auth.hugeMove(ctx, step); e != nil {
+				return unknown(e)
+			}
+			if e = check(); e != nil {
+				return unknown(e)
+			}
+		} else if beforeErr == nil {
 			name, node, target := "arrays", *v.Original.Arrays, v.TargetArraysBytes
 			if (v.growing() && step == 0) || (!v.growing() && step == 1) {
 				name, node, target = "normal", v.Original.Parent, v.Command.MemoryMaxBytes
@@ -495,13 +540,7 @@ func (g *Guard) normalSplitQuotaLocked(ctx context.Context, s *lockedState, r *r
 		}
 		count = step + 2
 	}
-	if e = ctx.Err(); e != nil {
-		return unknown(e)
-	}
-	if e = auth.check(ctx, s, r, v); e != nil {
-		return unknown(e)
-	}
-	if e = g.rejectArrayPendingLocked(s, r); e != nil {
+	if e = check(); e != nil {
 		return unknown(e)
 	}
 	now, e := k.normalSplitRead()
@@ -516,9 +555,9 @@ func (g *Guard) normalSplitQuotaLocked(ctx context.Context, s *lockedState, r *r
 			return unknown(e)
 		}
 	}
-	_, count, before, e := normalSplitQuotaRead(s, key)
-	if e != nil || count != 4 {
-		return unknown(fmt.Errorf("quota completed prefix unavailable: %v", e))
+	before, e := prefix(4)
+	if e != nil {
+		return unknown(e)
 	}
 	j.durable.Delete(before)
 	for _, stage := range normalSplitQuotaStages {
@@ -528,6 +567,18 @@ func (g *Guard) normalSplitQuotaLocked(ctx context.Context, s *lockedState, r *r
 	}
 	if e = disk.syncDir(s); e != nil {
 		return unknown(e)
+	}
+	if huge {
+		if e = check(); e != nil {
+			return unknown(e)
+		}
+		now, e = k.normalSplitRead()
+		if e != nil {
+			return unknown(e)
+		}
+		if e = normalSplitQuotaMatches(v, now, true, true); e != nil {
+			return unknown(e)
+		}
 	}
 	_, _, after, e := normalSplitQuotaRead(s, key)
 	if e != nil || before != after {

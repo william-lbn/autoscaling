@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 )
@@ -124,7 +125,7 @@ func (g *Guard) observeMigrationIdleLocked(ctx context.Context, s *lockedState, 
 	if e != nil {
 		return out, e
 	}
-	_, _, quota, e := normalSplitQuotaRead(s, normalSplitQuotaCommandKey(r.NormalSplitQuota.Command))
+	original, _, quota, e := normalSplitQuotaRead(s, normalSplitQuotaCommandKey(r.NormalSplitQuota.Command))
 	if e != nil {
 		return out, e
 	}
@@ -152,7 +153,11 @@ func (g *Guard) observeMigrationIdleLocked(ctx context.Context, s *lockedState, 
 	if e = ctx.Err(); e != nil {
 		return out, e
 	}
-	out = MigrationIdleReadback{ProtocolVersion: 1, Scope: migrationIdleScope, Idle: true, Identity: r.Identity, IssuerFloorEpoch: r.Floor, BudgetCommitmentID: budget, ResourceRevision: revision, Birth: *r.Birth, NormalQuotaProtocolVersion: r.NormalSplitQuota.ProtocolVersion, RootRecordSHA256: before.SHA256, QuotaJournalSHA256: physicalDigest(quotaRaw), ArrayRegistrySHA256: a.RegistrySHA, NativePolicySHA256: a.NativePolicySHA, ResourceSourceSHA256: a.ResourceSourceSHA, PGBootID: control.Uint64(a.PGBoot), ArrayMappingGeneration: control.Uint64(a.MappingGeneration), HugeCgroupJournalSHA256: hugeSHA, GuestPagePoolStage: stage, Limits: limits, Actual: actual}
+	protocol, e := migrationIdleQuotaProtocol(r.NormalSplitQuota, original, stage != nil)
+	if e != nil {
+		return out, migrationIdleUnknown(e)
+	}
+	out = MigrationIdleReadback{ProtocolVersion: 1, Scope: migrationIdleScope, Idle: true, Identity: r.Identity, IssuerFloorEpoch: r.Floor, BudgetCommitmentID: budget, ResourceRevision: revision, Birth: *r.Birth, NormalQuotaProtocolVersion: protocol, RootRecordSHA256: before.SHA256, QuotaJournalSHA256: physicalDigest(quotaRaw), ArrayRegistrySHA256: a.RegistrySHA, NativePolicySHA256: a.NativePolicySHA, ResourceSourceSHA256: a.ResourceSourceSHA, PGBootID: control.Uint64(a.PGBoot), ArrayMappingGeneration: control.Uint64(a.MappingGeneration), HugeCgroupJournalSHA256: hugeSHA, GuestPagePoolStage: stage, Limits: limits, Actual: actual}
 	out.RootJournalSHA256, e = out.snapshotDigest()
 	if e != nil {
 		return MigrationIdleReadback{}, e
@@ -161,6 +166,22 @@ func (g *Guard) observeMigrationIdleLocked(ctx context.Context, s *lockedState, 
 		return MigrationIdleReadback{}, migrationIdleUnknown(e)
 	}
 	return out, nil
+}
+
+// v4 是内部阶段格式，原控制器仍使用普通配额协议 1，在线收缩另有标记。
+// 仅在整池来源、命令和原日志摘要一致时投影。快照保留实际日志摘要。
+func migrationIdleQuotaProtocol(ref *normalSplitQuotaStateReference, v normalSplitQuotaOriginal, hasPool bool) (uint32, error) {
+	expected, e := normalQuotaReference(v)
+	if e != nil || ref == nil || !reflect.DeepEqual(expected, ref) {
+		return 0, ErrUnknown
+	}
+	if ref.ProtocolVersion == 4 {
+		if !hasPool || v.HugeTransition == nil || v.validate() != nil {
+			return 0, ErrUnknown
+		}
+		return 1, nil
+	}
+	return ref.ProtocolVersion, nil
 }
 
 func (g *Guard) migrationIdleHugeLocked(s *lockedState, r *record, stage *GuestPagePoolStageEvidence) (string, error) {

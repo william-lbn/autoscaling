@@ -164,7 +164,7 @@ func (g *Guard) prepareNormalQuotaBudgetSource(ctx context.Context) error {
 			return e
 		}
 		source.sourceSHA256 = physicalDigest(raw)
-		if _, _, _, e = source.freshLocked(ctx, s, r); e != nil {
+		if e = source.checkInitialBudgetLocked(ctx, s, r, inputs); e != nil {
 			return e
 		}
 		existing, loaded := normalQuotaBudgetSources.LoadOrStore(g, source)
@@ -179,6 +179,11 @@ func (g *Guard) prepareNormalQuotaBudgetSource(ctx context.Context) error {
 }
 
 func (o *normalQuotaBudgetSource) freshLocked(ctx context.Context, s *lockedState, r *record) (normalInflightSourceFacts, normalInflightSourceTerms, uint64, error) {
+	return o.freshForPoolStageLocked(ctx, s, r, nil)
+}
+
+// 普通读者只核已持有的整池。专用入口先按原日志确定唯一阶段，仍须独立双读完整内核事实。
+func (o *normalQuotaBudgetSource) freshForPoolStageLocked(ctx context.Context, s *lockedState, r *record, stage []HugePool) (normalInflightSourceFacts, normalInflightSourceTerms, uint64, error) {
 	fail := func(e error) (normalInflightSourceFacts, normalInflightSourceTerms, uint64, error) {
 		return normalInflightSourceFacts{}, normalInflightSourceTerms{}, 0, errors.Join(ErrUnknown, e)
 	}
@@ -248,14 +253,8 @@ func (o *normalQuotaBudgetSource) freshLocked(ctx context.Context, s *lockedStat
 	if e != nil || !reflect.DeepEqual(a, b) {
 		return fail(errors.Join(e, fmt.Errorf("normal quota kernel source changed across read")))
 	}
-	if ref.HugeMigrationPoolOnly() {
-		limits := r.Bootstrap.Original.Limits
-		if r.Held != nil {
-			limits = r.Held.limits()
-		}
-		if e = b.matchOriginalGuestHugeLimits(limits); e != nil {
-			return fail(e)
-		}
+	if e = b.matchBudgetPoolStage(r, stage); e != nil {
+		return fail(e)
 	}
 	t, e := normalInflightCalculateCPUFixed(b, ref, cpu)
 	if e != nil {

@@ -430,6 +430,35 @@ func (g *Guard) ReplayOriginal(ctx context.Context, command Command) (Evidence, 
 	return g.apply(ctx, command, true)
 }
 
+// 旧协议允许没有大页 cgroup 证据。已选 Guest 整池的运行命令则必须同时
+// 实读全部池和双限，并保持原启动的绑定。只核对事实，不从请求恢复绑定。
+func (r *record) genericActual(e Evidence, limits Limits) error {
+	if err := e.matchesLimits(r.Identity, limits); err != nil {
+		return err
+	}
+	if err := e.systemPlacementMatches(limits.SystemMemoryMaxBytes); err != nil {
+		return err
+	}
+	if r.Bootstrap == nil || r.Bootstrap.GuestPagePool == nil {
+		return nil
+	}
+	final := r.Bootstrap.GuestPagePool.FinalObserved
+	if final == nil || final.HugeArrayPools == nil {
+		return ErrUnknown
+	}
+	original := final.HugeArrayPools
+	now := e.HugeArrayPools
+	if now == nil || now.PolicySHA256 != original.PolicySHA256 || now.PostgresGID != original.PostgresGID || len(now.Pools) != len(original.Pools) {
+		return fmt.Errorf("%w: original Guest pool binding differs", ErrUnknown)
+	}
+	for i, h := range now.Pools {
+		if h.Migration.ProtocolVersion != original.Pools[i].Migration.ProtocolVersion || h.Migration.Inflight != 0 {
+			return fmt.Errorf("%w: Guest pool migration unconfirmed", ErrUnknown)
+		}
+	}
+	return nil
+}
+
 func (g *Guard) apply(ctx context.Context, command Command, replay bool) (Evidence, error) {
 	var evidence Evidence
 	if err := command.Validate(); err != nil {
@@ -471,7 +500,8 @@ func (g *Guard) apply(ctx context.Context, command Command, replay bool) (Eviden
 		if r.Original != nil && !r.Applied && (!same || !replay) {
 			return ErrUnknown
 		}
-		if same && !r.Applied && replay && r.Bootstrap != nil && r.Bootstrap.GuestPagePool != nil {
+		guestPool := r.Bootstrap != nil && r.Bootstrap.GuestPagePool != nil
+		if same && !r.Applied && replay && guestPool {
 			if e := g.rejectArrayPendingLocked(s, r); e != nil {
 				return e
 			}
@@ -480,12 +510,16 @@ func (g *Guard) apply(ctx context.Context, command Command, replay bool) (Eviden
 			if e != nil {
 				return errors.Join(ErrUnknown, e)
 			}
-			if e = evidence.matches(command); e != nil {
+			if e = r.genericActual(evidence, command.limits()); e != nil {
 				return errors.Join(ErrUnknown, e)
 			}
 			r.Applied = true
 			r.Held = r.Original
-			return s.save(r)
+			// 同额续接也会换掉 state 的 inode，须和首次完成一样见证新文件。
+			if e = s.save(r); e != nil {
+				return errors.Join(ErrUnknown, e)
+			}
+			return g.confirmNormalQuotaMetadataLocked(ctx, s, r)
 		}
 		if same && r.Applied {
 			var err error
@@ -493,7 +527,7 @@ func (g *Guard) apply(ctx context.Context, command Command, replay bool) (Eviden
 			if err != nil {
 				return err
 			}
-			return evidence.matches(command)
+			return r.genericActual(evidence, command.limits())
 		}
 		if !same {
 			if replay {
@@ -517,13 +551,29 @@ func (g *Guard) apply(ctx context.Context, command Command, replay bool) (Eviden
 		if same && !r.Applied {
 			decreaseErr = errors.Join(ErrUnknown, decreaseErr)
 		}
+		var held Limits
 		if r.Bootstrap != nil {
-			heldNormal := r.Bootstrap.Original.Limits.MemoryMaxBytes
+			held = r.Bootstrap.Original.Limits
 			if r.Held != nil {
-				heldNormal = r.Held.MemoryMaxBytes
+				held = r.Held.limits()
 			}
-			if command.MemoryMaxBytes < heldNormal {
+			if command.MemoryMaxBytes < held.MemoryMaxBytes {
 				return fmt.Errorf("%w: target is below original held normal limit", decreaseErr)
+			}
+		}
+		// 首次 quota 之前同样禁止绕开整池事务。保留旧普通域扩容，
+		// 但绝不借全量写者把漂移的整池或任一 cgroup 上限写回原值。
+		var normalOnly func(Limits) error
+		if guestPool {
+			if !reflect.DeepEqual(command.HugePools, held.HugePools) {
+				return fmt.Errorf("Guest pool change requires the original quota transaction")
+			}
+			if command.MemoryMaxBytes != held.MemoryMaxBytes {
+				k, ok := g.kernel.(interface{ applyNormalBoundsOnly(Limits) error })
+				if !ok {
+					return ErrUnknown
+				}
+				normalOnly = k.applyNormalBoundsOnly
 			}
 		}
 		// 后续采样仍用于拒绝明显不安全的目标，不作为排空或未来预算证明。
@@ -536,6 +586,11 @@ func (g *Guard) apply(ctx context.Context, command Command, replay bool) (Eviden
 		// 本VM文件锁串行本服务写者；特权外部修改仍是目标环境须隔离/验收的边界。
 		if r.Bootstrap != nil && command.MemoryMaxBytes < before.MemoryMaxBytes {
 			return fmt.Errorf("%w: target is below actual normal limit", decreaseErr)
+		}
+		if guestPool {
+			if err = r.genericActual(before, held); err != nil {
+				return errors.Join(ErrUnknown, err)
+			}
 		}
 		// 原N不会在运行期变化，因此上次有限约束应仍在；迁入/外部改限导致漂移时，
 		// 在新WAL及任何资源写前拒绝。占用超限不是靠重写同一个pids.max即可排空。
@@ -569,14 +624,31 @@ func (g *Guard) apply(ctx context.Context, command Command, replay bool) (Eviden
 		if err := g.rejectArrayPendingLocked(s, r); err != nil {
 			return err
 		}
-		if err := g.kernel.Apply(command); err != nil {
+		if guestPool {
+			// 仅更换预算或元数据时不写内核。普通域扩容也在落盘后重核原进程和实测值。
+			if normalOnly != nil {
+				if e := normalImmutableBoundsPreflight(g.kernel, command.limits()); e != nil {
+					return errors.Join(ErrUnknown, e)
+				}
+				actual, e := g.kernel.Read(command)
+				if e != nil {
+					return errors.Join(ErrUnknown, e)
+				}
+				if e = r.genericActual(actual, held); e != nil || total > uint64(actual.GuestMemTotalBytes) || ctx.Err() != nil {
+					return errors.Join(ErrUnknown, e, ctx.Err())
+				}
+				if e = normalOnly(command.limits()); e != nil {
+					return errors.Join(ErrUnknown, e)
+				}
+			}
+		} else if err := g.kernel.Apply(command); err != nil {
 			return fmt.Errorf("%w: resource write may have applied: %v", ErrUnknown, err)
 		}
 		evidence, err = g.kernel.Read(command)
 		if err != nil {
 			return fmt.Errorf("%w: resource write readback: %v", ErrUnknown, err)
 		}
-		if err := evidence.matches(command); err != nil {
+		if err := r.genericActual(evidence, command.limits()); err != nil {
 			return fmt.Errorf("%w: %v", ErrUnknown, err)
 		}
 		r.Applied = true
@@ -616,7 +688,7 @@ func (g *Guard) Observe(ctx context.Context, command Command) (Evidence, error) 
 		if err != nil {
 			return err
 		}
-		if err := evidence.matches(command); err != nil {
+		if err := r.genericActual(evidence, command.limits()); err != nil {
 			return fmt.Errorf("%w: %v", ErrUnknown, err)
 		}
 		if !r.Applied {

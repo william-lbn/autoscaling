@@ -24,12 +24,18 @@ type normalSplitCacheQuotaOriginal struct {
 }
 
 func normalSplitQuotaEntryVersion(v normalSplitQuotaOriginal) uint32 {
+	if v.HugeTransition != nil {
+		return 4
+	}
 	if v.CacheAllocation != nil {
 		return 3
 	}
 	return 1
 }
 func normalSplitQuotaEntryScope(v normalSplitQuotaOriginal) string {
+	if v.HugeTransition != nil {
+		return "original-normal-split-quota-v4"
+	}
 	if v.CacheAllocation != nil {
 		return "original-normal-split-quota-v3"
 	}

@@ -27,9 +27,26 @@ func (g *Guard) RecoverNormalQuota(ctx context.Context, v NormalQuotaEnvelope) (
 }
 
 type normalQuotaStoredEnvelope struct {
-	ProtocolVersion        uint32              `json:"protocol_version"`
-	Envelope               NormalQuotaEnvelope `json:"envelope"`
-	FromBudgetCommitmentID string              `json:"from_budget_commitment_id"`
+	// 内部版本 2 只用于切换整池。保存首次拓扑，避免外层意图落盘后、
+	// 首个 WAL 前失答时用波动的 memory.current 重算出另一份意图。
+	HugeOriginal           *normalSplitQuotaOriginal `json:"huge_original,omitempty"`
+	ProtocolVersion        uint32                    `json:"protocol_version"`
+	Envelope               NormalQuotaEnvelope       `json:"envelope"`
+	FromBudgetCommitmentID string                    `json:"from_budget_commitment_id"`
+}
+
+func (e normalQuotaStoredEnvelope) checkOriginal(c Command) error {
+	if e.HugeOriginal == nil {
+		if e.ProtocolVersion == 1 {
+			return nil
+		}
+		return ErrUnknown
+	}
+	v := e.HugeOriginal
+	if e.ProtocolVersion != 2 || v.HugeTransition == nil || v.validate() != nil || !reflect.DeepEqual(v.Command, c) {
+		return ErrUnknown
+	}
+	return nil
 }
 
 func normalQuotaEnvelopeName(c Command) string {
@@ -66,7 +83,7 @@ func (g *Guard) normalQuota(ctx context.Context, v NormalQuotaEnvelope, mode str
 		}
 		entry := normalQuotaStoredEnvelope{ProtocolVersion: 1, Envelope: v, FromBudgetCommitmentID: fromBudget}
 		if exists {
-			if control.UnmarshalObject(stored, &entry) != nil || entry.ProtocolVersion != 1 || control.ValidateID(entry.FromBudgetCommitmentID, "original budget") != nil {
+			if control.UnmarshalObject(stored, &entry) != nil || entry.checkOriginal(v.Command) != nil || control.ValidateID(entry.FromBudgetCommitmentID, "original budget") != nil {
 				return normalQuotaFailure(1070, ErrUnknown)
 			}
 			retained, err := json.Marshal(entry.Envelope)
@@ -100,18 +117,28 @@ func (g *Guard) normalQuota(ctx context.Context, v NormalQuotaEnvelope, mode str
 		}
 		if count == 0 {
 			original.Original = top.Current
+			if entry.HugeOriginal != nil {
+				original = *entry.HugeOriginal
+			}
 		}
-		auth, err := g.normalQuotaAuthorizeLocked(ctx, s, r, v, top, original.Original, fromBudget)
+		auth, err := g.normalQuotaAuthorizeLocked(ctx, s, r, v, top, original.Original, fromBudget, original.HugeTransition)
 		if err != nil {
 			return normalQuotaFailure(1097, err)
+		}
+		if exists && ((entry.HugeOriginal != nil) != (auth.original.HugeTransition != nil) ||
+			entry.HugeOriginal != nil && !reflect.DeepEqual(*entry.HugeOriginal, auth.original)) {
+			return normalQuotaFailure(1100, ErrUnknown)
 		}
 		if count > 0 && !reflect.DeepEqual(auth.original, original) {
 			return normalQuotaFailure(1100, errors.Join(ErrUnknown, fmt.Errorf("normal quota retained authorization changed")))
 		}
 		if !exists {
+			if auth.original.HugeTransition != nil {
+				entry.ProtocolVersion, entry.HugeOriginal = 2, &auth.original
+			}
 			encodedEntry, encodeErr := json.Marshal(entry)
-			if encodeErr != nil {
-				return normalQuotaFailure(1105, encodeErr)
+			if encodeErr != nil || len(encodedEntry) > 64<<10 {
+				return normalQuotaFailure(1105, errors.Join(ErrUnknown, encodeErr))
 			}
 			if err = s.createPhysicalFile(normalQuotaEnvelopeName(v.Command), encodedEntry); err != nil {
 				return normalQuotaFailure(1108, errors.Join(ErrUnknown, err))
@@ -154,7 +181,7 @@ func (g *Guard) normalQuota(ctx context.Context, v NormalQuotaEnvelope, mode str
 	return out, nil
 }
 
-func (g *Guard) normalQuotaAuthorizeLocked(ctx context.Context, s *lockedState, r *record, v NormalQuotaEnvelope, top NormalSplitTopologyResult, before NormalSplitTopologySnapshot, fromBudget string) (normalSplitQuotaAuthorization, error) {
+func (g *Guard) normalQuotaAuthorizeLocked(ctx context.Context, s *lockedState, r *record, v NormalQuotaEnvelope, top NormalSplitTopologyResult, before NormalSplitTopologySnapshot, fromBudget string, retained *hugeQuotaTransition) (normalSplitQuotaAuthorization, error) {
 	fail := func(stage uint16, e error) (normalSplitQuotaAuthorization, error) {
 		return normalSplitQuotaAuthorization{}, normalQuotaFailure(stage, errors.Join(ErrUnknown, e))
 	}
@@ -180,7 +207,11 @@ func (g *Guard) normalQuotaAuthorizeLocked(ctx context.Context, s *lockedState, 
 		}
 		cancelPeak = &peak
 	}
-	arrays, generation, e := g.normalQuotaArraysLocked(ctx, s, r, v, before)
+	progress, e := g.hugeQuotaStateLocked(s, r, c, retained)
+	if e != nil {
+		return fail(2150, e)
+	}
+	arrays, generation, e := g.normalQuotaArraysLocked(ctx, s, r, v, before, progress)
 	if e != nil {
 		return fail(2150, e)
 	}
@@ -191,7 +222,7 @@ func (g *Guard) normalQuotaAuthorizeLocked(ctx context.Context, s *lockedState, 
 	if e != nil {
 		return fail(2152, e)
 	}
-	budget, e := g.normalQuotaBudgetPrivateLocked(ctx, s, r, before, targetPrivate, arrays)
+	budget, e := g.quotaStepBudgetLocked(ctx, s, r, v, before, targetPrivate, arrays, progress)
 	if e != nil {
 		return fail(2154, e)
 	}
@@ -207,6 +238,9 @@ func (g *Guard) normalQuotaAuthorizeLocked(ctx context.Context, s *lockedState, 
 	req, _ := json.Marshal(v.PGRequest)
 	original := normalSplitQuotaOriginal{Command: c, SourceSHA256: budget.sourceSHA256, SplitIntentSHA256: top.IntentSHA256, SplitCompletionSHA256: top.CompletionSHA256, PGRequestSHA256: physicalDigest(req), MappingGeneration: generation, Original: before, TargetArraysBytes: arrays, ForceUpperBytes: budget.forceUpperBytes, CounterGapBytes: budget.counterGapBytes}
 	original.CacheAllocation = cacheOriginal
+	if progress != nil {
+		original.HugeTransition = progress.transition
+	}
 	if e := original.validate(); e != nil {
 		return fail(2164, e)
 	}
@@ -236,22 +270,31 @@ func (g *Guard) normalQuotaAuthorizeLocked(ctx context.Context, s *lockedState, 
 				return normalQuotaFailure(2583, err)
 			}
 		}
-		a, gen, e := g.normalQuotaArraysLocked(checkCtx, state, record, v, before)
+		fresh, e := g.hugeQuotaStateLocked(state, record, c, original.HugeTransition)
+		if e != nil || (fresh != nil) != (progress != nil) {
+			return normalQuotaFailure(2584, errors.Join(ErrUnknown, e))
+		}
+		a, gen, e := g.normalQuotaArraysLocked(checkCtx, state, record, v, before, fresh)
 		if e != nil || a != arrays || gen != generation {
 			return normalQuotaFailure(2585, errors.Join(ErrUnknown, e))
 		}
-		next, e := g.normalQuotaBudgetPrivateLocked(checkCtx, state, record, before, targetPrivate, arrays)
+		next, e := g.quotaStepBudgetLocked(checkCtx, state, record, v, before, targetPrivate, arrays, fresh)
 		if e != nil || next != budget {
 			return normalQuotaFailure(2589, errors.Join(ErrUnknown, e, fmt.Errorf("normal quota budget source changed")))
 		}
 		return nil
+	}
+	if progress != nil {
+		auth.hugeMove = func(stepCtx context.Context, step int) error {
+			return g.moveHugeQuotaLocked(stepCtx, s, r, original, step)
+		}
 	}
 	return auth, nil
 }
 
 // 原resource flock→registry.mu；helper RPC同一resource锁串行。持续A硬cap与固定
 // reserve覆盖未来合法helper；原helper未唯一退出/旧代未知时不允许本交易。
-func (g *Guard) normalQuotaArraysLocked(ctx context.Context, state *lockedState, r *record, v NormalQuotaEnvelope, before NormalSplitTopologySnapshot) (control.Uint64, control.Uint64, error) {
+func (g *Guard) normalQuotaArraysLocked(ctx context.Context, state *lockedState, r *record, v NormalQuotaEnvelope, before NormalSplitTopologySnapshot, progress *hugeQuotaProgress) (control.Uint64, control.Uint64, error) {
 	if before.Arrays == nil {
 		return 0, 0, normalQuotaFailure(3200, ErrUnknown)
 	}
@@ -293,10 +336,13 @@ func (g *Guard) normalQuotaArraysLocked(ctx context.Context, state *lockedState,
 		return 0, 0, normalQuotaFailure(3240, ErrUnknown)
 	}
 	if !policy.ArrayProvider.empty() {
-		if e := g.checkHugeQuotaArraysLocked(r, o.pending.Source, v, current.request, before.Arrays.MemoryMaxBytes); e != nil {
+		if e := g.checkHugeQuotaArraysLocked(r, o.pending.Source, v, current.request, before.Arrays.MemoryMaxBytes, progress); e != nil {
 			return 0, 0, normalQuotaFailure(3240, e)
 		}
 		return before.Arrays.MemoryMaxBytes, control.Uint64(current.request.MappingGeneration), nil
+	}
+	if progress != nil {
+		return 0, 0, ErrUnknown
 	}
 	if v.ProtocolVersion == 3 {
 		// 原类型已由NativeBirth完整解码/审核；只读挑出明确新profile，不能旧1隐式升级。
