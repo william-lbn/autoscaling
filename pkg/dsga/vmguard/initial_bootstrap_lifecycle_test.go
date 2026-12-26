@@ -313,7 +313,12 @@ func TestInitialLifecycleUncertainGrowNeverRepeats(t *testing.T) {
 	f, cmd, trace := initialLifecycleFixture(t, "set-drop")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	require.Error(t, f.runner.RunQEMU(ctx, cmd))
+	failure := f.runner.RunQEMU(ctx, cmd)
+	var diagnostic *initialDriveFailure
+	require.ErrorAs(t, failure, &diagnostic)
+	require.Equal(t, "qmpSet", diagnostic.phase)
+	require.GreaterOrEqual(t, diagnostic.elapsed, diagnostic.phaseElapsed)
+	require.GreaterOrEqual(t, diagnostic.phaseElapsed, time.Duration(0))
 	b, e := os.ReadFile(trace)
 	require.NoError(t, e)
 	require.Equal(t, 1, bytes.Count(b, []byte("qom_set:")))

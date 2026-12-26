@@ -1,8 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+
 	vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
+	"github.com/neondatabase/autoscaling/pkg/dsga/bootstrap"
 	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
 )
 
@@ -37,8 +42,20 @@ func validateFixedRuntimeVMSpec(cfg *Config, spec *vmv1.VirtualMachineSpec) erro
 	if spec.DSGABootstrap == nil || (cfg.compactBoot == nil && (cfg.runtimeBoot == nil || !cfg.runtimeBoot.Enabled())) {
 		return fmt.Errorf("fixed runtime mode has no original managed source")
 	}
-	if len(spec.Guest.Command) != 0 || len(spec.Guest.Args) != 0 || len(spec.Guest.Env) != 0 || len(spec.Disks) != 0 || spec.TLS != nil || spec.InitScript != "" || spec.EnableSSH != nil && *spec.EnableSSH {
+	if len(spec.Guest.Command) != 0 || len(spec.Guest.Args) != 0 || len(spec.Guest.Env) != 0 || len(spec.Disks) != 0 || spec.InitScript != "" || spec.EnableSSH != nil && *spec.EnableSSH {
 		return fmt.Errorf("fixed runtime forbids legacy command/env/init scripts, SSH and undeclared data mounts")
+	}
+	if spec.TLS != nil {
+		// 只恢复普通页 v3 原任务的私有预热入口。沿用解码器对 VM、启动代次、
+		// CA、签发者、DNS、固定目录、有效期和专用 TCP 端口的完整校验。
+		raw, err := bootstrap.DecodeRuntime(spec, cfg.resourceDump)
+		var doc resourceguard.RuntimeDocument
+		if err != nil || cfg.compactBoot != nil || !bytes.Equal(raw, cfg.initialBootstrap.RuntimeJSON) ||
+			fmt.Sprintf("%x", sha256.Sum256(raw)) != cfg.runtimeBoot.RuntimeDocumentSHA256() ||
+			json.Unmarshal(raw, &doc) != nil || doc.ProtocolVersion != 3 ||
+			doc.ComputeStartup == nil || doc.ComputeStartup.PrivatePrewarm == nil {
+			return fmt.Errorf("fixed runtime requires the original private prewarm TLS binding")
+		}
 	}
 	if spec.Guest.Settings != nil && (len(spec.Guest.Settings.Sysctl) != 0 || spec.Guest.Settings.Swap != nil) {
 		return fmt.Errorf("fixed runtime forbids legacy sysctl/swap overrides")

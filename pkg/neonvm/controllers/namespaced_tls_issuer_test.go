@@ -16,6 +16,7 @@ import (
 
 	certv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
+	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -59,8 +60,9 @@ func TestPrivateIssuerUsesVMNamespaceAndOriginalAuthority(t *testing.T) {
 	}
 	client := fake.NewClientBuilder().WithScheme(s).WithObjects(issuer, vm).Build()
 	r := &VMReconciler{Client: client, APIReader: client, Scheme: s, Config: &ReconcilerConfig{NamespacedTLSIssuers: sites}}
-	if _, err = r.reconcileCertificateSecret(ctx, vm); err != nil {
-		t.Fatal(err)
+	pending, err := r.reconcileCertificateSecret(ctx, vm)
+	if err != nil || pending != nil {
+		t.Fatalf("first issue must wait for a verified certificate: %v", err)
 	}
 	var req certv1.CertificateRequest
 	if err = client.Get(ctx, types.NamespacedName{Name: vm.Name, Namespace: ns}, &req); err != nil {
@@ -110,6 +112,31 @@ func TestPrivateIssuerUsesVMNamespaceAndOriginalAuthority(t *testing.T) {
 	if err = bound.checkPair(vm, cert, key); err != nil {
 		t.Fatal(err)
 	}
+	// While the next CSR is pending, only a usable, still-bound old pair
+	// can keep this VM ready. Keep the expiry far from wall-clock boundaries.
+	renewing := vm.DeepCopy()
+	renewing.Spec.TLS.ExpireAfter.Duration = 3 * time.Hour
+	renewing.Spec.TLS.RenewBefore.Duration = 2 * time.Hour
+	previous := &core.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: vm.Status.TLSSecretName, Namespace: ns, OwnerReferences: tmp.OwnerReferences},
+		Type:       core.SecretTypeTLS,
+		Data:       map[string][]byte{core.TLSCertKey: cert, core.TLSPrivateKeyKey: key},
+	}
+	if err = client.Create(ctx, previous); err != nil {
+		t.Fatal(err)
+	}
+	active, err := r.reconcileCertificateSecret(ctx, renewing)
+	if err != nil || active == nil || active.Name != previous.Name {
+		t.Fatalf("valid old pair not retained during renewal: %v", err)
+	}
+	previous.Data[core.TLSPrivateKeyKey] = []byte("not a key")
+	if err = client.Update(ctx, previous); err != nil {
+		t.Fatal(err)
+	}
+	if invalid, err := r.reconcileCertificateSecret(ctx, renewing); err == nil || invalid != nil {
+		t.Fatal("renewal accepted an invalid old pair")
+	}
+
 	foreignVM := vm.DeepCopy()
 	foreignVM.Spec.TLS.ServerName = "other." + ns + ".svc"
 	if _, err = r.privateTLSIssuer(ctx, foreignVM); err == nil || bound.checkPair(foreignVM, cert, key) == nil {
@@ -124,6 +151,12 @@ func TestPrivateIssuerUsesVMNamespaceAndOriginalAuthority(t *testing.T) {
 	r.Config.NamespacedTLSIssuers = nil
 	if b, err := r.privateTLSIssuer(ctx, vm); err != nil || b != nil {
 		t.Fatal("unconfigured namespace changed")
+	}
+	reserved := vm.DeepCopy()
+	reserved.Spec.Guest.Ports = []vmv1.Port{{Name: resourceguard.RuntimePrewarmPortName, Port: 18443, Protocol: vmv1.ProtocolTCP}}
+	reserved.Status.TLSSecretName = "no-private-issuer"
+	if fallback, err := r.reconcileCertificateSecret(ctx, reserved); err != errPrivateTLS || fallback != nil {
+		t.Fatal("managed prewarm endpoint fell back to an unpinned signer")
 	}
 	unscoped, err := certReqSpec(nil, vm, caKey)
 	if err != nil || unscoped.Spec.IssuerRef.Kind != "ClusterIssuer" {

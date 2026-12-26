@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
+	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
 )
 
 func (r *VMReconciler) reconcileCertificateSecret(ctx context.Context, vm *vmv1.VirtualMachine) (*corev1.Secret, error) {
@@ -32,6 +33,16 @@ func (r *VMReconciler) reconcileCertificateSecret(ctx context.Context, vm *vmv1.
 	site, err := r.privateTLSIssuer(ctx, vm)
 	if err != nil {
 		return nil, err
+	}
+
+	// The managed prewarm port requires a namespace-pinned Issuer. Never
+	// send a request for this private endpoint to the legacy ClusterIssuer.
+	if site == nil && vm.Spec.DSGABootstrap != nil {
+		for _, port := range vm.Spec.Guest.Ports {
+			if port.Name == resourceguard.RuntimePrewarmPortName {
+				return nil, errPrivateTLS
+			}
+		}
 	}
 
 	certSecret := &corev1.Secret{}
@@ -116,8 +127,16 @@ func (r *VMReconciler) reconcileCertificateSecret(ctx context.Context, vm *vmv1.
 		return nil, errPrivateTLS
 	}
 	if len(certificateReq.Status.Certificate) == 0 {
-		// we cannot yet update the cert secret.
-		// return it untouched.
+		// doReconcile interprets any non-nil Secret as ready. An outstanding
+		// private CSR must not unblock first boot or bypass checks on the old leaf.
+		if site != nil {
+			if certNotFound {
+				return nil, nil
+			}
+			if err := site.checkPair(vm, certSecret.Data[corev1.TLSCertKey], certSecret.Data[corev1.TLSPrivateKeyKey]); err != nil {
+				return nil, err
+			}
+		}
 		return certSecret, nil
 	}
 

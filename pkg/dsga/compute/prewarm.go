@@ -63,6 +63,10 @@ func (client *Client) prewarmCall(ctx context.Context, intent control.PrewarmInt
 	if err != nil {
 		return fact, err
 	}
+	// 仅查询和取消原任务时协商结果。启动与 Provider 授权仍使用原协议。
+	if path == prewarmPath+"/status" || path == prewarmPath+"/cancel" {
+		request.Header.Set("X-Neon-Prewarm-Result", "1")
+	}
 	pool := client.observer
 	if start {
 		pool = client.execution

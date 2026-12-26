@@ -389,7 +389,7 @@ func TestProductionInitialOwnerTransferCancelsUnreceivedGuestAndSettlesActualBud
 }
 
 // 仅同包串行test桥：句柄来自原完整生产前驱，不提供事实或生产许可。
-// hook只在GuestReady前或原Grow已逐步完成后调用；B测试通过原C
+// hook可在原首次准入、GuestReady前或原Grow已逐步完成后调用；B测试通过原C
 // AdvanceWithAudit取得真正pre Planned/post Unconfirmed回调，不手填WAL。
 // 参数局部传递，不使用全局hook，旧mode/调用保持nil行为。
 type initialServiceFixtureHook func(*testing.T, context.Context, *ownerAPI, *journal.Store, *kubefake.Clientset, coordclient.CoordinationV1Interface, *Session, *ResourceWorker, *PGWorker, compute.Config, budget.QualificationSource, *initialServicePG, *guestRootFixture, *vmguard.Runner, *vmQMPPeer, control.Request) bool
@@ -906,6 +906,10 @@ func productionInitialServiceWithFixtureHook(t *testing.T, mode string, fixtureH
 				require.NoError(t, err)
 				require.Equal(t, pgexec.Recorded, progress)
 			}
+			if mode == "enforced-budget-recovery-cache-idle-root" && fixtureHook != nil {
+				require.True(t, fixtureHook(t, ctx, api, store, client, coord, session, resources, worker, config, source, pg, root, runner, qmp, request))
+				return nil
+			}
 			verifyEnforcedBudgetRecovery(t, ctx, strings.TrimPrefix(mode, "enforced-budget-recovery-"), transfer,
 				session, resources, worker, config, client, source, pg, root, runner)
 			return nil
@@ -1375,6 +1379,236 @@ func productionInitialServiceWithFixtureHook(t *testing.T, mode string, fixtureH
 		return nil
 	})
 	require.NoError(t, err)
+}
+
+// 同一选主和账本贯穿两个自动期限与后续显式恢复。只验证 Owner 和协议
+// peer 的门禁及归档，不连接 SQL，也不推断线上管理端是否启用。
+func TestProductionIdleExpiredExplicitRecovery(t *testing.T) {
+	verified := false
+	productionInitialServiceWithFixtureHook(t, "enforced-budget-recovery-cache-idle-root",
+		func(t *testing.T, ctx context.Context, api *ownerAPI, store *journal.Store, _ *kubefake.Clientset,
+			_ coordclient.CoordinationV1Interface, session *Session, _ *ResourceWorker, worker *PGWorker,
+			_ compute.Config, _ budget.QualificationSource, pg *initialServicePG, root *guestRootFixture,
+			_ *vmguard.Runner, qmp *vmQMPPeer, _ control.Request) bool {
+			require.False(t, verified)
+			verifyIdleExpiredExplicitRecovery(t, ctx, api, store, session, worker, pg, root, qmp)
+			verified = true
+			return true
+		})
+	require.True(t, verified, "必须实际到达原关闭后的显式恢复")
+}
+
+func verifyIdleExpiredExplicitRecovery(t *testing.T, ctx context.Context, api *ownerAPI, store *journal.Store,
+	session *Session, worker *PGWorker, pg *initialServicePG, root *guestRootFixture, qmp *vmQMPPeer) {
+	t.Helper()
+	attachIdleCachePolicy(t, worker)
+	require.Equal(t, control.AdmissionPolicyEnforcedBudget, worker.client.AdmissionPolicy())
+	instance, epoch := worker.Binding()
+	load := func() *journal.Snapshot {
+		t.Helper()
+		require.NoError(t, session.Check(ctx))
+		s, err := store.Load(ctx)
+		require.NoError(t, err)
+		require.True(t, s.Dispatchable())
+		m := s.State()
+		require.Equal(t, session.Actor(), m.Owner)
+		require.Equal(t, &instance, m.PGInstance)
+		require.Nil(t, m.Active)
+		return s
+	}
+	waitUntil := func(at time.Time) {
+		t.Helper()
+		select {
+		case <-time.After(time.Until(at)):
+			require.False(t, time.Now().Before(at))
+		case <-ctx.Done():
+			t.Fatal("原选主夹具提前结束")
+		}
+	}
+	initial := load().State()
+	require.Nil(t, initial.ServiceClosure)
+	require.NotNil(t, initial.InitialHeld)
+	before := pg.shared().Observed
+	require.True(t, before.AdmissionOpen)
+	posts, queries, resizes := pg.counts()
+	qmp.mu.Lock()
+	vmWrites := qmp.writes
+	qmp.mu.Unlock()
+
+	// 前七次 502 耗尽开放时的读取，第八次使首轮关闭审计只读延后。
+	root.mu.Lock()
+	states, processes := root.idleStateReads, root.idleProcessReads
+	writes, fences, cancels := root.posts, root.rootFencePosts, root.cancellations
+	root.idleReadPath = "/dsg/v1/resource/state"
+	root.idleReadStatus, root.idleReadFailures = http.StatusBadGateway, 8
+	root.mu.Unlock()
+	progress, err := worker.Advance(ctx)
+	require.NoError(t, err)
+	require.Equal(t, pgexec.Recorded, progress)
+	closed := load()
+	m := closed.State()
+	require.NotNil(t, worker.idleRootRecovery)
+	r := *worker.idleRootRecovery
+	require.True(t, r.matches(m))
+	c := m.ServiceClosure
+	require.Equal(t, initial.Sequence+1, c.StartedSequence)
+	require.Equal(t, c.StartedSequence+1, c.RecordedSequence)
+	require.Equal(t, c.RecordedSequence, m.Sequence)
+	require.False(t, c.Query)
+	require.Equal(t, before.AdmissionRevision+1, c.Request.Revision)
+	require.Equal(t, control.AdmissionApplied, c.Receipt.Disposition)
+	_, _, _, selector := c.Selection()
+	require.Equal(t, r.selector, selector)
+	closedPG := pg.shared().Observed
+	require.False(t, closedPG.AdmissionOpen)
+	require.Equal(t, c.Request.Revision, closedPG.AdmissionRevision)
+	pg.mu.Lock()
+	pg.reopenFixture = &serviceReopenPG{mode: "normal", api: api, root: root}
+	pg.mu.Unlock()
+	checkEffects := func(stateReads, processReads, opens int) {
+		t.Helper()
+		root.mu.Lock()
+		reads := [2]int{root.idleStateReads - states, root.idleProcessReads - processes}
+		changes := [3]int{root.posts, root.rootFencePosts, root.cancellations}
+		root.mu.Unlock()
+		require.Equal(t, [2]int{stateReads, processReads}, reads)
+		require.Equal(t, [3]int{writes, fences, cancels}, changes)
+		qmp.mu.Lock()
+		current := qmp.writes
+		qmp.mu.Unlock()
+		require.Equal(t, vmWrites, current)
+		p, q, z := pg.counts()
+		require.Equal(t, [3]int{posts + 1, queries, resizes}, [3]int{p, q, z})
+		pg.mu.Lock()
+		defer pg.mu.Unlock()
+		reopen := pg.reopenFixture
+		require.Equal(t, opens, reopen.posts)
+		require.Zero(t, reopen.closes)
+		require.Zero(t, reopen.queries)
+		require.Zero(t, reopen.renewals)
+		require.Zero(t, pg.leaseRenewals)
+	}
+	checkClosed := func() {
+		t.Helper()
+		s := load()
+		require.Equal(t, closed.ResourceVersion(), s.ResourceVersion())
+		require.Equal(t, m, s.State())
+		require.Equal(t, closedPG, pg.shared().Observed)
+		checkEffects(8, 0, 0)
+	}
+	checkEffects(7, 0, 0)
+	require.Equal(t, r.selectedAt.Add(10*time.Second), r.nextRead)
+	require.Equal(t, r.selectedAt.Add(30*time.Second), r.deadline)
+	require.Equal(t, r.selectedAt.Add(120*time.Second), r.completionDeadline)
+	waitUntil(r.nextRead)
+	progress, err = worker.Advance(ctx)
+	require.ErrorIs(t, err, ErrServiceSafety)
+	require.Equal(t, pgexec.AwaitingFact, progress)
+	require.NotNil(t, worker.idleRootRecovery)
+	require.Equal(t, r.deadline, worker.idleRootRecovery.deadline)
+	require.Equal(t, r.completionDeadline, worker.idleRootRecovery.completionDeadline)
+	require.False(t, worker.idleRootRecovery.nextRead.Before(r.nextRead.Add(10*time.Second)))
+	require.True(t, worker.idleRootRecovery.nextRead.Before(r.deadline))
+	checkClosed()
+
+	// 来源现在已经正常。刻意错过第二次复查，在两个原期限后各推进一次，
+	// 不能由周期轮询补发，也不能改写原关闭或获得新的自动选择。
+	for i, at := range []time.Time{r.deadline, r.completionDeadline} {
+		waitUntil(at)
+		progress, err = worker.Advance(ctx)
+		require.ErrorIs(t, err, ErrServiceSafety)
+		require.Equal(t, pgexec.AwaitingFact, progress)
+		require.Nil(t, worker.idleRootRecovery)
+		if i == 0 {
+			require.True(t, time.Now().Before(r.completionDeadline))
+		}
+		checkClosed()
+	}
+
+	// 与正式协调入口相同的串行分派。反例均须先通过协议校验，避免仅测
+	// 到语法错误。每个拒绝都重新读取 WAL、PG、Root 与 VM 的副作用计数。
+	command := closureControl(session, instance, control.CoordinationRecoverServiceLifecycle, selector)
+	wrongOwner, wrongBoot, wrongSelector := command, command, command
+	// 原夹具的 boot 已是 uint64 上限，取另一个非零值，避免自增回绕。
+	other := func(current control.Uint64) control.Uint64 {
+		if current == 1 {
+			return 2
+		}
+		return 1
+	}
+	wrongOwner.ExpectedOwnerEpoch = other(epoch)
+	wrongBoot.Instance.PGBootID = other(instance.PGBootID)
+	wrongSelector.Selector = strings.Repeat("ab", 32)
+	require.NotEqual(t, selector, wrongSelector.Selector)
+	for _, bad := range []control.CoordinationCommand{wrongOwner, wrongBoot, wrongSelector} {
+		require.NoError(t, bad.Validate())
+		result, err := worker.executeControl(ctx, bad)
+		if bad.Selector == selector {
+			require.ErrorIs(t, err, ErrControlUnavailable)
+		} else {
+			require.ErrorContains(t, err, "latest complete closure selector")
+		}
+		require.Equal(t, pgexec.AwaitingFact, result.Progress)
+		require.Nil(t, worker.idleRootRecovery)
+		checkClosed()
+	}
+	result, err := worker.executeControl(ctx, command)
+	require.NoError(t, err)
+	require.Equal(t, pgexec.Recorded, result.Progress)
+	require.Equal(t, epoch, result.OwnerEpoch)
+	require.Equal(t, command.Instance, result.Instance)
+	require.Nil(t, worker.idleRootRecovery)
+	final := load().State()
+	require.Equal(t, &final, result.State)
+	require.Nil(t, final.ServiceClosure)
+	require.Equal(t, initial.InitialHeld, final.InitialHeld)
+	require.Equal(t, initial.HighWater, final.HighWater)
+	require.Equal(t, initial.History, final.History)
+	life := final.ServiceLifecycle
+	require.NotNil(t, life)
+	require.Equal(t, m.Owner, life.Origin)
+	require.Equal(t, "serving", life.SafetyStage)
+	require.True(t, life.Current.BudgetBound())
+	var frozen struct {
+		Closed *journal.ServiceClosure `json:"service_closure"`
+	}
+	require.NoError(t, json.Unmarshal(life.Context, &frozen))
+	require.NotNil(t, frozen.Closed)
+	open := frozen.Closed.Reopen
+	require.NotNil(t, open)
+	// 生命周期把原关闭版本移到开放记录，嵌套的关闭正文不再带版本号。
+	require.Equal(t, m.ClosureFormatVersion(), open.ClosureVersion)
+	original := *c
+	original.FormatVersion = 0
+	frozen.Closed.Reopen = nil
+	require.Equal(t, &original, frozen.Closed)
+	require.Equal(t, m.Owner, open.Origin)
+	require.Equal(t, journal.Settled, open.Phase)
+	require.Nil(t, open.Closing)
+	require.Zero(t, open.Attempt)
+	require.False(t, open.Query)
+	require.True(t, open.Request.Open)
+	require.Equal(t, instance, open.Request.Instance)
+	require.Equal(t, c.Request.Revision+1, open.Request.Revision)
+	require.Equal(t, c.Request.BudgetCommitmentID, open.Request.BudgetCommitmentID)
+	require.NotNil(t, open.Receipt)
+	require.True(t, open.Receipt.Confirms())
+	require.True(t, open.Receipt.Observed.AdmissionOpen)
+	require.Equal(t, open.Request, open.Receipt.Request)
+	require.Equal(t, m.Sequence+1, open.StartedSequence)
+	require.Equal(t, open.StartedSequence+1, open.RecordedSequence)
+	require.Equal(t, open.RecordedSequence+1, life.RecordedSequence)
+	require.Equal(t, final.Sequence, life.RecordedSequence)
+	now := pg.shared().Observed
+	require.True(t, now.AdmissionOpen)
+	require.Equal(t, now, life.Current.Snapshot())
+	require.Equal(t, instance, now.Instance)
+	require.Equal(t, before.CapacityGeneration, now.CapacityGeneration)
+	require.Equal(t, before.IssuerFloorEpoch, now.IssuerFloorEpoch)
+	require.Equal(t, open.Request.Revision, now.AdmissionRevision)
+	checkEffects(12, 4, 1)
+	t.Logf("自动首窗和总窗过期，零补发；显式恢复经四次来源核验，原关闭、唯一开放、归档序号 %d/%d/%d",
+		c.RecordedSequence, open.RecordedSequence, life.RecordedSequence)
 }
 
 // 同一首次启动串联预算保存/Start/原setter前后/Record丢回复及SDK重建；

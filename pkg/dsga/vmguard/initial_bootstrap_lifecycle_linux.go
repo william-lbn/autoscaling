@@ -170,14 +170,19 @@ func (l *linuxInitialLifecycle) sourceAndProcessLocked() (initialBootSource, *in
 	}
 	return *l.source, l.process, nil
 }
-func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
+func (l *linuxInitialLifecycle) drive(ctx context.Context) (err error) {
+	start := time.Now()
+	trace := initialDriveTrace{start: start, entered: start, phase: "source"}
+	defer func() { err = trace.finish(err, ctx.Err(), time.Now()) }()
 	l.processGuard.RLock()
 	defer l.processGuard.RUnlock()
 	source, process, e := l.sourceAndProcessLocked()
 	if e != nil {
 		return e
 	}
+	trace.enter("journalLock")
 	return l.r.engine.withRecord(ctx, func(rec *record, s *lockedState) error {
+		trace.enter("journalRead")
 		entries, e := initialBootRead(s)
 		if e != nil {
 			return e
@@ -187,12 +192,15 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 		}
 		ref := initialBootReference(entries)
 		probe := &initialBaseQMP{source: source, q: l.q, process: process}
+		trace.enter("qmpSocket")
 		if e = waitInitialQMPSocket(ctx, l.q.path); e != nil {
 			return e
 		}
 		if source.CompactBoot != nil {
+			trace.enter("compactObservation")
 			return l.freezeCompactHostObservation(ctx, s, source, ref, process)
 		}
+		trace.enter("baseGeometry")
 		base, e := probe.inspect(ctx)
 		if e != nil {
 			return e
@@ -200,10 +208,12 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 		if base.RequestedBytes != source.OriginalBase || base.ActualBytes != source.OriginalBase {
 			return fmt.Errorf("original QEMU did not start base-only")
 		}
+		trace.enter("hardware")
 		hardware, e := readInitialBootHardware(ctx, l.q, process, source)
 		if e != nil {
 			return e
 		}
+		trace.enter("portableModel")
 		model, e := capturePortableModelLocked(ctx, s, l, source, process, hardware)
 		if e != nil {
 			return e
@@ -212,6 +222,7 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 		if model != nil {
 			modelSHA = model.rawSHA
 		}
+		trace.enter("geometryJournal")
 		ref, e = initialBootAppend(s, ref, initialBootCanonical(struct {
 			Geometry    originalMemoryGeometry `json:"geometry"`
 			Hardware    initialBootHardware    `json:"hardware"`
@@ -225,34 +236,42 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 		if e != nil {
 			return e
 		}
+		trace.enter("challenge")
 		challenge, e := initialBootChallenge(source, ref)
 		if e != nil {
 			return e
 		}
+		trace.enter("channelOpen")
 		channel, e := openInitialBootChannel(ctx, l.r.engine.dir, process, source)
 		if e != nil {
 			return e
 		}
 		defer channel.close()
+		trace.enter("guestPrepare")
 		prepared, e := channel.prepare(ctx, challenge)
 		if e != nil {
 			return e
 		}
+		trace.enter("prepareCheck")
 		if e = prepared.MatchChallenge(challenge); e != nil {
 			return e
 		}
+		trace.enter("preparedJournal")
 		ref, e = initialBootAppend(s, ref, initialBootCanonical(prepared))
 		if e != nil {
 			return e
 		}
+		trace.enter("prepareAuthority")
 		if e = l.recheckInitialAuthority(ctx, source); e != nil {
 			return e
 		}
 		target := source.Identity.MinimumBytes
+		trace.enter("target")
 		offset, e := initialBootTargetOffset(source, target)
 		if e != nil {
 			return e
 		}
+		trace.enter("targetJournal")
 		ref, e = initialBootAppend(s, ref, initialBootCanonical(struct {
 			Target control.Uint64 `json:"target_bytes"`
 			Offset control.Uint64 `json:"requested_size"`
@@ -261,15 +280,18 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 			return e
 		}
 		// 连接/实际原base和peer先核，再同步may-have-sent；只可能在这一处写一次vm0。
+		trace.enter("qmpConnect")
 		c, e := l.q.connect(ctx)
 		if e != nil {
 			return e
 		}
 		sentErr := func() error {
 			defer c.close()
+			trace.enter("peer")
 			if e := process.checkPeer(c, source); e != nil {
 				return e
 			}
+			trace.enter("geometryBefore")
 			in, e := initialBootGeometryReadContext(ctx, l.q, c)
 			if e != nil {
 				return e
@@ -281,9 +303,11 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 			if before.RequestedBytes != source.OriginalBase || before.ActualBytes != source.OriginalBase {
 				return fmt.Errorf("initial QMP changed before sole grow")
 			}
+			trace.enter("growAuthority")
 			if e = l.recheckInitialAuthority(ctx, source); e != nil {
 				return e
 			}
+			trace.enter("growJournal")
 			ref, e = initialBootAppend(s, ref, initialBootCanonical(struct {
 				PreparedSHA256 string         `json:"prepared_sha256"`
 				Target         control.Uint64 `json:"target_bytes"`
@@ -294,6 +318,7 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 			if target == source.OriginalBase {
 				return nil
 			} // 明确无写，仍不合成Resize回执。
+			trace.enter("qmpSet")
 			_, e = initialQMPCommand(ctx, l.q, c, "qom-set", struct {
 				Path     string `json:"path"`
 				Property string `json:"property"`
@@ -304,6 +329,7 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 		if sentErr != nil {
 			return sentErr
 		}
+		trace.enter("geometryWait")
 		var actual originalMemoryGeometry
 		for {
 			actual, e = probe.inspect(ctx)
@@ -319,34 +345,42 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 				return e
 			}
 		}
+		trace.enter("actualJournal")
 		ref, e = initialBootAppend(s, ref, initialBootCanonical(actual))
 		if e != nil {
 			return e
 		}
+		trace.enter("movableAuthority")
 		if e = l.recheckInitialAuthority(ctx, source); e != nil {
 			return e
 		}
 		movableChallenge := bootprotocol.InitialMovableChallenge{ProtocolVersion: 1, Scope: bootprotocol.InitialMovableScope, Preboot: prepared, HostStageSHA256: ref.TailSHA256, TargetBytes: target}
+		trace.enter("guestMovable")
 		moved, e := channel.movable(ctx, movableChallenge)
 		if e != nil {
 			return e
 		}
+		trace.enter("movableCheck")
 		if e = moved.MatchChallenge(movableChallenge); e != nil {
 			return e
 		}
+		trace.enter("movableJournal")
 		ref, e = initialBootAppend(s, ref, initialBootCanonical(moved))
 		if e != nil {
 			return e
 		}
 		// 完成只是首次启动事实，不签Root/PG/normal许可。实际容量+Movable已被两侧核完。
+		trace.enter("completionAuthority")
 		if e = l.recheckInitialAuthority(ctx, source); e != nil {
 			return e
 		}
 		evidence := initialBootCompleteEvidence{prepared, moved, Observation{actual.RequestedBytes, actual.ActualBytes}}
+		trace.enter("completeJournal")
 		ref, e = initialBootAppend(s, ref, initialBootCanonical(evidence))
 		if e != nil {
 			return e
 		}
+		trace.enter("publication")
 		movedSHA, e := moved.SHA256()
 		if e != nil {
 			return e
@@ -361,6 +395,7 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 			return e
 		}
 		// 原ISO明确选择新来源协议才发kind6/7；旧profile仍走原kind5并关闭。
+		trace.enter("originSelection")
 		selection, e := initialMemoryOriginSelection(l.config.RuntimeJSON, source)
 		if e != nil {
 			return e
@@ -368,34 +403,43 @@ func (l *linuxInitialLifecycle) drive(ctx context.Context) error {
 		var memoryOrigin *normalMemoryHostOriginSource
 		var hostOrigin *hostBackingHostOriginSource
 		if selection == 1 || selection == 2 {
+			trace.enter("normalOrigin")
 			memoryOrigin, e = captureNormalMemoryHostOriginLocked(ctx, s, l, proof)
 			if e != nil {
 				return e
 			}
 			if selection == 1 {
+				trace.enter("normalCompletionV1")
 				_, e = channel.completeWithNormalMemoryOrigin(ctx, s, memoryOrigin)
 			} else {
 				// 新selector2只单次8；发送8不是Guest FS/PG ready，后继须独立来源。
+				trace.enter("normalCompletionV2")
 				_, e = channel.completeWithNormalMemoryOriginV2(ctx, s, memoryOrigin)
 			}
 			if e != nil {
 				return e
 			}
 		} else if selection == 3 {
+			trace.enter("hostOrigin")
 			hostOrigin, e = captureHostBackingHostOriginLocked(ctx, s, l, proof)
 			if e != nil {
 				return e
 			}
+			trace.enter("hostCompletion")
 			if _, e = channel.completeWithHostBackingOrigin(ctx, s, hostOrigin); e != nil {
 				return e
 			}
-		} else if e = channel.complete(ctx, complete); e != nil {
-			return e
+		} else {
+			trace.enter("guestCompletion")
+			if e = channel.complete(ctx, complete); e != nil {
+				return e
+			}
 		}
 		// 原ACK与Host journal已成功持久后才持有opaque来源/开放既有ready。
 		l.mu.Lock()
 		l.memoryOrigin = memoryOrigin
 		l.hostOrigin = hostOrigin
+		trace.enter("publishReady")
 		l.ready = proof
 		l.mu.Unlock()
 		return nil

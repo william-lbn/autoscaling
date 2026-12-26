@@ -35,6 +35,7 @@ func TestOwnedPrewarmReplaysStatusAfterLostStartAndCancelsOnlyOriginal(t *testin
 				return
 			}
 			state := "running"
+			var result control.PrewarmResult
 			switch r.URL.Path {
 			case "/dsg/v1/cache/prewarm":
 				starts.Add(1)
@@ -44,6 +45,7 @@ func TestOwnedPrewarmReplaysStatusAfterLostStartAndCancelsOnlyOriginal(t *testin
 				queries.Add(1)
 				if cancels.Load() > 0 {
 					state = "local_exited"
+					result = control.PrewarmResult{Outcome: "cancelled"}
 				}
 			case "/dsg/v1/cache/prewarm/cancel":
 				cancels.Add(1)
@@ -66,7 +68,7 @@ func TestOwnedPrewarmReplaysStatusAfterLostStartAndCancelsOnlyOriginal(t *testin
 			}
 			noRelease := false
 			pgReply(w, control.PrewarmReceipt{ProtocolVersion: 1, Scope: "compute_local_prewarm_task",
-				ReleaseAuthorized: &noRelease, Origin: incoming.Origin, Key: incoming.Key, State: state})
+				ReleaseAuthorized: &noRelease, Origin: incoming.Origin, Key: incoming.Key, State: state, Result: result})
 		})
 		worker, err := session.NewPGWorker(ctx, config)
 		require.NoError(t, err)
@@ -112,6 +114,15 @@ func TestOwnedPrewarmReplaysStatusAfterLostStartAndCancelsOnlyOriginal(t *testin
 		require.NoError(t, err)
 		require.Equal(t, "local_exited", ended.Prewarm.Phase)
 		require.Equal(t, original.Intent, ended.Prewarm.Intent)
+		require.Equal(t, control.PrewarmResult{Outcome: "cancelled"}, ended.Prewarm.Result)
+		stored, err := store.Load(ctx)
+		require.NoError(t, err)
+		checkpoint, err := stored.Prewarm()
+		require.NoError(t, err)
+		require.Equal(t, ended.Prewarm, checkpoint)
+		replay, err := endpoint.Submit(ctx, command)
+		require.NoError(t, err)
+		require.Equal(t, checkpoint, replay.Prewarm)
 		require.Zero(t, starts.Load())
 		require.EqualValues(t, 1, cancels.Load())
 		require.EqualValues(t, 2, queries.Load())

@@ -9,6 +9,8 @@ import (
 	"github.com/neondatabase/autoscaling/pkg/util/patch"
 )
 
+const maxPrewarmCheckpointBytes = 2048
+
 // Prewarm uses the same original VM CAS and Owner. Its independent bounded
 // slot leaves the budget journal encoding usable by existing readers.
 func (snapshot *Snapshot) Prewarm() (*control.PrewarmCheckpoint, error) {
@@ -20,7 +22,7 @@ func (snapshot *Snapshot) Prewarm() (*control.PrewarmCheckpoint, error) {
 		return nil, nil
 	}
 	var stored control.PrewarmCheckpoint
-	if len(raw) > 2048 || control.UnmarshalObject([]byte(raw), &stored) != nil || stored.Validate() != nil ||
+	if len(raw) > maxPrewarmCheckpointBytes || control.UnmarshalObject([]byte(raw), &stored) != nil || stored.Validate() != nil ||
 		stored.Incarnation != snapshot.binding.Incarnation || snapshot.model.PGInstance == nil ||
 		stored.Intent.Key.Instance != *snapshot.model.PGInstance || stored.Intent.Key.IssuerEpoch > snapshot.model.Owner.Epoch {
 		return nil, fmt.Errorf("prewarm checkpoint lost its original VM and PG binding")
@@ -49,7 +51,8 @@ func permitsPrewarmTransition(old *control.PrewarmCheckpoint, next control.Prewa
 		return false
 	}
 	if next.Phase == old.Phase {
-		return true
+		// 相同阶段只能复用原值，禁止更改、抹去或为旧退出记录补填结果。
+		return next == *old
 	}
 	switch old.Phase {
 	case control.PrewarmProviderPlanning:
@@ -89,6 +92,9 @@ func (store *Store) SavePrewarm(ctx context.Context, snapshot *Snapshot, actor O
 	encoded, err := json.Marshal(next)
 	if err != nil {
 		return nil, err
+	}
+	if len(encoded) > maxPrewarmCheckpointBytes {
+		return nil, fmt.Errorf("prewarm checkpoint exceeds annotation limit")
 	}
 	main := snapshot.vm.Annotations[control.JournalAnnotation]
 	operations := []patch.Operation{

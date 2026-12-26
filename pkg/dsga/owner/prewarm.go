@@ -174,6 +174,9 @@ func (worker *PGWorker) controlPrewarm(ctx context.Context, snapshot *journal.Sn
 	if err != nil {
 		return current, err
 	}
+	if err := fact.Validate(current.Intent); err != nil {
+		return current, err
+	}
 	if fact.State == "unknown" || fact.State == current.Phase ||
 		((current.Phase == "cancel_pending" || current.Phase == "stop_requested") && (fact.State == "admitted" || fact.State == "running")) {
 		return current, nil
@@ -190,7 +193,9 @@ func (worker *PGWorker) controlPrewarm(ctx context.Context, snapshot *journal.Sn
 		return nil, fmt.Errorf("the original prewarm checkpoint changed while reading Compute")
 	}
 	next := *current
+	// 仅随同一意图的退出阶段一次写入。已退出任务沿用持久记录，不再查询或补填。
 	next.Phase = fact.State
+	next.Result = fact.Result
 	if _, err := worker.session.store.SavePrewarm(ctx, latest, worker.session.Actor(), next); err != nil {
 		return current, err
 	}

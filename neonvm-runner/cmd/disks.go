@@ -132,6 +132,38 @@ func createISO9660runtime(
 	shmsize *resource.Quantity,
 	runtimeAssets map[string][]byte,
 ) error {
+	return writeRuntimeISOContent(func() (*os.File, error) {
+		outputFile, err := os.OpenFile(diskPath, os.O_WRONLY|os.O_TRUNC|os.O_CREATE, 0o644)
+		if err != nil {
+			return nil, err
+		}
+
+		// uid=36(qemu) gid=34(kvm) groups=34(kvm)
+		err = outputFile.Chown(36, 34)
+		if err != nil {
+			if closeErr := outputFile.Close(); closeErr != nil {
+				return nil, errors.Join(err, closeErr)
+			}
+			return nil, err
+		}
+		return outputFile, nil
+	}, command, args, sysctl, env, disks, enableSSH, swapSize, shmsize, runtimeAssets)
+}
+
+// Open the destination only after validating and staging every ISO entry.
+// The production opener must transfer ownership before any content is written.
+func writeRuntimeISOContent(
+	openOutput func() (*os.File, error),
+	command []string,
+	args []string,
+	sysctl []string,
+	env []vmv1.EnvVar,
+	disks []vmv1.Disk,
+	enableSSH bool,
+	swapSize *resource.Quantity,
+	shmsize *resource.Quantity,
+	runtimeAssets map[string][]byte,
+) error {
 	assets, err := validatedRuntimeISOAssets(runtimeAssets)
 	if err != nil {
 		return err
@@ -274,19 +306,16 @@ func createISO9660runtime(
 
 	}
 
-	outputFile, err := os.OpenFile(diskPath, os.O_WRONLY|os.O_TRUNC|os.O_CREATE, 0o644)
-	if err != nil {
-		return err
-	}
-
-	// uid=36(qemu) gid=34(kvm) groups=34(kvm)
-	err = outputFile.Chown(36, 34)
+	outputFile, err := openOutput()
 	if err != nil {
 		return err
 	}
 
 	err = writer.WriteTo(outputFile, "vmruntime")
 	if err != nil {
+		if closeErr := outputFile.Close(); closeErr != nil {
+			return errors.Join(err, closeErr)
+		}
 		return err
 	}
 

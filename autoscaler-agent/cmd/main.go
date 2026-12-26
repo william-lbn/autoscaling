@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -23,6 +24,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		if reason := runOwnerRead(context.Background(), os.Args[1:], os.Stdout); reason != "" {
+			fmt.Fprintln(os.Stderr, reason)
+			os.Exit(1)
+		}
+		return
+	}
 	logConfig := zap.NewProductionConfig()
 	logConfig.Sampling = nil                // Disable sampling, which the production config enables by default.
 	logConfig.Level.SetLevel(zap.InfoLevel) // Only "info" level and above (i.e. not debug logs)

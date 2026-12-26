@@ -322,32 +322,13 @@ func run(logger *zap.Logger) (runErr error) {
 
 	// create iso9660 disk with runtime options (command, args, envs, mounts)
 	tg.Go("iso9660-runtime", func(logger *zap.Logger) error {
-		disks := vmSpec.Disks
-
-		// add the tls path.
-		// this is needed to just `mkdir` the mounting directory.
-		if vmSpec.TLS != nil {
-			disks = append(disks, vmv1.Disk{
-				Name:      "tls-keys",
-				MountPath: vmSpec.TLS.MountPath,
-				Watch:     lo.ToPtr(true),
-				ReadOnly:  nil,
-				DiskSource: vmv1.DiskSource{
-					EmptyDisk: nil,
-					ConfigMap: nil,
-					Secret:    nil,
-					Tmpfs:     nil,
-				},
-			})
-		}
-
 		err := createISO9660runtime(
 			runtimeDiskPath,
 			vmSpec.Guest.Command,
 			vmSpec.Guest.Args,
 			sysctl,
 			vmSpec.Guest.Env,
-			disks,
+			runtimeISODisks(cfg, vmSpec),
 			enableSSH,
 			swapSize,
 			shmSize,
@@ -991,6 +972,14 @@ func forwardLogs(ctx context.Context, logger *zap.Logger, wg *sync.WaitGroup) {
 		case <-time.After(b.Duration()):
 		}
 	}
+}
+
+// 旧 Guest 通过 ISO 创建挂载点。固定 Guest 自行准备受保护目录，叶证书只走 monitorFiles。
+func runtimeISODisks(cfg *Config, spec *vmv1.VirtualMachineSpec) []vmv1.Disk {
+	if spec.TLS == nil || cfg.initialBootstrap != nil {
+		return spec.Disks
+	}
+	return append(spec.Disks, vmv1.Disk{Name: "tls-keys", MountPath: spec.TLS.MountPath, Watch: lo.ToPtr(true)})
 }
 
 // monitorFiles watches a specific set of files and copied them into the guest VM via neonvm-daemon.

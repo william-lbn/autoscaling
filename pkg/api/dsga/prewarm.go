@@ -3,6 +3,7 @@ package dsga
 import (
 	"encoding/hex"
 	"fmt"
+	"math"
 
 	"github.com/google/uuid"
 )
@@ -57,6 +58,59 @@ func (i PrewarmIntent) Validate() error {
 	return i.Key.Validate()
 }
 
+// PrewarmResult 只记录原任务的退出结果。零值仅表示旧协议未携带此字段。
+// installed 与 skipped 是本地页数，Pageserver 确认数是独立证据，不授予资源释放权限。
+type PrewarmResult struct {
+	Outcome           string `json:"outcome"`
+	TotalPages        uint32 `json:"total_pages"`
+	InstalledPages    uint32 `json:"installed_pages"`
+	SkippedPages      uint32 `json:"skipped_pages"`
+	AcknowledgedPages uint32 `json:"acknowledged_pages"`
+	AcknowledgedKnown bool   `json:"acknowledged_known"`
+}
+
+func (r PrewarmResult) Validate() error {
+	switch r.Outcome {
+	case "completed":
+		// PG 按非负 int32 计页。先扩大加法，再依据非负分量及总数限制各分量。
+		if r.TotalPages > math.MaxInt32 || uint64(r.InstalledPages)+uint64(r.SkippedPages) != uint64(r.TotalPages) ||
+			r.AcknowledgedPages > r.TotalPages || !r.AcknowledgedKnown && r.AcknowledgedPages != 0 {
+			return fmt.Errorf("invalid completed prewarm page counts")
+		}
+	case "skipped", "failed", "cancelled", "unconfirmed":
+		if r != (PrewarmResult{Outcome: r.Outcome}) {
+			return fmt.Errorf("noncompleted prewarm carries page evidence")
+		}
+	default:
+		return fmt.Errorf("invalid prewarm outcome")
+	}
+	return nil
+}
+
+func (r *PrewarmResult) UnmarshalJSON(raw []byte) error {
+	type plain PrewarmResult
+	var value plain
+	if err := UnmarshalObject(raw, &value); err != nil {
+		return err
+	}
+	next := PrewarmResult(value)
+	if err := next.Validate(); err != nil {
+		return err
+	}
+	*r = next
+	return nil
+}
+
+func (r PrewarmResult) validateFor(phase string) error {
+	if r == (PrewarmResult{}) {
+		return nil
+	}
+	if phase != "local_exited" {
+		return fmt.Errorf("prewarm result before local exit")
+	}
+	return r.Validate()
+}
+
 type PrewarmCheckpoint struct {
 	ProtocolVersion       uint32        `json:"protocol_version"`
 	Incarnation           string        `json:"incarnation"`
@@ -64,6 +118,7 @@ type PrewarmCheckpoint struct {
 	Phase                 string        `json:"phase"`
 	ProviderPlanSHA256    string        `json:"provider_plan_sha256,omitempty"`
 	ProviderRequestSHA256 string        `json:"provider_request_sha256,omitempty"`
+	Result                PrewarmResult `json:"result,omitempty,omitzero"`
 }
 
 func (c PrewarmCheckpoint) ProviderAuthorization() PrewarmProviderAuthorization {
@@ -73,6 +128,9 @@ func (c PrewarmCheckpoint) ProviderAuthorization() PrewarmProviderAuthorization 
 func (c PrewarmCheckpoint) Validate() error {
 	if c.ProtocolVersion != 1 || ValidateIncarnation(c.Incarnation) != nil || c.Intent.Validate() != nil {
 		return fmt.Errorf("invalid original prewarm checkpoint")
+	}
+	if err := c.Result.validateFor(c.Phase); err != nil {
+		return err
 	}
 	authorization := c.ProviderAuthorization()
 	switch c.Phase {
@@ -93,18 +151,22 @@ func (c PrewarmCheckpoint) Validate() error {
 }
 
 type PrewarmReceipt struct {
-	ProtocolVersion   uint32 `json:"protocol_version"`
-	Scope             string `json:"scope"`
-	ReleaseAuthorized *bool  `json:"release_authorized"`
-	Origin            string `json:"origin"`
-	Key               Key    `json:"key"`
-	State             string `json:"state"`
+	ProtocolVersion   uint32        `json:"protocol_version"`
+	Scope             string        `json:"scope"`
+	ReleaseAuthorized *bool         `json:"release_authorized"`
+	Origin            string        `json:"origin"`
+	Key               Key           `json:"key"`
+	State             string        `json:"state"`
+	Result            PrewarmResult `json:"result,omitempty,omitzero"`
 }
 
 func (r PrewarmReceipt) Validate(intent PrewarmIntent) error {
 	if r.ProtocolVersion != 1 || r.Scope != "compute_local_prewarm_task" || r.ReleaseAuthorized == nil || *r.ReleaseAuthorized ||
 		r.Origin != intent.Origin || r.Key != intent.Key {
 		return fmt.Errorf("original Compute prewarm receipt differs")
+	}
+	if err := r.Result.validateFor(r.State); err != nil {
+		return err
 	}
 	switch r.State {
 	case "admitted", "running", "stop_requested", "local_exited", "unknown":
@@ -115,7 +177,13 @@ func (r PrewarmReceipt) Validate(intent PrewarmIntent) error {
 
 func (r *PrewarmReceipt) UnmarshalJSON(raw []byte) error {
 	type plain PrewarmReceipt
-	return UnmarshalObject(raw, (*plain)(r))
+	// 即使调用方复用接收变量，旧回执也不能继承前一份结果。
+	var value plain
+	if err := UnmarshalObject(raw, &value); err != nil {
+		return err
+	}
+	*r = PrewarmReceipt(value)
+	return nil
 }
 
 func (o *PrewarmOrigin) UnmarshalJSON(raw []byte) error {

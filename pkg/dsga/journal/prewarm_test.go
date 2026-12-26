@@ -125,8 +125,35 @@ func TestScopedPrewarmFreezePreservesOriginalAuthorizationAfterLostReply(t *test
 
 	exited := frozen
 	exited.Phase = "local_exited"
-	fresh, err = store.SavePrewarm(ctx, fresh, model.Owner, exited)
+	exited.Result = control.PrewarmResult{Outcome: "completed", TotalPages: 5, InstalledPages: 2, SkippedPages: 3,
+		AcknowledgedPages: 3, AcknowledgedKnown: true}
+	api.mu.Lock()
+	api.failAfterCommit = true
+	api.mu.Unlock()
+	_, err = store.SavePrewarm(ctx, fresh, model.Owner, exited)
+	require.ErrorAs(t, err, &uncertain)
+	api.mu.Lock()
+	api.failAfterCommit = false
+	api.mu.Unlock()
+	previous := fresh
+	fresh, err = store.Load(ctx)
 	require.NoError(t, err)
+	stored, err = fresh.Prewarm()
+	require.NoError(t, err)
+	require.Equal(t, &exited, stored)
+	require.Equal(t, model, fresh.State())
+	require.LessOrEqual(t, len(fresh.vm.Annotations[control.PrewarmOwnerAnnotation]), 2048)
+	oversized := *fresh
+	oversized.vm = fresh.vm.DeepCopy()
+	oversized.vm.Annotations[control.PrewarmOwnerAnnotation] += strings.Repeat(" ", 2049)
+	_, err = oversized.Prewarm()
+	require.Error(t, err)
+	later := exited
+	later.Result.AcknowledgedPages++
+	_, err = store.SavePrewarm(ctx, previous, model.Owner, later)
+	require.Error(t, err, "the pre-exit snapshot must lose the original CAS")
+	_, err = store.SavePrewarm(ctx, fresh, model.Owner, later)
+	require.Error(t, err, "the current snapshot cannot amend the original result")
 	plan.Intent.Key.OperationID.Low++
 	plan.Intent.Key.Revision++
 	_, err = store.SavePrewarm(ctx, fresh, model.Owner, plan)
@@ -161,4 +188,27 @@ func TestScopedPrewarmPlanningCannotDriveLegacyEffects(t *testing.T) {
 	foreign.Intent.Key.Revision++
 	foreign.Intent.Key.OperationID.Low++
 	require.False(t, permitsPrewarmTransition(&original, foreign))
+}
+
+func TestPrewarmExitResultIsImmutableEvenForLegacy(t *testing.T) {
+	model := initialBoundModel(t)
+	_, cmd, fact := initialDomain(t)
+	model, err := model.StartInitialAdmission(model.Owner, cmd)
+	require.NoError(t, err)
+	model, err = model.RecordInitialAdmission(model.Owner, fact)
+	require.NoError(t, err)
+	require.NotNil(t, model.PGInstance)
+	old := control.PrewarmCheckpoint{ProtocolVersion: 1, Incarnation: model.Incarnation, Phase: "local_exited",
+		Intent: control.PrewarmIntent{ProtocolVersion: 1, Origin: "a4548b83-9c31-43e8-97de-74d1c8bb2312",
+			Key: control.Key{Instance: *model.PGInstance, IssuerEpoch: model.Owner.Epoch, Revision: 1, OperationID: control.OperationID{High: 2}}}}
+	outcomes := []control.PrewarmResult{{}, {Outcome: "cancelled"}, {Outcome: "completed"}, {Outcome: "failed"}, {Outcome: "unconfirmed"}}
+	for _, before := range outcomes {
+		old.Result = before
+		for _, after := range outcomes {
+			next := old
+			next.Result = after
+			require.NoError(t, next.Validate())
+			require.Equal(t, before == after, permitsPrewarmTransition(&old, next))
+		}
+	}
 }
