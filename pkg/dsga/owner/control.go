@@ -186,6 +186,17 @@ func (worker *PGWorker) awaitInitialQualification(ctx context.Context, endpoint 
 	}
 }
 
+// 暂停可以沿用已确认的空闲关闭排空连接，原日志不会改写为暂停。
+// 只拦截从该关闭启动恢复的三个入口，已有意图的查询、再关闭和结算仍走原协议。
+func (worker *PGWorker) blocksSuspendedIdleRecovery(state journal.Model, action control.CoordinationAction) bool {
+	switch action {
+	case control.CoordinationRecoverServiceLifecycle, control.CoordinationRearmService, control.CoordinationReopenService:
+		return worker.selectedSafetyClosedSuspension(state, worker.suspensionOperation)
+	default:
+		return false
+	}
+}
+
 // executeControl只能由Run所在goroutine调用，不能从HTTP处理器直接调用各SDK。
 // 先检查调用ctx、真实Lease/journal及完整实例，再使用已有领域接口；不持本地
 // 注册表/HTTP锁跨网络。错误返回不会清Pending，也不把坏请求变成owner退出。
@@ -215,6 +226,10 @@ func (worker *PGWorker) executeControl(ctx context.Context, command control.Coor
 	safetyState := safetySnapshot.State()
 	if safetyState.ServiceClosure != nil && !expiredAdmissionControlAllowed(command.Action) ||
 		worker.suspensionOperation != "" && command.Action == control.CoordinationBegin {
+		return result, ErrServiceSafety
+	}
+	// 在显式恢复可能推进 PG 写者下界之前拒绝。
+	if worker.blocksSuspendedIdleRecovery(safetyState, command.Action) {
 		return result, ErrServiceSafety
 	}
 	callCtx = worker.scopeServiceRecoveryLease(callCtx, command, safetySnapshot)

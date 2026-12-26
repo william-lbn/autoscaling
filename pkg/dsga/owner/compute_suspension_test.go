@@ -2,13 +2,82 @@ package owner
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"testing"
 
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
+	"github.com/neondatabase/autoscaling/pkg/dsga/budget"
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
 	"github.com/neondatabase/autoscaling/pkg/dsga/pgexec"
 	"github.com/stretchr/testify/require"
 )
+
+// 只读同仓初始预算样本，用内存中的日志模型区分关闭意图和已确认关闭。
+// 本例不创建 Store、Session 或服务，不派发原生命令。
+func TestSuspendedIdleClosureRecoveryActions(t *testing.T) {
+	raw, err := os.ReadFile("../journal/testdata/initial-domain.json")
+	require.NoError(t, err)
+	var source struct {
+		Initial budget.Initial                 `json:"initial"`
+		Command budget.InitialAdmissionCommand `json:"command"`
+		Receipt budget.InitialAdmissionReceipt `json:"receipt"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &source))
+	i := source.Initial
+	m, err := journal.New(i.Instance.VMUID, i.Incarnation, "process-a")
+	require.NoError(t, err)
+	m, err = m.BindResource(m.Owner, i.PGAggregate.Identity)
+	require.NoError(t, err)
+	m, err = m.BindPG(m.Owner, i.Instance)
+	require.NoError(t, err)
+	m, err = m.BindInitialBudget(m.Owner, i)
+	require.NoError(t, err)
+	m, err = m.StartInitialAdmission(m.Owner, source.Command)
+	require.NoError(t, err)
+	m, err = m.RecordInitialAdmission(m.Owner, source.Receipt)
+	require.NoError(t, err)
+	request := source.Command.Request
+	request.Open = false
+	request.Revision++
+	pending, err := m.StartServiceClosure(m.Owner, request)
+	require.NoError(t, err)
+	fact := source.Receipt.Response
+	fact.Request = request
+	fact.ContextSHA256, err = request.ContextSHA256()
+	require.NoError(t, err)
+	fact.Disposition = control.AdmissionApplied
+	fact.Observed.AdmissionOpen = false
+	fact.Observed.AdmissionRevision = request.Revision
+	closed, err := pending.RecordServiceClosure(pending.Owner, fact, false)
+	require.NoError(t, err)
+	require.True(t, closed.HasSettledIdleServiceClosure())
+	require.Empty(t, closed.ServiceClosure.SuspensionOperation)
+	before := closed.Clone()
+	ordinary := new(PGWorker)
+	paused := &PGWorker{suspensionOperation: "op_safety_closed_suspension"}
+	require.True(t, paused.selectedSafetyClosedSuspension(closed, paused.suspensionOperation))
+	require.False(t, paused.selectedSafetyClosedSuspension(closed, "op_other"))
+	for _, action := range []control.CoordinationAction{
+		control.CoordinationRecoverServiceLifecycle, control.CoordinationRearmService, control.CoordinationReopenService,
+	} {
+		require.True(t, paused.blocksSuspendedIdleRecovery(closed, action), string(action))
+		require.False(t, ordinary.blocksSuspendedIdleRecovery(closed, action), string(action))
+		// 未确认的原关闭仍由原协议处理，不能把它视为已确认的暂停排空。
+		require.False(t, paused.blocksSuspendedIdleRecovery(pending, action), string(action))
+		require.False(t, paused.blocksSuspendedIdleRecovery(m, action), string(action))
+	}
+	for _, action := range []control.CoordinationAction{
+		control.CoordinationState, control.CoordinationResourceState, control.CoordinationSuspendCompute,
+		control.CoordinationObserveSuspendedDrain, control.CoordinationContinueServiceClosure,
+		control.CoordinationReplayServiceClosure, control.CoordinationObserveServiceRearm,
+		control.CoordinationObserveServiceReopen, control.CoordinationCloseServiceReopen,
+		control.CoordinationCompleteServiceReopen, control.CoordinationRetryServiceReopen,
+	} {
+		require.False(t, paused.blocksSuspendedIdleRecovery(closed, action), string(action))
+	}
+	require.Equal(t, before, closed)
+}
 
 func TestComputeSuspensionReconcilesBeforeAndAfterNativeWrite(t *testing.T) {
 	for _, mode := range []string{"compute-suspension-before", "compute-suspension-after", "compute-suspension-safety-closed"} {
@@ -117,6 +186,26 @@ func verifySafetyClosedComputeSuspension(t *testing.T, ctx context.Context, stor
 	_, err = worker.suspendCompute(ctx, closed, operation)
 	require.ErrorIs(t, err, ErrServiceSafety, "an arbitrary management request is not the accepted runtime selection")
 	worker.suspensionOperation = operation
+	// 排空前后均使用原关闭的完整摘要，拒绝不得推进日志或打开 PG 门禁。
+	assertSuspended := func() {
+		t.Helper()
+		for _, action := range []control.CoordinationAction{
+			control.CoordinationRecoverServiceLifecycle, control.CoordinationRearmService, control.CoordinationReopenService,
+		} {
+			cmd := closureControl(worker.session, instance, action, closed.State().ServiceClosure.CommandSHA256)
+			require.NoError(t, cmd.Validate())
+			result, err := worker.executeControl(ctx, cmd)
+			require.ErrorIs(t, err, ErrServiceSafety)
+			require.Equal(t, pgexec.AwaitingFact, result.Progress)
+			require.Nil(t, result.State)
+		}
+		current, err := store.Load(ctx)
+		require.NoError(t, err)
+		require.Equal(t, closed.ResourceVersion(), current.ResourceVersion())
+		require.Equal(t, closed.State(), current.State())
+		require.False(t, pg.shared().Observed.AdmissionOpen)
+	}
+	assertSuspended()
 	pg.mu.Lock()
 	pg.drainClients = 1
 	pg.mu.Unlock()
@@ -130,6 +219,7 @@ func verifySafetyClosedComputeSuspension(t *testing.T, ctx context.Context, stor
 	require.NoError(t, err)
 	require.Equal(t, pgexec.Reconciled, progress)
 	require.NotNil(t, worker.suspensionDrain)
+	assertSuspended()
 	require.NoError(t, closed.State().CheckClosedSafetyDrain(*worker.suspensionDrain))
 	require.Error(t, closed.State().CheckComputeSuspensionDrain(operation, *worker.suspensionDrain), "original safety close was not relabelled")
 	for _, mutate := range []func(*control.PreparedResponse){
