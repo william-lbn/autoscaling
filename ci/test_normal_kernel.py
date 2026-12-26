@@ -14,6 +14,127 @@ import normal_kernel
 import test_distribution
 
 
+class InitKernelFilesTest(unittest.TestCase):
+    """Exercise the normal kernel receipt directly in a tree without Git metadata."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        # These synthetic inputs are read as data only.
+        elf = b"\x7fELF\x02\x01\x01" + bytes(11) + b"\x3e\0" + bytes(48)
+        (self.directory / "cp").write_bytes(elf + b"/lib/ld-musl-x86_64.so.1\0")
+        (self.directory / "ld-musl-x86_64.so.1").write_bytes(elf)
+        (self.directory / "vmlinuz").write_bytes(b"TEST-ONLY kernel")
+
+    def prepare_binding(self):
+        files = {
+            "kernel.config": "CONFIG_NEON_DSGA_STRICT_PAGE_COUNTER=y\nCONFIG_NEON_DSGA_CONTROL_METADATA_GUARD=y\n",
+            "kernel-notes.bin": "TEST-ONLY notes", "kernel.release": "TEST-ONLY release\n",
+            "actual-source-SHA256SUMS": "TEST-ONLY source\n", "compiler.txt": "TEST-ONLY gcc\n",
+            "linker.txt": "TEST-ONLY ld\n", "toolchain-packages.txt": "TEST-ONLY packages\n",
+            "memory.max": "6442450944\n", "cpu.max": "400000 100000\n",
+        }
+        for name, data in files.items():
+            (self.directory / name).write_bytes(data.encode())
+
+        def digest(name):
+            return distribution.sha256(self.directory / name)
+
+        profile = self.directory / "profile.json"
+        distribution.write_json(profile, {
+            "physical_profile_id": "TEST-ONLY metadata profile",
+            "compiled_tuple": {"release": "TEST-ONLY release", "artifact_sha256": digest("vmlinuz"),
+                               "config_sha256": digest("kernel.config"), "notes_sha256": digest("kernel-notes.bin")},
+            "actual_build_source_receipt_sha256": digest("actual-source-SHA256SUMS"),
+        })
+        tools = SimpleNamespace(AUDITED_GCC_VERSION="TEST-ONLY gcc", AUDITED_LD_VERSION="TEST-ONLY ld")
+        for override in (patch.object(normal_kernel, "PROFILE", profile),
+                         patch.object(normal_kernel, "profile_builder", return_value=tools)):
+            override.start()
+            self.addCleanup(override.stop)
+
+        self.source = "1" * 40
+        self.version = "0.2.0-dsga.1234.2.amd64"
+        self.identity = distribution.execution_identity({
+            "GITHUB_REPOSITORY": "william-lbn/neon", "GITHUB_RUN_ID": "1234", "GITHUB_RUN_ATTEMPT": "2",
+        })
+        observed = normal_kernel.receipt(self.directory, "amd64")
+        self.record = normal_kernel.image_record(self.source, self.version, "sha256:" + "9" * 64,
+                                                 self.identity, observed)
+        # Build the expected binding independently of the file reader under test.
+        expected = {"source": normal_kernel.init_source(), "files": {
+            "/bin/cp": digest("cp"), "/lib/ld-musl-x86_64.so.1": digest("ld-musl-x86_64.so.1"),
+        }}
+        distribution.write_json(self.directory / "binding.json", {
+            "source_commit": self.source, "architecture": "linux/amd64", "execution": self.identity,
+            "image_digest": self.record["digest"], "kernel": observed, "init_copy": expected,
+        })
+
+    def collect(self):
+        return normal_kernel.collect_receipt(self.directory, self.record, self.source, self.version,
+                                             "amd64", self.identity)
+
+    def test_init_kernel_controller_and_recipe_agree(self):
+        controller = (distribution.ROOT / "pkg/neonvm/controllers/vm_controller.go").read_text()
+        init = controller.split('Name:            "init-kernel",', 1)[1].split("if vm.Spec.Guest.AppendKernelCmdline", 1)[0]
+        self.assertIn('[]string{"cp", "/vmlinuz", "/vm/images/vmlinuz"}', init)
+        self.assertNotIn("Command:", init)
+        for uid in (36, 34):
+            self.assertIn("lo.ToPtr[int64](%d)" % uid, init)
+        recipe = (distribution.ROOT / "ci/normal-kernel.Dockerfile").read_text().splitlines()
+        self.assertIn("FROM " + normal_kernel.init_source() + " AS init-tools", recipe)
+        self.assertIn("COPY --from=init-tools --chmod=0555 /bin/busybox /bin/cp", recipe)
+        loader = normal_kernel.INIT_FILES[1]
+        self.assertIn(f"COPY --from=init-tools --chmod=0555 {loader} {loader}", recipe)
+        for line in ("USER 36:34", "ENV PATH=/bin", "COPY --chmod=0444 vmlinuz /vmlinuz"):
+            self.assertIn(line, recipe)
+        self.assertFalse(any(s.startswith(("RUN ", "ENTRYPOINT ")) for s in recipe))
+
+    def test_init_copy_config_and_original_modes(self):
+        correct = {"User": "36:34", "Env": ["PATH=/bin"], "Entrypoint": None}
+        normal_kernel.check_init_config(correct)
+        for bad in ({"User": "0"}, {"Entrypoint": ["/bin/sh"]}, {"Env": ["PATH=/sbin"]},
+                    {"Env": ["PATH=/bin", "PATH=/sbin"]}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                normal_kernel.check_init_config(dict(correct, **bad))
+        for name, expected in (("vmlinuz", 0o444), ("cp", 0o555), ("ld-musl-x86_64.so.1", 0o555)):
+            path = self.directory / name
+            path.chmod(expected)
+        normal_kernel.init_receipt(self.directory, from_container=True)
+        for name in ("vmlinuz", "cp", "ld-musl-x86_64.so.1"):
+            path = self.directory / name
+            mode = path.stat().st_mode & 0o777
+            path.chmod(0o400)
+            with self.assertRaisesRegex(ValueError, "mode differs"):
+                normal_kernel.init_receipt(self.directory, from_container=True)
+            path.chmod(mode)
+
+    def test_init_copy_missing_or_modified_after_upload(self):
+        self.prepare_binding()
+        self.assertIs(self.collect()["normal_qualification"], False)
+        for name in ("cp", "ld-musl-x86_64.so.1"):
+            path = self.directory / name
+            data = path.read_bytes()
+            path.unlink()
+            with self.assertRaisesRegex(ValueError, "init file is missing"):
+                self.collect()
+            path.write_bytes(data + b"changed")
+            with self.assertRaisesRegex(ValueError, "binding belongs"):
+                self.collect()
+            path.unlink()
+            target = self.directory / (name + ".original")
+            target.write_bytes(data)
+            path.symlink_to(target)
+            with self.assertRaisesRegex(ValueError, "init file is missing"):
+                self.collect()
+            path.unlink()
+            path.write_bytes(data)
+        restored = self.collect()
+        self.assertEqual(restored["image"], self.record["image"] + "@" + self.record["digest"])
+        self.assertIs(restored["normal_qualification"], False)
+
+
 class NormalKernelTest(unittest.TestCase):
     def setUp(self):
         self.base = test_distribution.DistributionContractTest("runTest")
@@ -28,6 +149,10 @@ class NormalKernelTest(unittest.TestCase):
                    "compiler.txt": b"TEST-ONLY gcc\n", "linker.txt": b"TEST-ONLY ld\n",
                    "toolchain-packages.txt": b"TEST-ONLY exact package inventory\n"}
         for name, data in content.items(): (self.directory / name).write_bytes(data)
+        # Synthetic headers exercise the file checks, never invoke a binary.
+        elf = b"\x7fELF\x02\x01\x01" + bytes(11) + b"\x3e\0" + bytes(48)
+        (self.directory / "cp").write_bytes(elf + b"/lib/ld-musl-x86_64.so.1\0")
+        (self.directory / "ld-musl-x86_64.so.1").write_bytes(elf)
         self.profile = self.base.root / "profile.json"
         self.desc = {"physical_profile_id": "TEST-ONLY metadata profile", "compiled_tuple": {
             "release": "TEST-ONLY release", "artifact_sha256": distribution.sha256(self.directory / "vmlinuz"),
@@ -43,7 +168,8 @@ class NormalKernelTest(unittest.TestCase):
         self.record = normal_kernel.image_record(self.base.source, self.base.version, self.digest, self.base.identity, observed)
         distribution.write_json(self.base.images / "vm-kernel-normal.json", self.record)
         self.binding = {"source_commit": self.base.source, "architecture": "linux/amd64", "execution": self.base.identity,
-                        "image_digest": self.digest, "kernel": observed}
+                        "image_digest": self.digest, "kernel": observed,
+                        "init_copy": normal_kernel.init_receipt(self.directory)}
         distribution.write_json(self.directory / "binding.json", self.binding)
 
     def collect(self):
@@ -107,7 +233,7 @@ class NormalKernelTest(unittest.TestCase):
         output = self.base.root / "published-readback"; output.mkdir()
         reference = self.record["image"] + "@" + self.digest
         container = "c" * 64
-        original = {"Id": "sha256:" + "4" * 64, "Os": "linux", "Architecture": "amd64", "Config": {"Labels": {
+        original = {"Id": "sha256:" + "4" * 64, "Os": "linux", "Architecture": "amd64", "Config": {"User": "36:34", "Env": ["PATH=/bin"], "Labels": {
             "org.opencontainers.image.source": "https://github.com/william-lbn/autoscaling",
             "org.opencontainers.image.revision": self.base.source, "org.opencontainers.image.version": self.base.version}}}
         state = {"Id": container, "Image": original["Id"], "Config": {"Image": reference}, "State": {"Status": "created", "Running": False}}
@@ -128,6 +254,8 @@ class NormalKernelTest(unittest.TestCase):
                 name = argv[2].rsplit("/", 1)[1]
                 self.assertTrue(argv[2].startswith(container + ":/"))
                 shutil.copyfile(self.directory / name, argv[-1])
+                if name in ("vmlinuz", "cp", "ld-musl-x86_64.so.1"):
+                    Path(argv[-1]).chmod(0o444 if name == "vmlinuz" else 0o555)
         with patch.object(normal_kernel.subprocess, "run", side_effect=execute), patch.object(normal_kernel.subprocess, "check_output", side_effect=read):
             normal_kernel.read_image(args, self.base.identity, self.record["image"], self.digest, output)
         self.assertEqual(commands[-1], ["docker", "rm", container])

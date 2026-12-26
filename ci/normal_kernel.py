@@ -21,6 +21,51 @@ def require(ok, message):
         raise ValueError("Normal kernel " + message)
 
 
+# init-kernel runs with the controller's Args only. A stopped container can
+# prove the delivery of its files, but only an actual Runner can prove boot.
+INIT_FILES = ("/bin/cp", "/lib/ld-musl-x86_64.so.1")
+
+
+def init_source():
+    versions = (release.ROOT / "versions.env").read_text().splitlines()
+    recipe = (release.ROOT / "ci/normal-kernel.Dockerfile").read_text().splitlines()
+    tag, digest = ([line.split("=", 1)[1] for line in versions if line.startswith(key + "=")]
+                   for key in ("ALPINE_IMG_TAG", "ALPINE_IMG_SHA_AMD64"))
+    require(len(tag) == len(digest) == 1 and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", tag[0]) and
+            re.fullmatch(r"@sha256:[a-f0-9]{64}", digest[0]), "invalid amd64 init tool lock")
+    source = "alpine:" + tag[0] + digest[0]
+    require([line for line in recipe if line.startswith("FROM ")] ==
+            ["FROM " + source + " AS init-tools", "FROM scratch"], "init tool source differs")
+    return source
+
+
+def check_init_config(config):
+    paths = [v for v in config.get("Env") or [] if v.startswith("PATH=")]
+    require(config.get("User") == "36:34" and not config.get("Entrypoint") and
+            paths == ["PATH=/bin"], "init-kernel command or identity differs")
+
+
+def init_receipt(directory, *, from_container=False):
+    # Actions uploads can reset POSIX modes. Check the modes at the Docker
+    # boundary, then bind both original files by digest for the collector.
+    root = Path(directory)
+    result = {"source": init_source(), "files": {}}
+    for path in INIT_FILES:
+        file = root / Path(path).name
+        require(not file.is_symlink() and file.is_file() and 64 <= file.stat().st_size <= 8 << 20,
+                "init file is missing or invalid: " + path)
+        data = file.read_bytes()
+        require(data.startswith(b"\x7fELF\x02\x01\x01") and data[18:20] == b"\x3e\0",
+                "init file is not amd64 ELF: " + path)
+        if path == "/bin/cp":
+            require(INIT_FILES[1].encode() + b"\0" in data, "cp interpreter differs")
+        result["files"][path] = release.sha256(file)
+    if from_container:
+        for path, mode in [("vmlinuz", 0o444), ("cp", 0o555), (Path(INIT_FILES[1]).name, 0o555)]:
+            require((root / path).stat().st_mode & 0o7777 == mode, "init file mode differs: " + path)
+    return result
+
+
 def profile_builder():
     spec = importlib.util.spec_from_file_location("normal_profile_builder", PROFILE.parent / "build.py")
     value = importlib.util.module_from_spec(spec)
@@ -75,13 +120,14 @@ def collect_receipt(directory, record, source, version, arch, identity):
     expected_record = image_record(source, version, record["digest"], identity, observed)
     require(record == expected_record, "image record differs from its original readback")
     expected_binding = {"source_commit": source, "architecture": "linux/amd64", "execution": identity,
-                        "image_digest": record["digest"], "kernel": observed}
+                        "image_digest": record["digest"], "kernel": observed, "init_copy": init_receipt(directory)}
     require(release.read_json(Path(directory) / "binding.json") == expected_binding,
             "original binding belongs to another image/source/run")
     return {**observed, "image": record["image"] + "@" + record["digest"]}
 
 
 def build(args, identity):
+    init_source()
     output = Path(args.output).resolve()
     require(not output.exists(), "output already exists; retain the original attempt instead of overwriting")
     require(not (output.parent / "vm-kernel-normal.json").exists(), "original image record already exists")
@@ -129,6 +175,7 @@ def read_image(args, identity, image, digest, output):
     reference = image + "@" + digest
     subprocess.run(["docker", "pull", "--platform", "linux/amd64", reference], check=True)
     image_state = json.loads(subprocess.check_output(["docker", "image", "inspect", reference, "--format", "{{json .}}"], text=True))
+    check_init_config(image_state["Config"])
     labels = image_state.get("Config", {}).get("Labels") or {}
     require((image_state.get("Os"), image_state.get("Architecture")) == ("linux", "amd64") and
             labels.get("org.opencontainers.image.source") == "https://github.com/" + release.LOCK["source_repository"] and
@@ -150,12 +197,15 @@ def read_image(args, identity, image, digest, output):
                 for name in FILES:
                     path = "/vmlinuz" if name == "vmlinuz" else "/kernel-receipt/" + name
                     subprocess.run(["docker", "cp", container + ":" + path, str(directory / name)], check=True)
+                for path in INIT_FILES:
+                    subprocess.run(["docker", "cp", container + ":" + path, str(directory / Path(path).name)], check=True)
     finally:
         subprocess.run(["docker", "rm", container], check=True)
     observed = receipt(directory, "amd64")
     record = image_record(args.source_commit, args.version, digest, identity, observed)
     release.write_json(directory / "binding.json", {"source_commit": args.source_commit, "architecture": "linux/amd64",
-                       "execution": identity, "image_digest": digest, "kernel": observed})
+                       "execution": identity, "image_digest": digest, "kernel": observed,
+                       "init_copy": init_receipt(directory, from_container=True)})
     release.write_json(output.parent / "vm-kernel-normal.json", record)
 
 
@@ -168,9 +218,9 @@ def main():
     identity = release.execution_identity()
     release.verify_source(args.source_commit)
     subprocess.run(["git", "-C", str(release.ROOT), "ls-files", "--error-unmatch",
-                    "ci/normal_kernel.py", "ci/normal-kernel.Dockerfile"], check=True, capture_output=True)
+                    "ci/normal_kernel.py", "ci/normal-kernel.Dockerfile", "versions.env"], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(release.ROOT), "diff", "--quiet", args.source_commit, "--",
-                    "ci", "neonvm-kernel/profiles"], check=True)
+                    "ci", "neonvm-kernel/profiles", "versions.env"], check=True)
     release.validate_attempt(args.version, "amd64", identity)
     require(args.version == f"0.2.0-dsga.{identity['run_id']}.{identity['run_attempt']}.amd64",
             "requires an explicit immutable DSGA candidate version")

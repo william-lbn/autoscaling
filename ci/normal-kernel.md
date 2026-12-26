@@ -32,3 +32,13 @@ Buildx 固定 v0.38.1，使用本 job 的实际 builder name；BuildKit 与 RUN 
 
 本地无 Docker 构建的输入预检可运行原 profile 的 `--prepare-only --source-archive <原归档>`，
 追加 `--reproduce-audited --builder <真实名字> --network default`。该结果只证明上下文准备，不能计作编译通过。
+
+### init-kernel 的复制入口
+
+控制器在 UID 36、GID 34 下仅传入 `cp /vmlinuz /vm/images/vmlinuz`。
+专用镜像用 versions.env 锁定的 amd64 Alpine 提供 BusyBox 和 musl，
+保留 scratch 运行层，只放入 /bin/cp、解释器、原内核和九件编译凭据。
+发布读回先核镜像配置及容器内文件权限，再将两个程序的 SHA256 一起写入 binding.json。
+收集阶段按原文件字节复核，因为制品下载可能重置权限。旧内核镜像缺少这一层凭据时
+不能换标签继承。原四元组与历史已验范围保留。静态核验不签发启动资格，
+实际启动仍须在 228 真实 Runner 上核实 init-kernel 退出状态和内核身份。
