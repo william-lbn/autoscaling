@@ -61,23 +61,25 @@ func runIssuerMode(ctx context.Context, configPath, kubeconfigPath string, autom
 	}
 	defer root.Close()
 	// SDK每次仍验证原报告与完整实时来源；恢复只带入原CREATE返回的UID。
+	var original qualificationissuer.Report
+	reportErr := json.Unmarshal(bundle.Report, &original)
+	allocation := original.ProtocolVersion == 3
 	publish := func(ctx context.Context, next qualificationissuer.Config) (qualificationissuer.Result, error) {
 		issuer, setupErr := qualificationissuer.New(core.CoreV1(), core.CoordinationV1(), vms, root, next)
 		if setupErr != nil {
 			return qualificationissuer.Result{}, &qualificationFailure{"issuer_setup", setupErr}
 		}
-		var original qualificationissuer.Report
-		if json.Unmarshal(bundle.Report, &original) != nil {
+		if reportErr != nil {
 			return qualificationissuer.Result{}, &qualificationFailure{"issuer_report", fmt.Errorf("original report unavailable")}
 		}
-		if original.ProtocolVersion == 3 {
+		if allocation {
 			return issuer.PublishAllocation(ctx, bundle)
 		}
 		return issuer.Publish(ctx, bundle)
 	}
 	var result qualificationissuer.Result
 	if automatic {
-		result, err = publishAutomatic(ctx, config, publish)
+		result, err = publishAutomatic(ctx, config, allocation, publish)
 	} else {
 		result, err = publish(ctx, config)
 	}

@@ -28,17 +28,22 @@ type qualificationPublish func(context.Context, qualificationissuer.Config) (qua
 
 // 自动发布最多CREATE一次。只有该次响应已返回原UID时，才以同一输入/SHA
 // 和ResumeClaimUID执行SDK完整的只读确认；不按名称收养对象，不重采集/换报告。
-func publishAutomatic(ctx context.Context, config qualificationissuer.Config, publish qualificationPublish) (qualificationissuer.Result, error) {
-	return publishAutomaticWithInterval(ctx, config, publish, time.Second)
+func publishAutomatic(ctx context.Context, config qualificationissuer.Config, allocation bool, publish qualificationPublish) (qualificationissuer.Result, error) {
+	return publishAutomaticWithInterval(ctx, config, allocation, publish, time.Second)
 }
 
-func publishAutomaticWithInterval(ctx context.Context, config qualificationissuer.Config, publish qualificationPublish, interval time.Duration) (qualificationissuer.Result, error) {
+func publishAutomaticWithInterval(ctx context.Context, config qualificationissuer.Config, allocation bool, publish qualificationPublish, interval time.Duration) (qualificationissuer.Result, error) {
 	var zero qualificationissuer.Result
 	if err := config.Validate(); err != nil {
 		return zero, err
 	}
 	wait, cancel := context.WithTimeout(ctx, time.Duration(config.TimeoutSeconds)*time.Second)
 	defer cancel()
+	// Match only the claim kind selected by the original report and authenticated by the SDK.
+	expected := "dsga-q-" + config.ReportSHA256[:56]
+	if allocation {
+		expected = "dsga-aq-" + config.ReportSHA256[:55]
+	}
 	var original budget.ObjectRef
 	for {
 		result, err := publish(wait, config)
@@ -59,7 +64,7 @@ func publishAutomaticWithInterval(ctx context.Context, config qualificationissue
 			}
 		}
 		if original.UID == "" {
-			if !errors.As(err, &unknown) || unknown.Claim.UID == "" || unknown.Claim.Name != "dsga-q-"+config.ReportSHA256[:56] {
+			if !errors.As(err, &unknown) || unknown.Claim.UID == "" || unknown.Claim.Name != expected {
 				return zero, err
 			}
 			original = unknown.Claim
