@@ -15,6 +15,21 @@ import (
 	"k8s.io/klog/v2"
 )
 
+// CacheDiagnostic follows a single serial owner tick, including failures
+// before EvaluateObserved. Never retain request bodies, native errors or SQL.
+type CacheDiagnostic struct {
+	Stage      string
+	Failed     bool
+	Sample     policy.CacheSample
+	Evaluation policy.CacheEvaluation
+}
+
+func (w *PGWorker) cacheStage(stage string) {
+	if w.cacheDiagnostic != nil {
+		w.cacheDiagnostic.Stage = stage
+	}
+}
+
 type automaticCache struct {
 	config  runtimeselection.CachePolicySelection
 	engine  *policy.CacheEngine
@@ -31,7 +46,7 @@ func (w *PGWorker) pendingAutomaticCache() bool {
 	return w.cacheAutomatic != nil && w.cacheAutomatic.pending != nil
 }
 
-func (w *PGWorker) advanceAutomaticCache(ctx context.Context, selectNew bool) (pgexec.Progress, error) {
+func (w *PGWorker) advanceAutomaticCache(ctx context.Context, selectNew bool) (progress pgexec.Progress, failure error) {
 	if err := w.session.Check(ctx); err != nil {
 		return pgexec.AwaitingFact, err
 	}
@@ -42,6 +57,10 @@ func (w *PGWorker) advanceAutomaticCache(ctx context.Context, selectNew bool) (p
 	if d.pending == nil && (!selectNew || now.Before(d.next)) {
 		return pgexec.Idle, nil
 	}
+	w.cacheDiagnostic = &CacheDiagnostic{Stage: "journal"}
+	// A later lease renewal can fail in the same tick. Only classify a
+	// tick error as a cache failure when this call actually returned one.
+	defer func(observation *CacheDiagnostic) { observation.Failed = failure != nil }(w.cacheDiagnostic)
 	d.next = now.Add(time.Duration(d.config.Policy.SampleIntervalSeconds) * time.Second)
 	snapshot, err := w.session.store.Load(callCtx)
 	if err != nil {
@@ -52,18 +71,22 @@ func (w *PGWorker) advanceAutomaticCache(ctx context.Context, selectNew bool) (p
 		return pgexec.AwaitingFact, ErrLeadershipLost
 	}
 	if d.pending == nil {
+		w.cacheStage("identity")
 		sample, memory, err := w.sampleAutomaticCache(callCtx, snapshot, d.config)
 		if err != nil {
 			d.engine.Reset()
 			return pgexec.AwaitingFact, errors.Join(ErrPolicyObservation, err)
 		}
-		edge, selected, err := d.engine.Evaluate(time.Now(), sample)
+		w.cacheStage("evaluation")
+		edge, selected, evaluation, err := d.engine.EvaluateObserved(time.Now(), sample)
+		w.cacheDiagnostic.Sample, w.cacheDiagnostic.Evaluation = sample, evaluation
 		if err != nil {
 			return pgexec.AwaitingFact, errors.Join(ErrPolicyObservation, err)
 		}
 		if !selected {
 			return pgexec.Idle, nil
 		}
+		w.cacheStage("qualification")
 		proposal, err := w.qualifyAutomaticCacheProposal(callCtx, model, sample, memory, edge)
 		if err != nil {
 			d.engine.Reset()
@@ -71,6 +94,7 @@ func (w *PGWorker) advanceAutomaticCache(ctx context.Context, selectNew bool) (p
 		}
 		d.pending = &proposal
 	}
+	w.cacheStage("resolve")
 	return w.resolveCachePolicyProposal(callCtx, snapshot, d)
 }
 
@@ -188,6 +212,7 @@ func (w *PGWorker) sampleAutomaticCache(ctx context.Context, snapshot *journal.S
 	if !exact || memory <= 0 {
 		return sample, 0, fmt.Errorf("fixed-cache strategy requires exact actual capacity")
 	}
+	w.cacheStage("root")
 	view, err := w.resourceOwner.client.InspectState(ctx)
 	if err != nil {
 		return sample, 0, err
@@ -197,11 +222,13 @@ func (w *PGWorker) sampleAutomaticCache(ctx context.Context, snapshot *journal.S
 		view.IssuerFloorEpoch != epoch || view.Birth == nil {
 		return sample, 0, fmt.Errorf("fixed-cache strategy lacks original capacity and normal limits")
 	}
+	w.cacheStage("pg")
 	work, err := w.client.WorkState(ctx)
 	if err != nil {
 		return sample, 0, err
 	}
 	pg := work.Observed
+	w.cacheStage("lfc")
 	lfc, err := w.client.LFCAllocationState(ctx)
 	if err != nil {
 		return sample, 0, err
@@ -223,10 +250,12 @@ func (w *PGWorker) sampleAutomaticCache(ctx context.Context, snapshot *journal.S
 			break
 		}
 	}
+	w.cacheStage("demand")
 	demand, err := w.client.LogicalDemandObservation(ctx)
 	if err != nil {
 		return sample, 0, err
 	}
+	w.cacheStage("demand_identity")
 	if _, err := demand.WorkingSetPages(instance, cfg.TenantID, cfg.TimelineID, time.Now(),
 		time.Duration(cfg.Policy.MaximumSampleGapSeconds)*time.Second); err != nil {
 		return sample, 0, err
@@ -234,11 +263,16 @@ func (w *PGWorker) sampleAutomaticCache(ctx context.Context, snapshot *journal.S
 	window := demand.Sample.Demand.Windows[0]
 	block := uint64(demand.Sample.Demand.BlockBytes)
 	sample.At, sample.Instance = time.UnixMicro(int64(demand.Sample.SampledAtUnixMicros)), instance
-	sample.CapacityGeneration, sample.LFCGeneration = pg.CapacityGeneration, lfc.Observed.LFCGeneration
+	sample.CapacityGeneration = pg.CapacityGeneration
+	w.cacheStage("lfc_binding")
+	if err := sample.BindLFC(lfc, epoch); err != nil {
+		return sample, 0, err
+	}
 	sample.SharedDemandBytes, sample.MissedSharedWorkBytes = control.Uint64(window.SharedHitPages*block), control.Uint64(window.SharedMissPages*block)
 	sample.NormalCurrent, sample.NormalMax, sample.AdmissionOpen = view.Actual.MemoryCurrentBytes, limits.MemoryMaxBytes, pg.AdmissionOpen
 	sample.WorkIdle = work.ClientProcesses == 0 || view.OnlineShrinkProtocolVersion == 1 &&
 		work.ClientProcesses == work.IdleClients && work.RetainedTransactions == 0
+	w.cacheStage("journal_recheck")
 	latest, err := w.session.store.Load(ctx)
 	if err != nil {
 		return sample, 0, err

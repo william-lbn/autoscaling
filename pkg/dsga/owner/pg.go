@@ -34,6 +34,7 @@ import (
 // 或HTTP失败清空Pending。它不替代预算/Host/Guest/VM领域适配器。
 type PGWorker struct {
 	migrationSources      *migrationSources
+	cacheDiagnostic       *CacheDiagnostic
 	cacheAutomatic        *automaticCache
 	cacheAllocationSource *budget.QualificationSource
 	session               *Session
@@ -687,6 +688,8 @@ func (worker *PGWorker) RecoverCapacityAdmission(ctx context.Context, key contro
 }
 
 type Tick struct {
+	// Cache is local to this tick. Never persisted or replayed.
+	Cache              *CacheDiagnostic
 	RuntimeSelection   *runtimeselection.Status
 	AutomaticDecisions []AutomaticDecision
 	SuspensionDrain    *control.PreparedResponse
@@ -1088,6 +1091,7 @@ func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 			}
 		}
 		tick := worker.diagnosticTick(progress, err)
+		tick.Cache, worker.cacheDiagnostic = worker.cacheDiagnostic, nil
 		tick.SuspensionDrain = worker.suspensionDrain
 		worker.suspensionDrain = nil
 		tick.AutomaticDecisions = worker.automaticDecisionSnapshot()

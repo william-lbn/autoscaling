@@ -289,9 +289,12 @@ func (r *Runner) runDSGA(ctx context.Context, logger *zap.Logger, updated util.C
 		// 显式配置自动策略时仅空闲轮次生成持久Begin；不伪造外部回执或
 		// 重发未知PG/Root/VM POST，也不另开legacy执行器绕过领域。
 		stage = "pg_run"
+		// Bind these structured observations to the same session as worker.Run.
+		tickLog := logger.With(zap.String("vm_uid", instance.VMUID),
+			zap.Uint64("pg_boot_id", uint64(instance.PGBootID)), zap.Uint64("owner_epoch", uint64(epoch)))
 		var diagnostic dsgaTickDiagnostic
 		return worker.Run(ownerCtx, owner.PGLoopOptions{RuntimeSelection: runtimeRead, EnableInFlightGrow: true, PollInterval: time.Duration(config.PollIntervalSeconds) * time.Second, Control: endpoint, Wake: updated.Recv(), Replay: nil, AdmissionReplay: nil, ResourceReplay: nil, PrepareReplay: nil, InitialAdmissionReplay: nil, VMReplay: nil, AbortReplay: nil, UnchangedAdmissionRecovery: nil, CapacityAdmissionRecovery: nil, ObserveAutomaticEvaluation: observeAutomaticEvaluation, Observe: func(tick owner.Tick) {
-			diagnostic.observe(logger, tick)
+			diagnostic.observe(tickLog, tick)
 			if tick.RuntimeSelection != nil || len(tick.AutomaticDecisions) > 0 || tick.SuspensionDrain != nil {
 				if tick.RuntimeSelection != nil && tick.RuntimeSelection.AppliedGeneration > 0 {
 					phase = "running"
@@ -443,6 +446,7 @@ type dsgaTickDiagnostic struct {
 	initialSource                                         *owner.IdleServiceDiagnostic
 	code, progress, idleStage, idleType, idleResponsePart string
 	idleHTTPStatus                                        int
+	cacheLog                                              cacheLogState
 	automaticSequence                                     uint64
 	suspendSource                                         string
 	suspendHTTP                                           int
@@ -451,6 +455,7 @@ type dsgaTickDiagnostic struct {
 func (d *dsgaTickDiagnostic) observe(logger *zap.Logger, tick owner.Tick) {
 	// 同原key的提交观测转移有新sequence；轮询重读不重复打日志。正文只有
 	// 固定来源身份、数值/时间/固定码，不含凭据、SQL或任意底层错误。
+	d.cacheLog.observe(logger, tick)
 	for _, decision := range tick.AutomaticDecisions {
 		if decision.Sequence > d.automaticSequence {
 			logger.Info("DSGA automatic memory decision", zap.Any("decision", decision))

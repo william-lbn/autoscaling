@@ -71,6 +71,7 @@ func (c CacheConfig) Validate() error {
 }
 
 type CacheSample struct {
+	lfc                   lfcSampleBinding
 	At                    time.Time
 	Instance              control.Instance
 	CapacityGeneration    control.Uint64
@@ -122,21 +123,43 @@ func (e *CacheEngine) covers(target CacheTarget, sample CacheSample) bool {
 		sample.MissedSharedWorkBytes <= threshold(target.LFCLimitBytes, e.config.UseLimitPermille, false)
 }
 
+// CacheEvaluation records the branch actually taken. It is never an admission
+// token. Its zero value means no evaluation was performed.
+type CacheEvaluation struct {
+	Reason                       string
+	TargetBuffers                uint32
+	TargetLFCBytes               uint64
+	WindowMillis, RequiredMillis int64
+	WindowReset                  bool
+}
+
 func (e *CacheEngine) Evaluate(now time.Time, s CacheSample) (CacheEdge, bool, error) {
+	edge, selected, _, err := e.EvaluateObserved(now, s)
+	return edge, selected, err
+}
+
+// EvaluateObserved advances the engine exactly once. No second pass over an
+// updated watermark or synthetic sample is needed to explain a no-op.
+func (e *CacheEngine) EvaluateObserved(now time.Time, s CacheSample) (CacheEdge, bool, CacheEvaluation, error) {
+	var obs CacheEvaluation
 	if s.At.IsZero() || s.At.After(now) || now.Sub(s.At) > time.Duration(e.config.MaximumSampleGapSeconds)*time.Second ||
 		!s.At.After(e.watermark) || now.Before(e.accepted) || s.Instance.Validate() != nil || s.CapacityGeneration == 0 ||
-		s.LFCGeneration == 0 || s.Current.ID == "" || e.targets[s.Current.ID] != s.Current || s.NormalMax == 0 || s.NormalCurrent > s.NormalMax {
+		!s.validLFCBinding() || s.Current.ID == "" || e.targets[s.Current.ID] != s.Current || s.NormalMax == 0 || s.NormalCurrent > s.NormalMax {
 		e.Reset()
-		return CacheEdge{}, false, fmt.Errorf("fixed-cache sample lacks fresh exact vector or current physical limits")
+		obs.Reason = "invalid_sample"
+		return CacheEdge{}, false, obs, fmt.Errorf("fixed-cache sample lacks fresh exact vector or current physical limits")
 	}
 	e.watermark = s.At
 	if !s.AdmissionOpen {
 		e.Reset()
-		return CacheEdge{}, false, nil
+		obs.Reason = "admission_closed"
+		return CacheEdge{}, false, obs, nil
 	}
 	if before := e.last; before == nil || s.At.Sub(before.At) > time.Duration(e.config.MaximumSampleGapSeconds)*time.Second ||
 		before.Instance != s.Instance || before.CapacityGeneration != s.CapacityGeneration ||
-		before.LFCGeneration != s.LFCGeneration || before.Current != s.Current || before.NormalMax != s.NormalMax {
+		before.LFCGeneration != s.LFCGeneration || before.lfc.lineage != s.lfc.lineage ||
+		before.Current != s.Current || before.NormalMax != s.NormalMax {
+		obs.WindowReset = true
 		e.Reset()
 	}
 	e.last = &s
@@ -145,14 +168,25 @@ func (e *CacheEngine) Evaluate(now time.Time, s CacheSample) (CacheEdge, bool, e
 	sufficient := e.covers(s.Current, s)
 	currentCost := cacheCost(s.Current)
 	room := s.NormalCurrent < threshold(s.NormalMax, e.config.NormalGuardPermille, true)
+	var blockedByGuard, busy bool
 	for _, edge := range e.config.Edges {
 		if edge.From != s.Current.ID {
 			continue
 		}
 		target := e.targets[edge.To]
 		cost := cacheCost(target)
-		if !e.covers(target, s) || cost < currentCost && !s.WorkIdle || sufficient && cost >= currentCost ||
-			!sufficient && !room && cost >= currentCost {
+		if !e.covers(target, s) {
+			continue
+		}
+		if cost < currentCost && !s.WorkIdle {
+			busy = true
+			continue
+		}
+		if sufficient && cost >= currentCost {
+			continue
+		}
+		if !sufficient && !room && cost >= currentCost {
+			blockedByGuard = true
 			continue
 		}
 		if cost < targetCost || cost == targetCost && edge.To < wanted.To {
@@ -163,17 +197,36 @@ func (e *CacheEngine) Evaluate(now time.Time, s CacheSample) (CacheEdge, bool, e
 		e.proposed, e.windowStartedAt = wanted, s.At
 	}
 	if wanted.To == "" {
-		return CacheEdge{}, false, nil
+		switch {
+		case blockedByGuard:
+			obs.Reason = "normal_guard"
+		case busy:
+			obs.Reason = "busy_shrink"
+		case sufficient:
+			obs.Reason = "covered"
+		default:
+			obs.Reason = "no_qualified_edge"
+		}
+		return CacheEdge{}, false, obs, nil
 	}
+	target := e.targets[wanted.To]
+	obs.TargetBuffers, obs.TargetLFCBytes = target.SharedBuffers, uint64(target.LFCLimitBytes)
 	window := e.config.GrowWindowSeconds
 	if targetCost < currentCost {
 		window = e.config.ShrinkWindowSeconds
 	}
-	if s.At.Sub(e.windowStartedAt) < time.Duration(window)*time.Second ||
-		!e.accepted.IsZero() && now.Sub(e.accepted) < time.Duration(e.config.CooldownSeconds)*time.Second {
-		return CacheEdge{}, false, nil
+	obs.WindowMillis = s.At.Sub(e.windowStartedAt).Milliseconds()
+	obs.RequiredMillis = (time.Duration(window) * time.Second).Milliseconds()
+	if s.At.Sub(e.windowStartedAt) < time.Duration(window)*time.Second {
+		obs.Reason = "window"
+		return CacheEdge{}, false, obs, nil
 	}
-	return wanted, true, nil
+	if !e.accepted.IsZero() && now.Sub(e.accepted) < time.Duration(e.config.CooldownSeconds)*time.Second {
+		obs.Reason = "cooldown"
+		return CacheEdge{}, false, obs, nil
+	}
+	obs.Reason = "selected"
+	return wanted, true, obs, nil
 }
 
 func cacheCost(v CacheTarget) uint64 {
