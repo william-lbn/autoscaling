@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -315,6 +316,46 @@ func TestNormalMemoryIntegrationHoldsOpaqueOnlyAfterDurableAck(t *testing.T) {
 	require.Equal(t, 1, bytes.Count(b, []byte("qom_set:")))
 	require.Equal(t, 1, bytes.Count(b, []byte("origin_received")))
 }
+// Match the private cause, never the public termination message. A joined child
+// exit, an early EOF, or a timeout at another phase cannot prove ACK rejection.
+func rejectedForeignNormalMemoryAck(err error) bool {
+	const reason = "normal memory acknowledgement changed original source"
+	var failure *initialDriveFailure
+	if !errors.As(err, &failure) || failure == nil || failure.phase != "normalCompletionV1" || failure.code != "failed" {
+		return false
+	}
+	if strings.Contains(err.Error(), reason) {
+		return false
+	}
+	cause := errors.Unwrap(failure)
+	for cause != nil {
+		next := errors.Unwrap(cause)
+		if next == nil {
+			return cause.Error() == reason
+		}
+		cause = next
+	}
+	return false
+}
+
+func TestForeignNormalMemoryAckRequiresPrivateRejection(t *testing.T) {
+	rejected := errors.New("normal memory acknowledgement changed original source")
+	trace := initialDriveTrace{phase: "normalCompletionV1"}
+	failure := trace.finish(fmt.Errorf("boot channel: %w", rejected), nil, time.Time{})
+	child := errors.New("signal: killed")
+	require.True(t, rejectedForeignNormalMemoryAck(errors.Join(child, failure)))
+	other := initialDriveTrace{phase: "guestPrepare"}
+	for _, invalid := range []error{
+		nil, child, rejected, other.finish(rejected, nil, time.Time{}),
+		trace.finish(io.ErrUnexpectedEOF, nil, time.Time{}),
+		trace.finish(rejected, context.DeadlineExceeded, time.Time{}),
+		trace.finish(fmt.Errorf("%v: %w", rejected, io.EOF), nil, time.Time{}),
+		errors.Join(failure, rejected),
+	} {
+		require.False(t, rejectedForeignNormalMemoryAck(invalid))
+	}
+}
+
 func TestNormalMemoryIntegrationRejectsForeignPartialOrMissingAck(t *testing.T) {
 	for _, mode := range []string{"bad-ack-source", "partial-ack", "missing-ack"} {
 		t.Run(mode, func(t *testing.T) {
@@ -345,7 +386,7 @@ func TestNormalMemoryIntegrationRejectsForeignPartialOrMissingAck(t *testing.T) 
 					case e := <-done:
 						doneReceived = true
 						require.Error(t, e)
-						require.Contains(t, e.Error(), "normal memory acknowledgement changed original source")
+						require.True(t, rejectedForeignNormalMemoryAck(e), "expected a private Host rejection at normalCompletionV1")
 					case <-deadline.C:
 						t.Fatal("bad ACK was neither fully sent nor rejected by the original Host")
 					case <-ctx.Done():
@@ -373,7 +414,7 @@ func TestNormalMemoryIntegrationRejectsForeignPartialOrMissingAck(t *testing.T) 
 				case e := <-done:
 					require.Error(t, e)
 					if mode == "bad-ack-source" {
-						require.Contains(t, e.Error(), "normal memory acknowledgement changed original source")
+						require.True(t, rejectedForeignNormalMemoryAck(e), "expected a private Host rejection at normalCompletionV1")
 					}
 				case <-time.After(200 * time.Second):
 					t.Fatal("original worker/Wait did not join")
