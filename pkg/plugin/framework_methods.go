@@ -130,6 +130,9 @@ func (e *AutoscaleEnforcer) Filter(
 	}
 
 	// 网络只读预检位于本地mu之前；完整Host硬预算不足或来源未知均不放行。
+	if err := e.state.requireCandidateHost(ctx, pod, nodeName); err != nil {
+		return framework.NewStatus(framework.Unschedulable, err.Error())
+	}
 	preview, err := e.state.checkHostPreview(ctx, pod, nodeName)
 	if err != nil {
 		return framework.NewStatus(framework.Unschedulable, "original Host capacity not confirmed: "+err.Error())
@@ -512,6 +515,9 @@ func (e *AutoscaleEnforcer) Reserve(
 
 	// 持久容量检查必须早于ignored namespace和本地mu。即使后续框架
 	// 拒绝/Unreserve，也不能据此清掉可能已生效但丢回复的原容量持有。
+	if err := e.state.requireCandidateHost(ctx, pod, nodeName); err != nil {
+		return framework.NewStatus(framework.Unschedulable, err.Error())
+	}
 	canonical, allocation, err := e.state.reserveHost(ctx, pod, nodeName)
 	if err != nil {
 		return framework.NewStatus(framework.Unschedulable, "original Host capacity not confirmed: "+err.Error())

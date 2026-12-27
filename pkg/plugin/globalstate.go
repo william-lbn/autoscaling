@@ -34,8 +34,9 @@ type PluginState struct {
 
 	config Config
 
-	host        *hostscheduler.Service
-	hostContext context.Context
+	originalVMReader originalVMReader
+	host             *hostscheduler.Service
+	hostContext      context.Context
 
 	nodes map[string]*nodeState
 

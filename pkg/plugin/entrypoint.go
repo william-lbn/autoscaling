@@ -119,6 +119,7 @@ func NewAutoscaleEnforcerPlugin(
 	}
 
 	pluginState = NewPluginState(*config, vmClient, pluginMetrics, podStore, nodeStore)
+	pluginState.originalVMReader = originalVMReader{pods: handle.ClientSet().CoreV1(), vms: vmClient}
 	if config.DSGAHost != nil {
 		workClient, electionClient, err := newDSGAHostClients(handle.KubeConfig(), len(config.DSGAHost.Nodes))
 		if err != nil {
