@@ -121,6 +121,11 @@ func mode(args []string) (string, bool) {
 }
 
 func execute(ctx context.Context, args []string, in io.Reader) report {
+	// This route is deliberately separate from plan/apply. No failure in
+	// the read-back protocol can fall through to a new recovery attempt.
+	if len(args) > 0 && args[0] == "inspect" {
+		return inspectOriginal(ctx, args, in)
+	}
 	expected, ok := mode(args)
 	if !ok {
 		return report{Status: "invalid_mode"}
@@ -175,7 +180,7 @@ func main() {
 	ctx, cancel := context.WithTimeout(ctx, 9*time.Minute)
 	defer cancel()
 	r := execute(ctx, os.Args[1:], os.Stdin)
-	if json.NewEncoder(os.Stdout).Encode(r) != nil || r.Status != "plan" && r.Status != "owner_serving" {
+	if json.NewEncoder(os.Stdout).Encode(r) != nil || r.Status != "plan" && r.Status != "owner_serving" && r.Status != "original_confirmed" {
 		os.Exit(1)
 	}
 }

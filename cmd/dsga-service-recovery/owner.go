@@ -142,10 +142,7 @@ func checkedResult(raw []byte, b binding, write bool) (*journal.Model, error) {
 	return r.State, nil
 }
 
-// claim is a write-ahead record in the deployment's existing private,
-// durable operation directory. An incomplete file also blocks redispatch.
-// Journals and credentials never enter the file. No cleanup on a failed call.
-func claim(dir string, p intent) error {
+func checkEvidenceDirectory(dir string) error {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
 		return errBinding
 	}
@@ -168,6 +165,16 @@ func claim(dir string, p intent) error {
 		if path == filepath.Dir(path) {
 			break
 		}
+	}
+	return nil
+}
+
+// claim is a write-ahead record in the deployment's existing private,
+// durable operation directory. An incomplete file also blocks redispatch.
+// Journals and credentials never enter the file. No cleanup on a failed call.
+func claim(dir string, p intent) error {
+	if err := checkEvidenceDirectory(dir); err != nil {
+		return err
 	}
 	d, err := os.Open(dir)
 	if err != nil {
