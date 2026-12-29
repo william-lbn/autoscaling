@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,7 +16,9 @@ import (
 	"github.com/neondatabase/autoscaling/pkg/agent/scalingevents"
 	"github.com/neondatabase/autoscaling/pkg/api"
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
+	"github.com/neondatabase/autoscaling/pkg/dsga/cpureader"
 	"github.com/neondatabase/autoscaling/pkg/dsga/localcontrol"
+	"github.com/neondatabase/autoscaling/pkg/dsga/owner"
 	"github.com/neondatabase/autoscaling/pkg/reporting"
 )
 
@@ -156,9 +160,7 @@ func ReadConfig(path string) (*Config, error) {
 
 	defer file.Close()
 	var config Config
-	jsonDecoder := json.NewDecoder(file)
-	jsonDecoder.DisallowUnknownFields()
-	if err = jsonDecoder.Decode(&config); err != nil {
+	if err = decodeAgentConfig(file, &config); err != nil {
 		return nil, fmt.Errorf("error decoding JSON config in %q: %w", path, err)
 	}
 
@@ -169,10 +171,123 @@ func ReadConfig(path string) (*Config, error) {
 	return &config, nil
 }
 
+// Reject ambiguous observation settings before decoding into optional
+// pointers. encoding/json otherwise accepts case aliases, merged duplicate
+// objects and a null cpuDemand as though no policy had been supplied.
+func decodeAgentConfig(r io.Reader, out *Config) error {
+	var raw json.RawMessage
+	d := json.NewDecoder(r)
+	if err := d.Decode(&raw); err != nil {
+		return err
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return fmt.Errorf("trailing agent configuration")
+	}
+	if err := checkDemandKeys(raw, 0, "cpuDemand", cpureader.DemandConfig{}); err != nil {
+		return err
+	}
+	if err := checkDemandKeys(raw, 0, "cpuSamplingBudget", owner.CPUSamplingBudgetConfig{}); err != nil {
+		return err
+	}
+	var next Config
+	strict := json.NewDecoder(bytes.NewReader(raw))
+	strict.DisallowUnknownFields()
+	if err := strict.Decode(&next); err != nil {
+		return err
+	}
+	if err := next.DSGA.validateCPUSamplingBudget(); err != nil {
+		return err
+	}
+	*out = next
+	return nil
+}
+
+func (d *DSGAConfig) validateCPUSamplingBudget() error {
+	if d == nil || d.CPUDemand == nil && d.CPUSamplingBudget == nil {
+		return nil
+	}
+	if d.CPUDemand == nil || d.CPUSamplingBudget == nil {
+		return fmt.Errorf("dsga.cpuDemand and dsga.cpuSamplingBudget must be configured together")
+	}
+	return d.CPUSamplingBudget.Validate(*d.CPUDemand)
+}
+
+// 仅沿两个可信观测设置检查准确拼写、重复、空值和缺项。其他字段沿用原模式。
+func checkDemandKeys(raw json.RawMessage, depth int, section string, limits any) error {
+	if depth == 1 && bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
+		return fmt.Errorf("expected an object along dsga.%s", section)
+	}
+	path := []string{"dsga", section}
+	seen := make(map[string]bool)
+	// Derive canonical spellings from the actual protocol type, independent
+	// of Helm's schema validation. No tenant sizes or defaults live here.
+	var fields map[string]json.RawMessage
+	if depth == len(path) {
+		schema, err := json.Marshal(limits)
+		if err != nil {
+			return err
+		}
+		if err = json.Unmarshal(schema, &fields); err != nil {
+			return err
+		}
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		name, ok := key.(string)
+		if !ok {
+			return fmt.Errorf("invalid configuration key")
+		}
+		var child json.RawMessage
+		if err := dec.Decode(&child); err != nil {
+			return err
+		}
+		if depth < len(path) {
+			if !strings.EqualFold(name, path[depth]) {
+				continue
+			}
+			if name != path[depth] {
+				return fmt.Errorf("incorrect key case along dsga.%s", section)
+			}
+		}
+		if seen[name] {
+			return fmt.Errorf("duplicate key along dsga.%s", section)
+		}
+		seen[name] = true
+		if depth < len(path) {
+			if err := checkDemandKeys(child, depth+1, section, limits); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, ok := fields[name]; !ok || bytes.Equal(child, []byte("null")) {
+			return fmt.Errorf("unknown or null limit in dsga.%s", section)
+		}
+	}
+	if depth == len(path) && len(seen) != len(fields) {
+		return fmt.Errorf("incomplete dsga.%s configuration", section)
+	}
+	return nil
+}
+
 func (c *Config) validate() error {
 	ec := &erc.Collector{}
 	if c.DSGA != nil {
 		erc.Whenf(ec, c.DSGA.validateTenantSites() != nil, "invalid trusted DSGA tenant sites")
+		erc.Whenf(ec, c.DSGA.validateCPUSamplingBudget() != nil, "CPU observation requires a matching process sampling budget")
+		if demand := c.DSGA.CPUDemand; demand != nil {
+			poll := c.DSGA.PollIntervalSeconds
+			erc.Whenf(ec, c.DSGA.RuntimeSelectionNamespace == "" || demand.Validate() != nil ||
+				poll == 0 || poll > demand.SampleIntervalSeconds ||
+				demand.MaximumSampleGapSeconds < demand.SampleIntervalSeconds+2*demand.MaximumReadSeconds+poll,
+				"CPU demand requires a dynamic runtime selection and bounded observation cadence")
+		}
 		u, err := url.Parse(c.DSGA.GatewayURL)
 		erc.Whenf(ec, err != nil || u == nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") || u.RawPath != "", "invalid trusted DSGA gateway URL")
 		erc.Whenf(ec, !filepath.IsAbs(c.DSGA.ManagementCAFile) || !filepath.IsAbs(c.DSGA.ProjectedTokenFile), "DSGA requires absolute trusted file paths")

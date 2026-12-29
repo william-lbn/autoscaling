@@ -1,0 +1,234 @@
+package owner
+
+import (
+	"container/list"
+	"context"
+	"errors"
+	"math"
+	"sync"
+	"time"
+
+	"golang.org/x/time/rate"
+	"k8s.io/client-go/util/flowcontrol"
+
+	"github.com/neondatabase/autoscaling/pkg/dsga/cpureader"
+)
+
+// CPUSamplingBudgetConfig 只约束本进程额外发起的 CPU 观测。每个租户、
+// 每次换主或每个 Runner 都不得另行分配。没有隐含的站点配额。
+type CPUSamplingBudgetConfig struct {
+	BusinessReserveTokens   uint `json:"businessReserveTokens"`
+	MaxConcurrent           uint `json:"maxConcurrent"`
+	MinStartIntervalSeconds uint `json:"minStartIntervalSeconds"`
+}
+
+func (c CPUSamplingBudgetConfig) Validate(d cpureader.DemandConfig) error {
+	// 采样间隔内至少允许一次启动。并发上限不得大于单个读取期限内
+	// 整个进程能启动的次数。先核时间范围，再作减法和除法。
+	if d.Validate() != nil || c.BusinessReserveTokens == 0 || c.BusinessReserveTokens > math.MaxInt32 ||
+		c.MinStartIntervalSeconds == 0 ||
+		c.MinStartIntervalSeconds > d.SampleIntervalSeconds || c.MaxConcurrent == 0 ||
+		c.MaxConcurrent > 1+(d.MaximumReadSeconds-1)/c.MinStartIntervalSeconds {
+		return errors.New("invalid process CPU sampling budget for the configured read and sampling intervals")
+	}
+	return nil
+}
+
+// CPUSamplingBudget is the business client's single token bucket. It uses the
+// same limiter and methods as client-go. No second bucket or election credit
+// is available to sampling. The API gate is independent of local scheduling.
+type CPUSamplingBudget struct {
+	work      *rate.Limiter
+	gate      sync.RWMutex
+	demand    cpureader.DemandConfig
+	config    CPUSamplingBudgetConfig
+	mu        sync.Mutex
+	inUse     uint
+	nextStart time.Time
+	order     sync.Mutex
+	waiting   list.List
+}
+
+var _ flowcontrol.RateLimiter = (*CPUSamplingBudget)(nil)
+
+// NewCPUSamplingBudget runs once before the work clients are constructed.
+// A flowcontrol.RateLimiter already in use cannot reveal its remaining balance
+// and must never be replaced or topped up by a monitor.
+func NewCPUSamplingBudget(qps float32, burst int, d cpureader.DemandConfig, c CPUSamplingBudgetConfig) (*CPUSamplingBudget, error) {
+	if err := c.Validate(d); err != nil {
+		return nil, err
+	}
+	if !(qps > 0) || math.IsInf(float64(qps), 0) || burst <= 0 || c.BusinessReserveTokens >= uint(burst) {
+		return nil, errors.New("CPU sampling requires a positive bounded work rate and a reserve below the business burst")
+	}
+	return &CPUSamplingBudget{work: rate.NewLimiter(rate.Limit(qps), burst), demand: d, config: c}, nil
+}
+
+func (b *CPUSamplingBudget) Matches(d cpureader.DemandConfig, c CPUSamplingBudgetConfig) bool {
+	return b != nil && b.work != nil && b.config == c && b.demand == d
+}
+
+type cpuSamplingKey struct{}
+
+type cpuSamplingPermit struct {
+	budget   *CPUSamplingBudget
+	lifetime context.Context
+}
+
+var errCPUSamplingBusy = errors.New("no immediately available business surplus for optional CPU sampling")
+
+// Business calls remain concurrent, including their original cancellation and
+// reservation behaviour. A pending business waiter excludes all sampling.
+func (b *CPUSamplingBudget) Accept() {
+	b.gate.RLock()
+	defer b.gate.RUnlock()
+	now := time.Now()
+	time.Sleep(b.work.ReserveN(now, 1).DelayFrom(now))
+}
+
+func (b *CPUSamplingBudget) TryAccept() bool {
+	b.gate.RLock()
+	defer b.gate.RUnlock()
+	return b.work.Allow()
+}
+
+func (b *CPUSamplingBudget) QPS() float32 { return float32(b.work.Limit()) }
+func (b *CPUSamplingBudget) Stop()        {} // client-go tokenBucketPassiveRateLimiter.Stop is a no-op.
+
+func (b *CPUSamplingBudget) Wait(ctx context.Context) error {
+	permit, optional := ctx.Value(cpuSamplingKey{}).(cpuSamplingPermit)
+	if !optional {
+		b.gate.RLock()
+		defer b.gate.RUnlock()
+		return b.work.Wait(ctx)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if permit.budget != b || permit.lifetime == nil || !b.gate.TryLock() {
+		return errCPUSamplingBusy
+	}
+	defer b.gate.Unlock()
+	// A detached child must not outlive its original slot. Never queue, sleep
+	// or reserve future tokens. Compare and debit under one lock at one time.
+	if err := permit.lifetime.Err(); err != nil {
+		return err
+	}
+	now := time.Now()
+	if b.work.TokensAt(now) < float64(b.config.BusinessReserveTokens)+1 || !b.work.AllowN(now, 1) {
+		return errCPUSamplingBusy
+	}
+	return nil
+}
+
+// A turn records only a place in line. There is no queued operation, network
+// request, owner reference or background goroutine. Each PG loop has one turn.
+type cpuSamplingTurn struct {
+	element *list.Element
+	done    <-chan struct{}
+	expires time.Time
+}
+
+func closedSamplingTurn(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *CPUSamplingBudget) removeLocked(t *cpuSamplingTurn) {
+	if t != nil && t.element != nil {
+		b.waiting.Remove(t.element)
+		*t = cpuSamplingTurn{}
+	}
+}
+
+// Called even on invalidation before the next owner tick or on lost leadership.
+func (b *CPUSamplingBudget) withdraw(t *cpuSamplingTurn) {
+	if b != nil && t != nil {
+		b.order.Lock()
+		b.removeLocked(t)
+		b.order.Unlock()
+	}
+}
+
+// Lock order is order -> TryLock(mu). Neither lock reaches the API gate,
+// invokes callbacks, or waits for the next sample interval. Expired, cancelled
+// or withdrawn turns cannot permanently hold up a live monitor.
+func (b *CPUSamplingBudget) offer(t *cpuSamplingTurn, done <-chan struct{}) (time.Time, bool) {
+	b.order.Lock()
+	defer b.order.Unlock()
+	now := time.Now()
+	return now, b.admitLocked(now, t, done)
+}
+
+func (b *CPUSamplingBudget) admitLocked(now time.Time, t *cpuSamplingTurn, done <-chan struct{}) bool {
+	for b.waiting.Len() > 0 {
+		first := b.waiting.Front().Value.(*cpuSamplingTurn)
+		if first.expires.After(now) && !closedSamplingTurn(first.done) {
+			break
+		}
+		b.removeLocked(first)
+	}
+	if closedSamplingTurn(done) {
+		b.removeLocked(t)
+		return false
+	}
+	if t != nil {
+		if t.element != nil && (t.done != done || !t.expires.After(now)) {
+			b.removeLocked(t)
+		}
+		if t.element == nil {
+			t.element = b.waiting.PushBack(t)
+			t.done = done
+		}
+		t.expires = now.Add(time.Duration(b.demand.MaximumSampleGapSeconds) * time.Second)
+	}
+	if head := b.waiting.Front(); head != nil && head.Value != t {
+		return false
+	}
+	if !b.mu.TryLock() {
+		return false
+	}
+	defer b.mu.Unlock()
+	if b.inUse >= b.config.MaxConcurrent || now.Before(b.nextStart) {
+		return false
+	}
+	b.inUse++
+	b.nextStart = now.Add(time.Duration(b.config.MinStartIntervalSeconds) * time.Second)
+	b.removeLocked(t)
+	return true
+}
+
+func (b *CPUSamplingBudget) releaseSlot() {
+	b.mu.Lock()
+	b.inUse--
+	b.mu.Unlock()
+}
+
+// An unregistered attempt also yields to every waiting monitor.
+func (b *CPUSamplingBudget) TryAcquire(ctx context.Context) (context.Context, func(), bool) {
+	return b.tryAcquire(ctx, nil)
+}
+
+// Cancellation stops GETs but does not refund a start or recycle an in-flight
+// slot. Only the collector's return releases that slot.
+func (b *CPUSamplingBudget) tryAcquire(ctx context.Context, t *cpuSamplingTurn) (context.Context, func(), bool) {
+	if b == nil || b.work == nil || ctx.Err() != nil {
+		b.withdraw(t)
+		return nil, nil, false
+	}
+	now, ok := b.offer(t, ctx.Done())
+	if !ok {
+		return nil, nil, false
+	}
+	lifetime, cancel := context.WithDeadline(ctx, now.Add(time.Duration(b.demand.MaximumReadSeconds)*time.Second))
+	read := context.WithValue(lifetime, cpuSamplingKey{}, cpuSamplingPermit{budget: b, lifetime: lifetime})
+	release := sync.OnceFunc(func() {
+		cancel()
+		b.releaseSlot()
+	})
+	return read, release, true
+}

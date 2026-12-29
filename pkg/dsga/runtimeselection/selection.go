@@ -3,6 +3,7 @@
 package runtimeselection
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -39,13 +40,19 @@ type Selection struct {
 	Automatic *policy.Config `json:"automatic,omitempty"`
 	// SuspensionOperation is the Control Plane's durable Operation for this boot.
 	SuspensionOperation string `json:"suspension_operation,omitempty"`
+	// v4 只用于普通内存策略。原 v1…v3 的序列化和摘要保持不变。
+	CPU *CPUIntent `json:"cpu,omitempty"`
 }
 
 func (s Selection) Validate() error {
-	if control.ValidateID(s.Namespace, "namespace") != nil || control.ValidateID(s.Name, "VM name") != nil || (s.ProtocolVersion < 1 || s.ProtocolVersion > 3) || s.Instance.Validate() != nil || control.ValidateIncarnation(s.Incarnation) != nil || s.Generation == 0 || s.Qualification.Validate() != nil || s.Automatic != nil && s.Automatic.Validate() != nil {
+	if control.ValidateID(s.Namespace, "namespace") != nil || control.ValidateID(s.Name, "VM name") != nil || (s.ProtocolVersion < 1 || s.ProtocolVersion > CPUIntentVersion) || s.Instance.Validate() != nil || control.ValidateIncarnation(s.Incarnation) != nil || s.Generation == 0 || s.Qualification.Validate() != nil || s.Automatic != nil && s.Automatic.Validate() != nil {
 		return fmt.Errorf("invalid trusted runtime selection")
 	}
-	if s.ProtocolVersion == 1 && s.CacheAllocationQualification != nil || s.ProtocolVersion >= 2 &&
+	if (s.ProtocolVersion == CPUIntentVersion) != (s.CPU != nil) || s.CPU != nil && s.CPU.Validate() != nil {
+		return fmt.Errorf("CPU intent requires an explicit runtime v4 selection")
+	}
+	cache := s.ProtocolVersion == 2 || s.ProtocolVersion == 3
+	if !cache && s.CacheAllocationQualification != nil || cache &&
 		(s.CacheAllocationQualification == nil || s.CacheAllocationQualification.Validate() != nil ||
 			s.CacheAllocationQualification.Claim == s.Qualification.Claim || s.Automatic != nil) {
 		return fmt.Errorf("cache runtime v2 requires one independent source and an explicit full-vector selection")
@@ -64,6 +71,16 @@ func (s *Selection) UnmarshalJSON(raw []byte) error {
 	var p plain
 	if err := control.UnmarshalObject(raw, &p); err != nil {
 		return err
+	}
+	// 协议中未选择 CPU 的旧合同必须省略该键，不能用显式 null 降级。
+	if p.CPU == nil && bytes.Contains(raw, []byte("null")) {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return err
+		}
+		if _, ok := fields["cpu"]; ok {
+			return fmt.Errorf("null CPU intent")
+		}
 	}
 	next := Selection(p)
 	if err := next.Validate(); err != nil {

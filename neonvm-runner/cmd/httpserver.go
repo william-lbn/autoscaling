@@ -21,6 +21,7 @@ import (
 
 type cpuServerCallbacks struct {
 	cpuWindow     *managedCPUWindow
+	sample        func(context.Context) (*api.VCPUCgroup, error)
 	clock         *guestClockObserver
 	guestHugeHost func(context.Context, string) (*vmguard.GuestHugeHostObservation, error)
 	migration     func(context.Context, string) (*vmguard.MigrationExecutionReadback, error)
@@ -46,7 +47,7 @@ func listenForHTTPRequests(
 	})
 	cpuCurrentLogger := loggerHandlers.Named("cpu_current")
 	mux.HandleFunc("/cpu_current", func(w http.ResponseWriter, r *http.Request) {
-		handleCPUCurrent(cpuCurrentLogger, w, r, callbacks.get)
+		handleCPUCurrent(cpuCurrentLogger, w, r, callbacks)
 	})
 	mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
 		if callbacks.ready(logger) {
@@ -149,7 +150,7 @@ func handleCPUCurrent(
 	logger *zap.Logger,
 	w http.ResponseWriter,
 	r *http.Request,
-	get func(*zap.Logger) (*api.VCPUCgroup, int, error),
+	callbacks cpuServerCallbacks,
 ) {
 	if r.Method != "GET" {
 		logger.Error("unexpected method", zap.String("method", r.Method))
@@ -162,7 +163,30 @@ func handleCPUCurrent(
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	cpus, status, err := get(logger)
+	usage := r.Header.Values(api.CPUUsageHeader)
+	if len(usage) != 0 && (len(usage) != 1 || usage[0] != api.CPUUsageVersion || !present) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	var cpus *api.VCPUCgroup
+	var err error
+	status := http.StatusServiceUnavailable
+	if len(usage) != 0 {
+		// Never fall back to the reconciler. A requested sample is
+		// disposable, whereas a regular read may complete a journal entry.
+		w.Header().Set("Cache-Control", "no-store")
+		if callbacks.sample == nil || r.Context().Err() != nil {
+			w.WriteHeader(status)
+			return
+		}
+		cpus, err = callbacks.sample(r.Context())
+		if err != nil || r.Context().Err() != nil {
+			w.WriteHeader(status)
+			return
+		}
+	} else {
+		cpus, status, err = callbacks.get(logger)
+	}
 	if err != nil {
 		logger.Error("could not get cgroup quota", zap.Error(err))
 		if status == 0 {
@@ -189,7 +213,18 @@ func handleCPUCurrent(
 		copyCPU.Managed = &copyManaged
 		cpus = &copyCPU
 	}
-	resp := cpus
+	var resp any = cpus
+	if len(usage) != 0 {
+		// The nonce and the counter travel in one response. No cached or
+		// pending sample can substitute for this original kernel read.
+		if cpus.HistoricalGuest != nil || cpus.Managed.Pending || cpus.Managed.Generation <= 0 ||
+			cpus.Managed.Validate() != nil || cpus.Usage.UsageUS == nil ||
+			cpus.Usage.StartedBootTimeNS == 0 || cpus.Usage.StartedBootTimeNS > cpus.Managed.ObservedBootTimeNS {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		resp = api.CPUUsageResponse{Current: *cpus, Usage: cpus.Usage}
+	}
 	body, err := json.Marshal(resp)
 	if err != nil {
 		logger.Error("could not marshal body", zap.Error(err))

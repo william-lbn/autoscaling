@@ -344,6 +344,21 @@ func (s *Service) bootstrapAssigned(ctx context.Context, node string) ([]core.Po
 	}
 }
 
+// Upgrade rows retain the original initialization fields in Helm. Those
+// fields never authorize replacing the ledger on which an upgrade depends.
+func (n NodeConfig) bootstrapVersion() (string, error) {
+	if n.PlacementFloorUpgradeMode != "" {
+		return "", fmt.Errorf("ordinary placement floor upgrade cannot initialize a missing original ledger")
+	}
+	if n.CPUAccountingUpgradeMode != "" || n.MemoryAccountingUpgradeMode != "" {
+		return "", fmt.Errorf("host accounting upgrade cannot initialize a missing original ledger")
+	}
+	if n.InitializeAtResourceVersion == "" && n.InitializeMode != KubernetesSnapshotBootstrap {
+		return "", fmt.Errorf("explicit original Node bootstrap resourceVersion is required")
+	}
+	return n.InitializeAtResourceVersion, nil
+}
+
 func (s *Service) reconcile(ctx context.Context, d domain) error {
 	if d.work == nil || !d.work.running.CompareAndSwap(false, true) {
 		return fmt.Errorf("original Node reconciliation is already running or unconfigured")
@@ -351,12 +366,9 @@ func (s *Service) reconcile(ctx context.Context, d domain) error {
 	defer d.work.running.Store(false)
 	snapshot, err := d.store.Load(ctx)
 	if errors.Is(err, hostguard.ErrUninitialized) {
-		if d.config.PlacementFloorUpgradeMode != "" {
-			return fmt.Errorf("ordinary placement floor upgrade cannot initialize a missing original ledger")
-		}
-		bootstrapVersion := d.config.InitializeAtResourceVersion
-		if bootstrapVersion == "" && d.config.InitializeMode != KubernetesSnapshotBootstrap {
-			return fmt.Errorf("explicit original Node bootstrap resourceVersion is required")
+		bootstrapVersion, bootstrapErr := d.config.bootstrapVersion()
+		if bootstrapErr != nil {
+			return bootstrapErr
 		}
 		// 原 Node UID、Lease UID、Profile、系统预算及 Capacity/Allocatable 仍固定。
 		// 显式快照模式允许部署期间的元数据/状态版本自然推进；本轮从头

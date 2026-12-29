@@ -16,6 +16,7 @@ import (
 	"github.com/neondatabase/autoscaling/pkg/dsga/budgetclaims"
 	"github.com/neondatabase/autoscaling/pkg/dsga/budgetexec"
 	"github.com/neondatabase/autoscaling/pkg/dsga/compute"
+	"github.com/neondatabase/autoscaling/pkg/dsga/cpureader"
 	"github.com/neondatabase/autoscaling/pkg/dsga/hostexec"
 	"github.com/neondatabase/autoscaling/pkg/dsga/initialexec"
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
@@ -703,6 +704,11 @@ type Tick struct {
 }
 
 type PGLoopOptions struct {
+	// Optional observation only, coupled to this owner's lifetime. The callback
+	// must return promptly and never issue an action from these diagnostics.
+	CPUDemand         *cpureader.DemandConfig
+	CPUSamplingBudget *CPUSamplingBudget
+	ObserveCPUDemand  func(CPUDemandObservation)
 	// 原串行循环重读可信平台选择；nil 保留既有静态配置。
 	RuntimeSelection RuntimeSelectionReader
 	PollInterval     time.Duration
@@ -752,6 +758,10 @@ type PGLoopOptions struct {
 func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 	if options.PollInterval <= 0 || options.PollInterval > time.Minute {
 		return fmt.Errorf("invalid PG loop polling interval")
+	}
+	monitor, err := newCPUMonitor(options)
+	if err != nil {
+		return err
 	}
 	if !worker.running.CompareAndSwap(false, true) {
 		return fmt.Errorf("PG worker loop already running")
@@ -809,6 +819,7 @@ func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 		defer stopInFlight()
 	}
 	defer worker.CloseIdleConnections()
+	defer monitor.stop()
 	worker.idleServiceDiagnostic = nil
 	worker.initialServiceDiagnostic = nil
 	enforcedBudget := worker.client.AdmissionPolicy() == control.AdmissionPolicyEnforcedBudget
@@ -922,6 +933,12 @@ func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 		if err := ensureLease(true); err != nil {
 			return err
 		}
+		// A management read can preempt the periodic tick below. Discard an
+		// interrupted interval before returning any response, even when the
+		// same revision becomes readable again on the next iteration.
+		if !automaticReady || !leaseReady || leaseExpired {
+			monitor.invalidate()
+		}
 		if leaseExpired && !expiryKnown {
 			// 续租发现过期后的下一轮，先固定过期时已经存在的完成水位，
 			// 再接收任何管理动作；不能让旧完成或只读open清除本次等待。
@@ -932,6 +949,11 @@ func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 			expiredThrough, expiryKnown = s.State().Sequence, true
 		}
 		if pendingControl != nil {
+			// Commands can change the service between demand samples. Never
+			// carry a low-load window through a mutating or unknown command.
+			if pendingControl.command.Action != control.CoordinationResourceState {
+				monitor.invalidate()
+			}
 			// 调用方可能已在等待队列中取消；executeControl在任何WAL/SDK
 			// 写前核ctx。单容量回复通道允许HTTP先离开，循环不会阻塞发送。
 			// 管理错误只回复本次调用，不能用坏Key/旧epoch终止健康owner。
@@ -1000,6 +1022,7 @@ func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 		}
 		var progress pgexec.Progress
 		var err error
+		regularIdle := false
 		if leaseExpired {
 			progress, err = pgexec.AwaitingFact, ErrServiceSafety
 			// 只查询已持久rearm的原生应用，不自动发CAS、不清过期latch。
@@ -1070,6 +1093,7 @@ func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 				progress, err = worker.advanceAutomaticCache(callCtx, false)
 			} else {
 				progress, err = worker.Advance(callCtx)
+				regularIdle = progress == pgexec.Idle && err == nil
 			}
 			if err == nil && progress == pgexec.Idle && worker.cacheAutomatic != nil && automaticReady && worker.suspensionOperation == "" {
 				progress, err = worker.advanceAutomaticCache(callCtx, true)
@@ -1090,6 +1114,10 @@ func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 				expiryKnown = false
 			}
 		}
+		// The admission renewal above always has priority. Replay, failure
+		// and pending operations break continuity even if a retry is idle.
+		monitor.tick(callCtx, worker, regularIdle && automaticReady && leaseReady && !leaseExpired &&
+			worker.suspensionOperation == "" && err == nil && progress == pgexec.Idle)
 		tick := worker.diagnosticTick(progress, err)
 		tick.Cache, worker.cacheDiagnostic = worker.cacheDiagnostic, nil
 		tick.SuspensionDrain = worker.suspensionDrain

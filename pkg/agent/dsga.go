@@ -8,12 +8,15 @@ import (
 
 	"go.uber.org/zap"
 
+	vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/flowcontrol"
 
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/budget"
 	"github.com/neondatabase/autoscaling/pkg/dsga/compute"
+	"github.com/neondatabase/autoscaling/pkg/dsga/cpureader"
 	"github.com/neondatabase/autoscaling/pkg/dsga/credential"
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
 	"github.com/neondatabase/autoscaling/pkg/dsga/owner"
@@ -28,6 +31,11 @@ import (
 // DSGAConfig是受信Agent配置，不从VM普通注解/HTTP请求接受URL、CA或token路径。
 // nil保留原官方静态流程；看到受管标记后即使缺配置也只能失败，不能回落legacy。
 type DSGAConfig struct {
+	// Optional CPU observation thresholds only. Never a tenant size or an
+	// authorization to change a running VM. Omission issues no challenges.
+	CPUDemand *cpureader.DemandConfig `json:"cpuDemand,omitempty"`
+	// 只允许可信的进程配置，与 cpuDemand 成对提供。各实例使用同一份限额。
+	CPUSamplingBudget *owner.CPUSamplingBudgetConfig `json:"cpuSamplingBudget,omitempty"`
 	// 可信平台专用命名空间内逐 VM UID 选择，须先安装独立写入准入保护。
 	RuntimeSelectionNamespace string `json:"runtimeSelectionNamespace,omitempty"`
 	GatewayURL                string `json:"gatewayURL"`
@@ -70,6 +78,16 @@ type DSGARunnerState struct {
 	Phase                       string                    `json:"phase"`
 	IssuerEpoch                 control.Uint64            `json:"issuerEpoch"`
 	Instance                    control.Instance          `json:"instance"`
+}
+
+// 调用方只取现有客户端限流器，不能为单个 Runner 新建一份预算。
+func (c *DSGAConfig) sharedCPUSamplingBudget(core, coordination, vm flowcontrol.RateLimiter) *owner.CPUSamplingBudget {
+	b, _ := core.(*owner.CPUSamplingBudget)
+	if c == nil || c.CPUDemand == nil || c.CPUSamplingBudget == nil ||
+		!b.Matches(*c.CPUDemand, *c.CPUSamplingBudget) || coordination != b || vm != b {
+		return nil
+	}
+	return b
 }
 
 func (r *Runner) dsgaState(ctx context.Context, state DSGARunnerState) {
@@ -293,7 +311,31 @@ func (r *Runner) runDSGA(ctx context.Context, logger *zap.Logger, updated util.C
 		tickLog := logger.With(zap.String("vm_uid", instance.VMUID),
 			zap.Uint64("pg_boot_id", uint64(instance.PGBootID)), zap.Uint64("owner_epoch", uint64(epoch)))
 		var diagnostic dsgaTickDiagnostic
-		return worker.Run(ownerCtx, owner.PGLoopOptions{RuntimeSelection: runtimeRead, EnableInFlightGrow: true, PollInterval: time.Duration(config.PollIntervalSeconds) * time.Second, Control: endpoint, Wake: updated.Recv(), Replay: nil, AdmissionReplay: nil, ResourceReplay: nil, PrepareReplay: nil, InitialAdmissionReplay: nil, VMReplay: nil, AbortReplay: nil, UnchangedAdmissionRecovery: nil, CapacityAdmissionRecovery: nil, ObserveAutomaticEvaluation: observeAutomaticEvaluation, Observe: func(tick owner.Tick) {
+		var demand *cpureader.DemandConfig
+		var sampling *owner.CPUSamplingBudget
+		var observeDemand func(owner.CPUDemandObservation)
+		// Only an approved per-boot selection and the original VM6 CPU
+		// contract participate. Static and legacy instances are unchanged.
+		if runtimeRead != nil && config.CPUDemand != nil && vm.Spec.DSGABootstrap != nil &&
+			vm.Spec.DSGABootstrap.RuntimeContractVersion == vmv1.RuntimeContractFixedCPU {
+			// 原配置不完整由启动校验拒绝。运行期间若三个来源的预算不一致，
+			// 关闭本次可选观测，保留原业务循环，不回落到普通阻塞采样。
+			core := r.global.kubeClient.CoreV1().RESTClient()
+			coordination := r.global.kubeClient.CoordinationV1().RESTClient()
+			vms := r.global.vmClient.NeonvmV1().RESTClient()
+			if core != nil && coordination != nil && vms != nil {
+				sampling = config.sharedCPUSamplingBudget(core.GetRateLimiter(), coordination.GetRateLimiter(), vms.GetRateLimiter())
+			}
+			if sampling == nil {
+				tickLog.Warn("DSGA optional CPU observation disabled because the shared sampling budget is unavailable")
+			} else {
+				demand = config.CPUDemand
+				observeDemand = func(obs owner.CPUDemandObservation) {
+					tickLog.Info("DSGA original CPU demand observation", zap.Any("cpu_demand", obs))
+				}
+			}
+		}
+		return worker.Run(ownerCtx, owner.PGLoopOptions{CPUDemand: demand, CPUSamplingBudget: sampling, ObserveCPUDemand: observeDemand, RuntimeSelection: runtimeRead, EnableInFlightGrow: true, PollInterval: time.Duration(config.PollIntervalSeconds) * time.Second, Control: endpoint, Wake: updated.Recv(), Replay: nil, AdmissionReplay: nil, ResourceReplay: nil, PrepareReplay: nil, InitialAdmissionReplay: nil, VMReplay: nil, AbortReplay: nil, UnchangedAdmissionRecovery: nil, CapacityAdmissionRecovery: nil, ObserveAutomaticEvaluation: observeAutomaticEvaluation, Observe: func(tick owner.Tick) {
 			diagnostic.observe(tickLog, tick)
 			if tick.RuntimeSelection != nil || len(tick.AutomaticDecisions) > 0 || tick.SuspensionDrain != nil {
 				if tick.RuntimeSelection != nil && tick.RuntimeSelection.AppliedGeneration > 0 {

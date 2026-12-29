@@ -43,13 +43,17 @@ type managedCPU struct {
 	verifyCommitment func(context.Context) (runnercpu.NodeCommitment, error)
 	process          func() (int, uint64, error)
 	mu               sync.Mutex
-	kernel           cpuKernel
-	intent           cpuIntent
+	// sampling never queues behind a CPU change. Each journal attempt,
+	// including a failed write or replay of the same target, fences old reads.
+	sampling   sync.Mutex
+	writeEpoch uint64
+	kernel     cpuKernel
+	intent     cpuIntent
 	// durable=false 表示意图或完成落盘结果未知；本进程只能按原字节补持久，不能换目标。
 	durable   bool
 	persist   func(cpuIntent) error
 	authorize func(context.Context, runnercpu.Command, vmv1.MilliCPU) error
-	getGuest  func() (vmv1.MilliCPU, int, error)
+	getGuest  func(context.Context) (vmv1.MilliCPU, int, error)
 	setGuest  func(vmv1.MilliCPU) (int, error)
 }
 
@@ -62,6 +66,7 @@ func (s *managedCPU) validateTarget(cpu vmv1.MilliCPU) error {
 }
 
 func (s *managedCPU) saveLocked() error {
+	s.writeEpoch++
 	s.durable = false
 	if err := s.persist(s.intent); err != nil {
 		return errors.Join(errCPUUnconfirmed, err)
@@ -182,75 +187,21 @@ func (s *managedCPU) readOriginalLocked(before *uint64) (*api.VCPUCgroup, error)
 			return nil, err
 		}
 	}
-	if s.process == nil {
-		return nil, fmt.Errorf("original CPU QEMU process source unavailable")
-	}
-	pid, start, processErr := s.process()
-	if processErr != nil || pid <= 0 || start == 0 {
-		return nil, errors.Join(errCPUUnconfirmed, processErr)
-	}
-	dev, ino, err := s.kernel.identity()
-	if err != nil || dev != s.intent.CgroupDevice || ino != s.intent.CgroupInode {
-		return nil, errors.Join(errCPUUnconfirmed, err, fmt.Errorf("original CPU cgroup identity differs"))
-	}
-	raw, err := s.kernel.read("cpu.max")
+	current, err := s.sourcesLocked().read(context.Background(), commitment, before)
 	if err != nil {
-		return nil, errors.Join(errCPUUnconfirmed, err)
+		return nil, err
 	}
-	quota, period, err := parseCPUQuota(raw)
-	if err != nil {
-		return nil, errors.Join(errCPUUnconfirmed, err)
-	}
-	weightRaw, err := s.kernel.read("cpu.weight")
-	if err != nil {
-		return nil, errors.Join(errCPUUnconfirmed, err)
-	}
-	weight, err := parseCPUUnsigned(weightRaw)
-	if err != nil {
-		return nil, errors.Join(errCPUUnconfirmed, err)
-	}
-	*before, _ = cpuObservationBootTime()
-	statRaw, err := s.kernel.read("cpu.stat")
-	if err != nil {
-		return nil, errors.Join(errCPUUnconfirmed, err)
-	}
-	pressureRaw, err := s.kernel.read("cpu.pressure")
-	if err != nil {
-		return nil, errors.Join(errCPUUnconfirmed, err)
-	}
-	statistics, err := parseCPUStatistics(statRaw, pressureRaw)
-	if err != nil {
-		return nil, errors.Join(errCPUUnconfirmed, err)
-	}
-	guest, _, err := s.getGuest()
-	if err != nil || guest == 0 || guest%1000 != 0 {
-		return nil, errors.Join(errCPUUnconfirmed, err, fmt.Errorf("Guest online CPU topology is not an integer fact"))
-	}
-	bootNS, clockErr := cpuObservationBootTime()
-	if clockErr != nil {
-		return nil, errors.Join(errCPUUnconfirmed, clockErr)
-	}
-	observed := &runnercpu.Observation{ObservedBootTimeNS: bootNS, NodeCommitment: commitment, ProtocolVersion: runnercpu.ProtocolVersion, Scope: runnercpu.Scope,
-		Identity: s.intent.Identity, Generation: s.intent.Generation, CgroupDevice: dev, CgroupInode: ino, QEMUPID: uint32(pid), QEMUStartTicks: start,
-		QuotaUS: quota, PeriodUS: period, Weight: weight, OnlineVCPUs: uint32(guest) / 1000,
-		MaximumVCPUs: s.intent.MaximumVCPUs, TargetMillicores: s.intent.TargetMillicores, MaximumMillicores: s.intent.MaximumMillicores, CommittedMillicores: s.intent.CommittedMillicores,
-		Pending: true, Statistics: statistics}
-	current, err := observed.Millicores()
-	if err != nil || current > s.intent.MaximumMillicores {
-		return nil, errors.Join(errCPUUnconfirmed, err)
-	}
-	aligned := current == s.intent.TargetMillicores && observed.OnlineVCPUs == (current+999)/1000
-	if aligned == s.intent.Pending {
-		s.intent.Pending = !aligned
+	// Only the original serialized readback may complete or reopen an intent.
+	if current.Managed.Pending != s.intent.Pending {
+		s.intent.Pending = current.Managed.Pending
 		if err := s.saveLocked(); err != nil {
 			return nil, err
 		}
 	}
-	observed.Pending = s.intent.Pending || !aligned
-	if err := observed.Validate(); err != nil {
+	if err := current.Managed.Validate(); err != nil {
 		return nil, errors.Join(errCPUUnconfirmed, err)
 	}
-	return &api.VCPUCgroup{VCPUs: vmv1.MilliCPU(current), Managed: observed}, nil
+	return current, nil
 }
 
 func (s *managedCPU) observe() (*api.VCPUCgroup, int, error) {
@@ -266,6 +217,7 @@ func (s *managedCPU) observe() (*api.VCPUCgroup, int, error) {
 func managedCPUCallbacks(s *managedCPU) cpuServerCallbacks {
 	return cpuServerCallbacks{
 		cpuWindow: &s.window,
+		sample:    s.sampleUsage,
 		get:       func(_ *zap.Logger) (*api.VCPUCgroup, int, error) { return s.observe() },
 		set:       func(ctx context.Context, _ *zap.Logger, c api.VCPUChange) (int, error) { return s.change(ctx, c) },
 		ready: func(_ *zap.Logger) bool {

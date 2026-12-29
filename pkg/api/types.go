@@ -487,6 +487,25 @@ type VCPUCgroup struct {
 	VCPUs           vmv1.MilliCPU
 	Managed         *runnercpu.Observation `json:"managed,omitempty"`
 	HistoricalGuest *runnercpu.Historical  `json:"historical_guest,omitempty"`
+	// Only the explicit usage challenge may expose this counter. Keep the
+	// original strict JSON schema and Observation digest byte-for-byte stable.
+	Usage CPUUsage `json:"-"`
+}
+
+const CPUUsageHeader = "X-Neon-CPU-Usage"
+const CPUUsageVersion = "v1"
+
+// CPUUsage is from the very same cpu.stat read as Current.Managed.Statistics.
+// A missing counter must remain distinguishable from an explicit zero.
+type CPUUsage struct {
+	StartedBootTimeNS uint64  `json:"started_boot_time_ns"`
+	UsageUS           *uint64 `json:"usage_usec"`
+}
+
+// CPUUsageResponse is negotiated per nonce, never sent to legacy readers.
+type CPUUsageResponse struct {
+	Current VCPUCgroup `json:"current"`
+	Usage   CPUUsage   `json:"usage"`
 }
 
 ////////////////////////////////////

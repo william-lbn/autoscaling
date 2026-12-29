@@ -1180,13 +1180,17 @@ func setNeonvmDaemonCPU(cpu vmv1.MilliCPU) (status int, _ error) {
 	return http.StatusOK, nil
 }
 
-func getNeonvmDaemonCPU() (_ vmv1.MilliCPU, status int, _ error) {
+func getNeonvmDaemonCPU() (vmv1.MilliCPU, int, error) {
+	return getNeonvmDaemonCPUContext(context.Background())
+}
+
+func getNeonvmDaemonCPUContext(parent context.Context) (_ vmv1.MilliCPU, status int, _ error) {
 	_, vmIP, _, err := calcIPs(defaultNetworkCIDR)
 	if err != nil {
 		return 0, http.StatusInternalServerError, fmt.Errorf("could not calculate VM IP address: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.TODO(), time.Second)
+	ctx, cancel := context.WithTimeout(parent, time.Second)
 	defer cancel()
 
 	url := fmt.Sprintf("http://%s:25183/cpu", vmIP)

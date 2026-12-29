@@ -19,6 +19,7 @@ import (
 	vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
 	vmclient "github.com/neondatabase/autoscaling/neonvm/client/clientset/versioned"
 	vmtyped "github.com/neondatabase/autoscaling/neonvm/client/clientset/versioned/typed/neonvm/v1"
+	"github.com/neondatabase/autoscaling/pkg/api"
 	"github.com/neondatabase/autoscaling/pkg/api/runnercpu"
 	"github.com/neondatabase/autoscaling/pkg/dsga/hostguard"
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
@@ -62,7 +63,15 @@ func parseCPUQuota(raw []byte) (uint64, uint64, error) {
 }
 
 func parseCPUStatistics(stat, pressure []byte) (runnercpu.Statistics, error) {
+	return parseCPUStatisticsWithUsage(stat, pressure, nil)
+}
+
+func parseCPUStatisticsWithUsage(stat, pressure []byte, usage *api.CPUUsage) (runnercpu.Statistics, error) {
 	var result runnercpu.Statistics
+	var usageUS *uint64
+	if usage != nil {
+		usage.UsageUS = nil
+	}
 	found := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(string(stat)), "\n") {
 		fields := strings.Fields(line)
@@ -75,6 +84,8 @@ func parseCPUStatistics(stat, pressure []byte) (runnercpu.Statistics, error) {
 		}
 		found[fields[0]] = true
 		switch fields[0] {
+		case "usage_usec":
+			usageUS = &value
 		case "nr_periods":
 			result.Periods = value
 		case "nr_throttled":
@@ -120,6 +131,9 @@ func parseCPUStatistics(stat, pressure []byte) (runnercpu.Statistics, error) {
 	}
 	if !seenSome {
 		return result, fmt.Errorf("CPU pressure source unavailable")
+	}
+	if usage != nil {
+		usage.UsageUS = usageUS
 	}
 	return result, nil
 }
@@ -539,7 +553,7 @@ func initializeManagedCPU(spec *vmv1.VirtualMachineSpec, runner *vmguard.Runner)
 		return nil, nil, err
 	}
 	state := &managedCPU{kernel: group, intent: intent, persist: journal.save, authorize: authority.authorize, verifyCommitment: authority.observe,
-		getGuest: getNeonvmDaemonCPU, setGuest: setNeonvmDaemonCPU}
+		getGuest: getNeonvmDaemonCPUContext, setGuest: setNeonvmDaemonCPU}
 	if previous != nil {
 		if previous.ProtocolVersion != intent.ProtocolVersion || previous.Identity != intent.Identity ||
 			previous.MinimumMillicores != intent.MinimumMillicores || previous.MaximumMillicores != intent.MaximumMillicores || previous.CommittedMillicores != intent.CommittedMillicores || previous.MaximumVCPUs != intent.MaximumVCPUs ||

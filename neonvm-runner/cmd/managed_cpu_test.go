@@ -67,7 +67,7 @@ func managedCPUFixture() (*managedCPU, *fakeCPUGroup, *vmv1.MilliCPU) {
 	state := &managedCPU{verifyCommitment: func(context.Context) (runnercpu.NodeCommitment, error) { return cpuNodeFactFixture(), nil }, process: func() (int, uint64, error) { return 42, 7, nil }, kernel: group, durable: true, intent: cpuIntent{MinimumMillicores: 500, ProtocolVersion: 1, Identity: cpuFixtureIdentity(),
 		MaximumMillicores: 2000, CommittedMillicores: 2000, MaximumVCPUs: 2, CgroupDevice: 1, CgroupInode: 2, Generation: 1, TargetMillicores: 500},
 		persist: func(cpuIntent) error { return nil }, authorize: func(context.Context, runnercpu.Command, vmv1.MilliCPU) error { return nil },
-		getGuest: func() (vmv1.MilliCPU, int, error) { return online, http.StatusOK, nil },
+		getGuest: func(context.Context) (vmv1.MilliCPU, int, error) { return online, http.StatusOK, nil },
 		setGuest: func(cpu vmv1.MilliCPU) (int, error) {
 			online = vmv1.MilliCPU(cpu.RoundedUp() * 1000)
 			return http.StatusOK, nil
@@ -223,7 +223,7 @@ func TestManagedCPUHTTPPropagatesVersionedFactsAndBoundsInput(t *testing.T) {
 		t.Fatalf("actual fractional write absent %d", response.Code)
 	}
 	response = httptest.NewRecorder()
-	handleCPUCurrent(zap.NewNop(), response, httptest.NewRequest(http.MethodGet, "/cpu_current", nil), cb.get)
+	handleCPUCurrent(zap.NewNop(), response, httptest.NewRequest(http.MethodGet, "/cpu_current", nil), cb)
 	var current api.VCPUCgroup
 	if json.Unmarshal(response.Body.Bytes(), &current) != nil || current.Managed == nil || current.Managed.Generation != 2 || current.VCPUs != 750 {
 		t.Fatal("HTTP lost actual kernel/source contract")

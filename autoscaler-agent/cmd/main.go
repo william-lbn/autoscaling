@@ -20,6 +20,7 @@ import (
 	vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
 	vmclient "github.com/neondatabase/autoscaling/neonvm/client/clientset/versioned"
 	"github.com/neondatabase/autoscaling/pkg/agent"
+	"github.com/neondatabase/autoscaling/pkg/dsga/owner"
 	"github.com/neondatabase/autoscaling/pkg/util"
 )
 
@@ -53,7 +54,7 @@ func main() {
 	if err != nil {
 		logger.Panic("Failed to get in-cluster K8s config", zap.Error(err))
 	}
-	workConfig, electionConfig, err := agentClientConfigs(kubeConfig, config.DSGA != nil)
+	workConfig, electionConfig, err := agentConfiguredClients(kubeConfig, config.DSGA)
 	if err != nil {
 		logger.Panic("Failed to configure bounded DSGA clients", zap.Error(err))
 	}
@@ -108,10 +109,39 @@ func main() {
 	}
 }
 
+func agentConfiguredClients(base *rest.Config, d *agent.DSGAConfig) (*rest.Config, *rest.Config, error) {
+	if d == nil || d.CPUDemand == nil && d.CPUSamplingBudget == nil {
+		return agentClientConfigs(base, d != nil)
+	}
+	if d.CPUDemand == nil || d.CPUSamplingBudget == nil {
+		return nil, nil, fmt.Errorf("CPU demand requires an explicit process sampling budget")
+	}
+	work, election, err := agentClientLimits(base, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Bind the only work bucket before either Kubernetes client is created.
+	// No token is copied from another client or reserved on the election path.
+	work.RateLimiter, err = owner.NewCPUSamplingBudget(work.QPS, work.Burst, *d.CPUDemand, *d.CPUSamplingBudget)
+	if err != nil {
+		return nil, nil, err
+	}
+	return work, election, nil
+}
+
 // agentClientConfigs只为显式DSGA配置划分两个进程级有限桶。业务Kube和VM
 // 使用同一个显式RateLimiter，不能因多个typed client而隐含放大总配额。
 // CopyConfig保留既有RateLimiter，因此启用时必须替换；普通Agent保留原默认。
 func agentClientConfigs(base *rest.Config, dsga bool) (*rest.Config, *rest.Config, error) {
+	work, election, err := agentClientLimits(base, dsga)
+	if err != nil || !dsga {
+		return work, election, err
+	}
+	work.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(work.QPS, work.Burst)
+	return work, election, nil
+}
+
+func agentClientLimits(base *rest.Config, dsga bool) (*rest.Config, *rest.Config, error) {
 	if base == nil {
 		return nil, nil, fmt.Errorf("Agent clients require original Kubernetes config")
 	}
@@ -120,7 +150,6 @@ func agentClientConfigs(base *rest.Config, dsga bool) (*rest.Config, *rest.Confi
 		return work, nil, nil
 	}
 	work.QPS, work.Burst = 20, 40
-	work.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(work.QPS, work.Burst)
 	election := rest.CopyConfig(base)
 	election.QPS, election.Burst = 10, 20
 	election.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(election.QPS, election.Burst)

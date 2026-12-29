@@ -19,7 +19,7 @@ func TestCPUReadChallengeBindsRealReadAndDoesNotChangeQuotaOrGeneration(t *testi
 	before := state.intent
 	nonce := strings.Repeat("a", 32)
 	response := httptest.NewRecorder()
-	handleCPUCurrent(zap.NewNop(), response, httptest.NewRequest(http.MethodGet, "/cpu_current?observation_nonce="+nonce, nil), managedCPUCallbacks(state).get)
+	handleCPUCurrent(zap.NewNop(), response, httptest.NewRequest(http.MethodGet, "/cpu_current?observation_nonce="+nonce, nil), managedCPUCallbacks(state))
 	var got api.VCPUCgroup
 	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &got) != nil || got.Managed == nil ||
 		got.Managed.ObservationNonce != nonce || got.Managed.ObservedBootTimeNS == 0 || got.Managed.Validate() != nil {
@@ -33,7 +33,7 @@ func TestCPUReadChallengeBindsRealReadAndDoesNotChangeQuotaOrGeneration(t *testi
 		nonce + "&observation_nonce=" + nonce, strings.Repeat("a", 4097)} {
 		response = httptest.NewRecorder()
 		handleCPUCurrent(zap.NewNop(), response, httptest.NewRequest(http.MethodGet, "/cpu_current?observation_nonce="+query, nil),
-			func(*zap.Logger) (*api.VCPUCgroup, int, error) { calls++; return nil, 500, errors.New("must not read") })
+			cpuServerCallbacks{get: func(*zap.Logger) (*api.VCPUCgroup, int, error) { calls++; return nil, 500, errors.New("must not read") }})
 		if response.Code != 400 {
 			t.Fatalf("noncanonical nonce accepted %d", response.Code)
 		}

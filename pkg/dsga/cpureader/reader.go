@@ -167,6 +167,10 @@ func (r *Reader) frame(ctx context.Context, binding journal.Binding, compute str
 // Observe进行一次有界新challenge和前后原来源校验，不重试、不写CPU、不增加floor。
 // 有效部分读回返回observation+ErrPending；未知身份/来源返回nil+error。CP必须等待。
 func (r *Reader) Observe(ctx context.Context, binding journal.Binding, computeInstanceID string) (*runnercpu.Observation, error) {
+	return r.observe(ctx, binding, computeInstanceID, nil)
+}
+
+func (r *Reader) observe(ctx context.Context, binding journal.Binding, computeInstanceID string, usage *UsageSample) (*runnercpu.Observation, error) {
 	if r == nil || r.source == nil || binding.Namespace == "" || binding.Name == "" || binding.VMUID == "" || computeInstanceID == "" {
 		return nil, fmt.Errorf("complete original CPU binding required")
 	}
@@ -192,6 +196,10 @@ func (r *Reader) Observe(ctx context.Context, binding journal.Binding, computeIn
 	if err != nil {
 		return nil, err
 	}
+	if usage != nil {
+		req.Header.Set(api.CPUUsageHeader, api.CPUUsageVersion)
+		usage.started = time.Now()
+	}
 	resp, err := r.http.Do(req)
 	if err != nil {
 		return nil, err
@@ -205,13 +213,20 @@ func (r *Reader) Observe(ctx context.Context, binding journal.Binding, computeIn
 		return nil, errors.Join(err, fmt.Errorf("original CPU readback exceeds bound"))
 	}
 	var answer api.VCPUCgroup
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err = decoder.Decode(&answer); err != nil {
-		return nil, err
-	}
-	if decoder.Decode(new(any)) != io.EOF {
-		return nil, fmt.Errorf("original CPU readback has trailing content")
+	if usage != nil {
+		answer, err = decodeCPUUsage(raw)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if err = decoder.Decode(&answer); err != nil {
+			return nil, err
+		}
+		if decoder.Decode(new(any)) != io.EOF {
+			return nil, fmt.Errorf("original CPU readback has trailing content")
+		}
 	}
 	observation := answer.Managed
 	if observation == nil || answer.HistoricalGuest != nil || observation.Validate() != nil || observation.ObservationNonce != nonce ||
@@ -243,6 +258,18 @@ func (r *Reader) Observe(ctx context.Context, binding journal.Binding, computeIn
 	if observation.Pending || observation.Generation != after.vm.Generation ||
 		current != uint32(after.vm.Spec.Guest.CPUs.Use) || observation.OnlineVCPUs != after.vm.Spec.Guest.CPUs.Use.RoundedUp() {
 		return observation, ErrPending
+	}
+	if usage != nil {
+		if before.vm.Status.Phase != vmv1.VmRunning || after.vm.Status.Phase != vmv1.VmRunning {
+			return nil, ErrPending
+		}
+		usage.observation = *observation
+		usage.counterUS = *answer.Usage.UsageUS
+		usage.startNS = answer.Usage.StartedBootTimeNS
+		usage.birth = before.birthRef
+		usage.containerID = before.containerID
+		usage.ledgerBefore, usage.ledgerAfter = before.nodeCPU.LedgerSequence, after.nodeCPU.LedgerSequence
+		usage.finished = time.Now()
 	}
 	return observation, nil
 }
