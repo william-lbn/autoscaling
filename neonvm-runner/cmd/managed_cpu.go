@@ -39,6 +39,7 @@ type cpuKernel interface {
 }
 
 type managedCPU struct {
+	window           managedCPUWindow
 	verifyCommitment func(context.Context) (runnercpu.NodeCommitment, error)
 	process          func() (int, uint64, error)
 	mu               sync.Mutex
@@ -127,6 +128,8 @@ func (s *managedCPU) change(ctx context.Context, command api.VCPUChange) (int, e
 	if err := ctx.Err(); err != nil {
 		return http.StatusServiceUnavailable, err
 	}
+	// Break the diagnostic interval before the first potentially durable change.
+	s.window.reset()
 	s.intent.Generation = command.Managed.Generation
 	s.intent.TargetMillicores = uint32(command.VCPUs)
 	s.intent.Pending = true
@@ -152,6 +155,19 @@ func (s *managedCPU) change(ctx context.Context, command api.VCPUChange) (int, e
 }
 
 func (s *managedCPU) observeLocked() (*api.VCPUCgroup, error) {
+	// The final protocol timestamp follows the Guest query. Bracket the
+	// counters as well, without making an extra clock failure block startup.
+	var before uint64
+	current, err := s.readOriginalLocked(&before)
+	if err != nil {
+		s.window.reset()
+		return nil, err
+	}
+	s.window.record(current.Managed, before, time.Now())
+	return current, nil
+}
+
+func (s *managedCPU) readOriginalLocked(before *uint64) (*api.VCPUCgroup, error) {
 	if s.verifyCommitment == nil {
 		return nil, fmt.Errorf("original CPU commitment source unavailable")
 	}
@@ -193,6 +209,7 @@ func (s *managedCPU) observeLocked() (*api.VCPUCgroup, error) {
 	if err != nil {
 		return nil, errors.Join(errCPUUnconfirmed, err)
 	}
+	*before, _ = cpuObservationBootTime()
 	statRaw, err := s.kernel.read("cpu.stat")
 	if err != nil {
 		return nil, errors.Join(errCPUUnconfirmed, err)
@@ -248,8 +265,9 @@ func (s *managedCPU) observe() (*api.VCPUCgroup, int, error) {
 
 func managedCPUCallbacks(s *managedCPU) cpuServerCallbacks {
 	return cpuServerCallbacks{
-		get: func(_ *zap.Logger) (*api.VCPUCgroup, int, error) { return s.observe() },
-		set: func(ctx context.Context, _ *zap.Logger, c api.VCPUChange) (int, error) { return s.change(ctx, c) },
+		cpuWindow: &s.window,
+		get:       func(_ *zap.Logger) (*api.VCPUCgroup, int, error) { return s.observe() },
+		set:       func(ctx context.Context, _ *zap.Logger, c api.VCPUChange) (int, error) { return s.change(ctx, c) },
 		ready: func(_ *zap.Logger) bool {
 			current, _, err := s.observe()
 			return err == nil && current.Managed != nil && !current.Managed.Pending

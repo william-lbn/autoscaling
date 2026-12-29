@@ -20,6 +20,7 @@ import (
 )
 
 type cpuServerCallbacks struct {
+	cpuWindow     *managedCPUWindow
 	clock         *guestClockObserver
 	guestHugeHost func(context.Context, string) (*vmguard.GuestHugeHostObservation, error)
 	migration     func(context.Context, string) (*vmguard.MigrationExecutionReadback, error)
@@ -60,8 +61,11 @@ func listenForHTTPRequests(
 		})
 	})
 	mux.HandleFunc("/migration_source", func(w http.ResponseWriter, r *http.Request) { handleMigrationSource(w, r, callbacks.migration) })
-	if networkMonitoring || callbacks.clock != nil {
+	if networkMonitoring || callbacks.clock != nil || callbacks.cpuWindow != nil {
 		reg := prometheus.NewRegistry()
+		if callbacks.cpuWindow != nil {
+			reg.MustRegister(callbacks.cpuWindow)
+		}
 		if callbacks.clock != nil {
 			reg.MustRegister(callbacks.clock)
 		}

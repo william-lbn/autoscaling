@@ -44,3 +44,23 @@ Controller 的 DSGACPUEntitlementReady 专门表示严格合同下实际 cap/承
 KubernetesBudgetPolicy v2 冻结 capacity_cpu_millicores/allocatable_cpu_millicores；旧v1及CPU版本0保持原冻结投影，未知版本拒绝。已有v10只能在显式 cpu_accounting_upgrade_mode=original-placement-snapshot-v1 下，完整重读每个原Pod/VM来源后由原Node Owner做同RV CPU轴升级；原Origin/内存/holds/Claim/Settlement/Barrier不变。任一来源未知不补0，保留旧账和不可资格；需要先完成原生命周期清理再启新profile。CPU升级丢回复从原Node恢复，不重复创建域。
 
 Node回执 node_commitment 给出原账Origin/sequence/Node RV及整个Pod固定承诺。Runner每次实读和写前核原v11同Pod持有，Controller另向原Node/Pod直接读取比对后才允许新CPU权益条件为真。此链不依赖PG初始化完成，出生只需原VM/Birth/Pod/Node预算、原QEMU和Guest实际CPU；避免CP等待Running后才配置PG的环。Condition不是无限期采样新鲜度证明；本次nonce只读reader接线完成前不能据滞留True发布新路由。
+
+## 受管 Runner 的 CPU 观测窗口
+
+使用原 Runner 的 `/metrics`。仅受管 CPU 路径登记下列指标，历史 Guest 不推算 CPU 额度。采集端从内存读取最近一次已确认的结果，不发起 Guest 请求、修改配额或触发日志恢复。沿用现有就绪检查和 CPU 读回频率。没有新读回时，连续抓取同一份快照不会延长窗口。
+
+下表所有指标使用前缀 `neonvm_runner_cpu_`，类型均为 Gauge。保持原抓取目标标识，禁止跨 Pod 求差。指标不带租户、进程号、VM 或节点标签。
+
+| 指标后缀 | 使用方法 |
+| --- | --- |
+| `window_available` | 仅在至少两次同源且有序的读回后为 1。先查此值和读数年龄，再检查区间数据。 |
+| `observation_age_seconds` | 本进程距最后一次成功接收的时间。按采集策略识别陈旧样本。没有有效观测时省略。 |
+| `quota_seconds`、`period_seconds`、`weight` | 前两项相除得原控制组 CPU 带宽上限。权重只描述争用时的相对份额。 |
+| `committed_cores`、`guest_online_vcpus` | 分别显示原 Pod 承诺与 Guest 实际在线的整数 vCPU，均须与带宽分开核验。 |
+| `window_min_seconds`、`window_max_seconds` | 两次读取计数器之间经过时间的下界和上界。分别取末次读取开始减首次读取结束、末次读取结束减首次读取开始。 |
+| `window_periods`、`window_throttled_periods` | 可比区间内总周期和受限周期增量。总周期为零时不算比例。 |
+| `window_throttled_seconds`、`window_pressure_some_seconds` | 同组累计节流时间和 CPU PSI some 增量。先对整数微秒计数求差再换算。累计节流时间可能超过经过时间。 |
+
+初次读到有效配额时只发布单点和窗口不可用标记。操作代次、CPU 约束、QEMU、原账来源、启动身份、控制组变更或计数回退均截断区间。修改意图前、读回失败、状态未决时清除快照。每个区间始于首个可比读数，末次读取向前推进时更新差值。监控端直接使用区间值，不对这些 Gauge 使用 rate 或跨窗口累加。
+
+低资源启动验收要在同一个 Runner 上对齐真实启动、就绪和首次 SQL 记录。窗口可能晚于进程启动或早于 SQL 完成。没有覆盖相应阶段时应标记缺失，不以零填充，也不把节流时间直接当作 PostgreSQL 等待时长。原始身份、持有关系与资格仍须由控制器按原协议复核。
