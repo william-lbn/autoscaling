@@ -295,6 +295,12 @@ func CheckSystemService(ctx context.Context, role string) error {
 	if role == "resource" {
 		return g.checkResourceServiceSystem(ctx, source)
 	}
+	// Fixed System helpers are short-lived processes. Warm only the immutable
+	// loader graph before entering the VM journal. The real inspection below
+	// still opens each member and validates its identity under the lock.
+	if err := prepareSystemLayout(ctx, role, source); err != nil {
+		return err
+	}
 	view, err := g.InspectState(systemCheckContext(ctx, role))
 	if err != nil {
 		return err
