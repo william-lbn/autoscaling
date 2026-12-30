@@ -43,7 +43,33 @@ func WaitTrustedControllerReady(ctx context.Context) error {
 	}
 	return errors.Join(ErrUnknown, call.Err(), last)
 }
+
+// A missing socket can only defer a probe. Paths never establish readiness.
+// A successful preflight still requires a fresh source, four real peers,
+// PIDFD continuity and the live executable and cgroup checks below.
+type controllerEndpoint struct{ network, path string }
+
+func controllerSocketsPresent(ctx context.Context, endpoints []controllerEndpoint) error {
+	for _, endpoint := range endpoints {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		info, err := os.Lstat(endpoint.path)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSocket == 0 {
+			return ErrUnknown
+		}
+	}
+	return ctx.Err()
+}
+
 func trustedControllerReadyOnce(ctx context.Context, sealed SourceConfig) error {
+	endpoints := []controllerEndpoint{{"unixpacket", fixedArrayBirthSocketPath}, {"unixpacket", fixedArrayPopulateSocketPath}, {"unixpacket", normalPgStderrSocket}, {"unix", FixedSocketPath}}
+	if err := controllerSocketsPresent(ctx, endpoints); err != nil {
+		return err
+	}
 	source, pg, e := readNativeBirthOriginalSource()
 	if e != nil {
 		return e
@@ -63,7 +89,7 @@ func trustedControllerReadyOnce(ctx context.Context, sealed SourceConfig) error 
 			unix.Close(original)
 		}
 	}()
-	for _, endpoint := range []struct{ network, path string }{{"unixpacket", fixedArrayBirthSocketPath}, {"unixpacket", fixedArrayPopulateSocketPath}, {"unixpacket", normalPgStderrSocket}, {"unix", FixedSocketPath}} {
+	for _, endpoint := range endpoints {
 		conn, e := (&net.Dialer{}).DialContext(ctx, endpoint.network, endpoint.path)
 		if e != nil {
 			return e

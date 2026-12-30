@@ -117,6 +117,11 @@ func (m layoutELFMember) same(current layoutELFMember) bool {
 }
 
 func (a *layoutELFAudit) inspect(item nativeBirthBuildFile, f *os.File) (nativeBirthELFMetadata, error) {
+	var scratch nativeClosureScratch
+	return a.inspectWithScratch(item, f, &scratch)
+}
+
+func (a *layoutELFAudit) inspectWithScratch(item nativeBirthBuildFile, f *os.File, scratch *nativeClosureScratch) (nativeBirthELFMetadata, error) {
 	var member layoutELFMember
 	var watched bool
 	if a != nil && a.next != nil {
@@ -137,7 +142,7 @@ func (a *layoutELFAudit) inspect(item nativeBirthBuildFile, f *os.File) (nativeB
 	if a != nil {
 		a.reads++
 	}
-	hash, err := nativeBirthFileHash(f)
+	hash, err := scratch.fileHash(f)
 	if err != nil || hash != item.SHA256 {
 		return nativeBirthELFMetadata{}, fmt.Errorf("native pre-main file digest differs")
 	}

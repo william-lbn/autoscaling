@@ -96,8 +96,23 @@ func nativeBirthOpenRO(path string) (*os.File, error) {
 	return f, nil
 }
 func nativeBirthFileHash(f *os.File) (string, error) {
+	var scratch nativeClosureScratch
+	return scratch.fileHash(f)
+}
+
+// Each traversal owns one lazily allocated buffer. The same bytes are always
+// read from the pinned descriptor, starting at offset zero with a new digest.
+// A graph containing only watched hits does not need a buffer.
+type nativeClosureScratch struct {
+	buf []byte
+}
+
+func (s *nativeClosureScratch) fileHash(f *os.File) (string, error) {
+	if s.buf == nil {
+		s.buf = make([]byte, 32<<10)
+	}
 	h := sha256.New()
-	n, err := io.Copy(h, io.NewSectionReader(f, 0, (256<<20)+1))
+	n, err := io.CopyBuffer(h, io.NewSectionReader(f, 0, (256<<20)+1), s.buf)
 	if err != nil {
 		return "", err
 	}
@@ -424,6 +439,73 @@ func nativeBirthParseELF(f *os.File) (nativeBirthELFMetadata, error) {
 }
 func nativeBirthBoundedELF(f *os.File) error { _, err := nativeBirthParseELF(f); return err }
 
+func resolveNativeNeeded(name string) (string, error) {
+	for _, dir := range nativeBirthLoaderDirs {
+		candidate := filepath.Join(dir, name)
+		if _, err := os.Lstat(candidate); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		resolved, err := nativeBirthCanonical(candidate)
+		if err != nil {
+			return "", fmt.Errorf("native needed candidate %s: %w", candidate, err)
+		}
+		return resolved, nil
+	}
+
+	return "", fmt.Errorf("native dependency not found in fixed default loader paths")
+}
+
+// Only this default-loader profile has a single search order for the whole
+// graph. Repeated DT_NEEDED edges share resolution within one walk only.
+// No lookup, error or descriptor is reused by the next observation.
+func verifyNativeLoaderGraph(elfs map[string]nativeBirthELFMetadata, main, interp string, resolve func(string) (string, error)) error {
+	seen := make(map[string]bool, len(elfs))
+	resolved := make(map[string]string, len(elfs))
+	var visit func(string) error
+	visit = func(path string) error {
+		if seen[path] {
+			return nil
+		}
+		e, ok := elfs[path]
+		if !ok {
+			return fmt.Errorf("native pre-main closure missing resolved ELF")
+		}
+		seen[path] = true
+		for _, name := range e.Needed {
+			if name == "" || strings.ContainsAny(name, "/$\x00") {
+				return fmt.Errorf("native needed name unsupported")
+			}
+			target, ok := resolved[name]
+			if !ok {
+				var err error
+				target, err = resolve(name)
+				if err != nil {
+					return err
+				}
+				resolved[name] = target
+			}
+			if err := visit(target); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := visit(main); err != nil {
+		return err
+	}
+	if interp != "" {
+		if err := visit(interp); err != nil {
+			return err
+		}
+	}
+	if len(seen) != len(elfs) {
+		return fmt.Errorf("native manifest contains unrelated or unreached ELF")
+	}
+	return nil
+}
+
 func nativeBirthVerifyClosure(m nativeBirthBuildManifest, reuse *layoutELFCache) (*os.File, error) {
 	if err := m.validate(); err != nil {
 		return nil, err
@@ -470,6 +552,7 @@ func nativeBirthVerifyClosure(m nativeBirthBuildManifest, reuse *layoutELFCache)
 	if audit != nil {
 		defer func() { audit.finish(success) }()
 	}
+	var scratch nativeClosureScratch
 	for _, item := range m.Files {
 		real, err := nativeBirthCanonical(item.Path)
 		if err != nil || real != item.Path {
@@ -480,50 +563,11 @@ func nativeBirthVerifyClosure(m nativeBirthBuildManifest, reuse *layoutELFCache)
 			return nil, fmt.Errorf("native closure file %s: %w", item.Path, err)
 		}
 		files[item.Path] = f
-		e, err := audit.inspect(item, f)
+		e, err := audit.inspectWithScratch(item, f, &scratch)
 		if err != nil {
 			return nil, err
 		}
 		elfs[item.Path] = e
-	}
-	seen := map[string]bool{}
-	var visit func(string) error
-	visit = func(path string) error {
-		if seen[path] {
-			return nil
-		}
-		seen[path] = true
-		e, ok := elfs[path]
-		if !ok {
-			return fmt.Errorf("native pre-main closure missing resolved ELF")
-		}
-		for _, name := range e.Needed {
-			if name == "" || strings.ContainsAny(name, "/$\x00") {
-				return fmt.Errorf("native needed name unsupported")
-			}
-			found := ""
-			for _, dir := range nativeBirthLoaderDirs {
-				candidate := filepath.Join(dir, name)
-				if _, err := os.Lstat(candidate); os.IsNotExist(err) {
-					continue
-				} else if err != nil {
-					return err
-				}
-				resolved, err := nativeBirthCanonical(candidate)
-				if err != nil {
-					return fmt.Errorf("native needed candidate %s: %w", candidate, err)
-				}
-				found = resolved
-				break
-			}
-			if found == "" {
-				return fmt.Errorf("native dependency not found in fixed default loader paths")
-			}
-			if err := visit(found); err != nil {
-				return err
-			}
-		}
-		return nil
 	}
 	entry := elfs[m.PostgresPath]
 	actualInterpreter := ""
@@ -536,16 +580,8 @@ func nativeBirthVerifyClosure(m nativeBirthBuildManifest, reuse *layoutELFCache)
 	if actualInterpreter != m.InterpreterPath {
 		return nil, fmt.Errorf("native interpreter differs from manifest")
 	}
-	if err := visit(m.PostgresPath); err != nil {
+	if err := verifyNativeLoaderGraph(elfs, m.PostgresPath, actualInterpreter, resolveNativeNeeded); err != nil {
 		return nil, err
-	}
-	if actualInterpreter != "" {
-		if err := visit(actualInterpreter); err != nil {
-			return nil, err
-		}
-	}
-	if len(seen) != len(files) {
-		return nil, fmt.Errorf("native manifest contains unrelated or unreached ELF")
 	}
 	if audit != nil && (audit.hits > 0 || audit.next != nil) && !audit.cache.quiet() {
 		return nil, fmt.Errorf("native loader source changed during layout observation")
