@@ -267,13 +267,15 @@ func (s *arrayNativeServices) handleArrays(ctx context.Context, conn *net.UnixCo
 	stage = 103
 	timing := newNativeRPCTiming(ctx, "array")
 	timing.arrayOp = uint32(q.Op)
-	if s.preferStartupArray(conn, q) {
+	timing.startupPriority = s.preferStartupArray(conn, q)
+	if timing.startupPriority {
 		s.guard.compactBegins.enter()
 		defer s.guard.compactBegins.leave()
 	}
 	defer func() { timing.stage = stage; timing.report() }()
 	err = s.guard.withRecordObserved(ctx, timing.acquired, func(r *record, state *lockedState) error {
 		timing.validated()
+		timing.recordLock(state.turn)
 		stage = 104
 		value, exists := arrayGuardBindings.Load(s.guard)
 		if !exists {

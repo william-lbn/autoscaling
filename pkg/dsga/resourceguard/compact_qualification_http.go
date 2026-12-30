@@ -12,6 +12,12 @@ func (h *resourceHTTP) attachCompactGuestQualification(ctx context.Context, stat
 	if reader, ok := h.guard.(interface {
 		InspectCompactGuestQualification(context.Context) (CompactGuestQualification, error)
 	}); ok {
+		// matchView cannot accept a pre-birth, modified, or held state.
+		// Avoid acquiring the same journal again for an impossible join.
+		if _, native := h.guard.(*Guard); native && !compactProofCandidate(state) {
+			state.GuestQualificationUnavailable = &GuestQualificationUnavailable{ProtocolVersion: 1, Reason: "original_source_unconfirmed"}
+			return ErrUnknown
+		}
 		proof, err := reader.InspectCompactGuestQualification(ctx)
 		sourceErr = err
 		reason = "original_source_unconfirmed"

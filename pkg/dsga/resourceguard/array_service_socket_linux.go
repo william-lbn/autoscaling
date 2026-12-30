@@ -284,6 +284,7 @@ func (s *arrayNativeServices) handleBirth(ctx context.Context, conn *net.UnixCon
 		pinned := s.launchPins[nonce] != nil
 		s.pinMu.Unlock()
 		if pinned {
+			timing.startupPriority = true
 			s.guard.compactBegins.enter()
 			defer s.guard.compactBegins.leave()
 		}
@@ -291,6 +292,7 @@ func (s *arrayNativeServices) handleBirth(ctx context.Context, conn *net.UnixCon
 	defer timing.report()
 	return s.guard.withRecordObserved(ctx, timing.acquired, func(r *record, state *lockedState) error {
 		timing.validated()
+		timing.recordLock(state.turn)
 		pendingRaw, found, err := state.readPhysicalFile(nativeBirthStageName(nonce, "pending"))
 		if err != nil || !found {
 			return errors.Join(ErrUnknown, fmt.Errorf("native original Pending unavailable"), err)

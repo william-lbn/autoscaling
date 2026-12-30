@@ -65,8 +65,7 @@ func (a *CompactGuestQualification) UnmarshalJSON(raw []byte) error {
 // matchView cannot recurse through View.Validate, which also verifies this
 // optional field during strict transport decoding.
 func (a CompactGuestQualification) matchView(v View) error {
-	if a.validate() != nil || v.Birth == nil || v.Original != nil || v.Held != nil ||
-		!v.BootstrapApplied || !v.SystemPlacementObserved || a.Guest.Identity != v.Identity ||
+	if a.validate() != nil || !compactProofCandidate(&v) || a.Guest.Identity != v.Identity ||
 		a.Guest.UsableMemoryBytes != uint64(v.Actual.GuestMemTotalBytes) ||
 		!reflect.DeepEqual(a.Guest.ConfirmedLimits, v.Bootstrap.Limits) ||
 		v.Actual.matchesLimits(v.Identity, a.Guest.ConfirmedLimits) != nil {
@@ -98,4 +97,11 @@ func (a CompactGuestQualification) MatchOriginal(v View, runtimeJSON []byte, cha
 		return fmt.Errorf("Guest compact qualification and original Host source differ")
 	}
 	return CheckCompactStartupBinding(runtimeJSON, challenge, memory, cpuTopology, cpuMax, receipt, a.Guest)
+}
+
+// Necessary conditions only. Attaching proof still requires a full fresh
+// double read, matching Root state, boot identity, limits and source.
+func compactProofCandidate(state *View) bool {
+	return state != nil && state.Birth != nil && state.Original == nil && state.Held == nil &&
+		state.BootstrapApplied && state.SystemPlacementObserved
 }

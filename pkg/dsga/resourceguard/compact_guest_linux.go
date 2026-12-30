@@ -52,6 +52,49 @@ func (g *Guard) InspectCompactGuestQualification(ctx context.Context) (CompactGu
 	return proof, nil
 }
 
+// Only the optional read-only qualification may be abandoned. A pending
+// authenticated launch needs the same exclusive journal. Never publish one
+// half of the physical proof, extend the deadline or reuse a partial sample.
+func (g *Guard) qualificationCheckpoint(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if g.compactBegins.shouldYield() {
+		return errCompactBeginPending
+	}
+	return nil
+}
+
+// The issuer needs a live PG boot. Until the original postmaster has
+// registered and populated its own generation, do not make it wait for
+// optional physical scans on every GET state. This is only a negative
+// scheduling hint. No observation or grant can be derived from these bits.
+// The caller holds the journal before looking at the registry, as in the
+// array writer. A guard without a local producer keeps its original checks.
+func (g *Guard) compactArraysBusyLocked() bool {
+	value, ok := arrayGuardBindings.Load(g)
+	if !ok {
+		return false
+	}
+	b, ok := value.(*arrayGuardBinding)
+	if !ok || b == nil || b.original == nil {
+		return true
+	}
+	original := b.original
+	original.mu.Lock()
+	defer original.mu.Unlock()
+	generation := original.current
+	if original.failed || generation == nil || generation.retiring {
+		return true
+	}
+	for _, complete := range generation.startup {
+		if !complete {
+			return true
+		}
+	}
+	return false
+}
+
 // inspectCompactStartupPhysical reads the original Guard under its resource
 // journal lock. The authenticated caller still joins it to the original
 // Host and publishes only through a Compact-specific admission contract.
@@ -61,6 +104,9 @@ func (g *Guard) inspectCompactStartupPhysical(ctx context.Context) (CompactGuest
 	if g == nil || ctx == nil || ctx.Err() != nil || g.config.ExecutionModel != TrustedControllerExecutionModel {
 		return guest, bootstrap, ErrUnknown
 	}
+	if err := g.qualificationCheckpoint(ctx); err != nil {
+		return guest, bootstrap, err
+	}
 	kernel, ok := g.kernel.(*linuxKernel)
 	if !ok {
 		return guest, bootstrap, ErrUnknown
@@ -69,20 +115,35 @@ func (g *Guard) inspectCompactStartupPhysical(ctx context.Context) (CompactGuest
 	if err != nil || source.CompactBoot == nil || source.Config != g.config {
 		return guest, bootstrap, ErrUnknown
 	}
+	if err := g.qualificationCheckpoint(ctx); err != nil {
+		return guest, bootstrap, err
+	}
 	err = g.withRecord(ctx, func(r *record, state *lockedState) error {
 		if r.Bootstrap == nil || !r.Bootstrap.Applied || !r.Bootstrap.SystemPlacementObserved ||
 			r.Birth == nil || r.Original != nil || r.Held != nil || sameBootstrapSource(source, r.Bootstrap.Original) != nil {
 			return fmt.Errorf("compact startup requires the original Root with its unchanged bootstrap")
 		}
+		if g.compactArraysBusyLocked() {
+			return ErrUnknown
+		}
 		read := func() (CompactGuestStartup, bootprotocol.CompactGuestRootBootstrap, error) {
 			var zero bootprotocol.CompactGuestRootBootstrap
+			if err := g.qualificationCheckpoint(ctx); err != nil {
+				return CompactGuestStartup{}, zero, err
+			}
 			if err := checkOriginalCompactKernelRoles(state, source, raw, r.Identity); err != nil {
+				return CompactGuestStartup{}, zero, err
+			}
+			if err := g.qualificationCheckpoint(ctx); err != nil {
 				return CompactGuestStartup{}, zero, err
 			}
 			if err := kernel.VerifyProcess(*r.Birth); err != nil {
 				return CompactGuestStartup{}, zero, err
 			}
-			actual, err := kernel.ReadBounds(r.Identity, source.Limits)
+			if err := g.qualificationCheckpoint(ctx); err != nil {
+				return CompactGuestStartup{}, zero, err
+			}
+			actual, err := g.snapshotBounds(r.Identity, source.Limits)
 			if err != nil {
 				return CompactGuestStartup{}, zero, err
 			}
@@ -90,12 +151,18 @@ func (g *Guard) inspectCompactStartupPhysical(ctx context.Context) (CompactGuest
 			if err != nil || !reflect.DeepEqual(limits, source.Limits) {
 				return CompactGuestStartup{}, zero, fmt.Errorf("compact live Guard limits differ from original startup")
 			}
+			if err := g.qualificationCheckpoint(ctx); err != nil {
+				return CompactGuestStartup{}, zero, err
+			}
 			out, err := readCompactGuestPhysical(r.Identity, *source.CompactBoot, uint64(actual.GuestMemTotalBytes))
 			if err != nil {
 				return CompactGuestStartup{}, zero, err
 			}
 			witness, err := readOriginalCompactPhysicalWitness(state, raw, out)
 			if err != nil {
+				return CompactGuestStartup{}, zero, err
+			}
+			if err := g.qualificationCheckpoint(ctx); err != nil {
 				return CompactGuestStartup{}, zero, err
 			}
 			split, err := readOriginalCompactRoleCgroups(state, kernel, raw, r.Identity, witness.PhysicalSHA256, limits)
@@ -118,8 +185,14 @@ func (g *Guard) inspectCompactStartupPhysical(ctx context.Context) (CompactGuest
 			return err
 		}
 		second, secondBootstrap, err := read()
-		if err != nil || !reflect.DeepEqual(first, second) || firstBootstrap != secondBootstrap {
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(first, second) || firstBootstrap != secondBootstrap {
 			return fmt.Errorf("compact original Guard changed across collection")
+		}
+		if err := g.qualificationCheckpoint(ctx); err != nil {
+			return err
 		}
 		guest = first
 		bootstrap = firstBootstrap

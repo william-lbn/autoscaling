@@ -128,12 +128,7 @@ func arrayPreexecBegin(ctx context.Context, m arrayBirthConsumerMetadata, server
 	}
 	other := os.NewFile(uintptr(rootExe), "original-root-consumer")
 	defer other.Close()
-	a, e := nativeBirthFileHash(self)
-	if e != nil {
-		return zero, e
-	}
-	b, e := nativeBirthFileHash(other)
-	if e != nil || a != b {
+	if e = matchLaunchImage(self, other); e != nil {
 		return zero, fmt.Errorf("launcher/Root original static ELF differs")
 	}
 	if e = arrayRegistryPIDFDAlive(rootPIDFD); e != nil {
@@ -293,12 +288,7 @@ func (s *arrayNativeServices) handlePreexecBegin(ctx context.Context, conn *net.
 		s.guard.compactBegins.enter()
 		defer s.guard.compactBegins.leave()
 	}
-	a, e := nativeBirthFileHash(other)
-	if e != nil {
-		return e
-	}
-	b, e := nativeBirthFileHash(self)
-	if e != nil || a != b {
+	if e = matchLaunchImage(other, self); e != nil {
 		return fmt.Errorf("original launcher does not match Root ELF")
 	}
 	var ref NativeBirthRef

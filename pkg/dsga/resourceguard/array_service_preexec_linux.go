@@ -259,12 +259,7 @@ func (s *arrayNativeServices) handlePreexec(ctx context.Context, conn *net.UnixC
 		return err
 	}
 	defer self.Close()
-	a, err := nativeBirthFileHash(other)
-	if err != nil {
-		return err
-	}
-	b, err := nativeBirthFileHash(self)
-	if err != nil || a != b {
+	if err = matchLaunchImage(other, self); err != nil {
 		return fmt.Errorf("pre-exec caller is not original Root launcher binary")
 	}
 	if err = arrayRegistryPIDFDAlive(pin.pidfd); err != nil {
