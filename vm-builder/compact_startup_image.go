@@ -26,9 +26,17 @@ func compactStartupScript(original string, service bool) string {
 
 // Called before inventory sealing in the isolated disk assembly. Each file
 // accepts its original bytes or this build's complete result for a restart.
-func prepareCompactStartup(root string, plan normalBuildPlan) error {
+func prepareCompactStartup(root string, plan normalBuildPlan, controls uint32) error {
 	if plan.ExecutionModel != resourceguard.TrustedControllerExecutionModel {
 		return fmt.Errorf("Compact startup requires trusted-controller startup")
+	}
+	if controls != 1 && controls != 2 {
+		return fmt.Errorf("unknown system service controls")
+	}
+	if controls == 2 {
+		if err := ensureSystemRunAlias(root, 0); err != nil {
+			return err
+		}
 	}
 	for _, file := range []struct {
 		name     string
@@ -52,6 +60,12 @@ func prepareCompactStartup(root string, plan normalBuildPlan) error {
 			return fmt.Errorf("Compact startup launcher identity differs: %s", file.name)
 		}
 		want := compactStartupScript(file.original, file.service)
+		if file.service && controls == 2 {
+			want, err = managedClockLaunch(want)
+			if err != nil {
+				return err
+			}
+		}
 		if string(existing.raw) == want {
 			continue
 		}

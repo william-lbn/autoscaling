@@ -309,7 +309,7 @@ func main() {
 				}
 			}
 			if resourceguard.IsCompactKernelProfile(*normalPhysicalKernelProfile) {
-				if e := prepareCompactStartup(*normalManifestRoot, plan); e != nil {
+				if e := prepareCompactStartup(*normalManifestRoot, plan, uint32(*normalOrdinaryControls)); e != nil {
 					log.Fatal(e)
 				}
 			}

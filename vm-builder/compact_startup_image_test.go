@@ -25,6 +25,11 @@ func TestCompactStartupOriginalLaunchers(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
+	for _, name := range []string{"var", "run"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	dir := filepath.Join(root, "neonvm", "bin")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
@@ -44,7 +49,7 @@ func TestCompactStartupOriginalLaunchers(t *testing.T) {
 		}
 	}
 	for attempt := 0; attempt < 2; attempt++ {
-		if err := prepareCompactStartup(root, plan); err != nil {
+		if err := prepareCompactStartup(root, plan, 2); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -61,7 +66,7 @@ func TestCompactStartupOriginalLaunchers(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "vmstart"), []byte("changed"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareCompactStartup(root, plan); err == nil {
+	if err := prepareCompactStartup(root, plan, 2); err == nil {
 		t.Fatal("accepted different launcher")
 	}
 }
