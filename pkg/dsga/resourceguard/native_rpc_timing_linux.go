@@ -27,6 +27,7 @@ func nativeCPUInterval(start, end int64) int64 {
 }
 
 type nativeRPCTiming struct {
+	layoutReads, layoutHits, layoutMicros                        int64
 	arrayOp                                                      uint32
 	cpuStart, cpuAtLock                                          int64
 	driverMS, moveStartMS, moveDoneMS, finalMS                   int64
@@ -38,7 +39,7 @@ type nativeRPCTiming struct {
 
 func newNativeRPCTiming(ctx context.Context, action string) *nativeRPCTiming {
 	deadline, _ := ctx.Deadline()
-	return &nativeRPCTiming{cpuStart: nativeGuardCPU(), cpuAtLock: -1, driverMS: -1, moveStartMS: -1, moveDoneMS: -1, finalMS: -1, action: action, start: time.Now(), deadline: deadline, acquiredMS: -1, validatedMS: -1, sourceMS: -1, traceStartMS: -1, traceDoneMS: -1}
+	return &nativeRPCTiming{layoutReads: layoutReads.Load(), layoutHits: layoutHits.Load(), layoutMicros: layoutMicros.Load(), cpuStart: nativeGuardCPU(), cpuAtLock: -1, driverMS: -1, moveStartMS: -1, moveDoneMS: -1, finalMS: -1, action: action, start: time.Now(), deadline: deadline, acquiredMS: -1, validatedMS: -1, sourceMS: -1, traceStartMS: -1, traceDoneMS: -1}
 }
 func (t *nativeRPCTiming) elapsed() int64 { return time.Since(t.start).Milliseconds() }
 func (t *nativeRPCTiming) acquired()      { t.acquiredMS = t.elapsed(); t.cpuAtLock = nativeGuardCPU() }
@@ -49,5 +50,5 @@ func (t *nativeRPCTiming) report() {
 	if time.Since(t.start) < time.Second {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "DSGA_RPC_TIMING action=%s stage=%d lock_budget_ms=%d acquired_ms=%d validated_ms=%d source_ms=%d trace_start_ms=%d driver_ms=%d move_start_ms=%d move_done_ms=%d final_ms=%d trace_done_ms=%d total_ms=%d remaining_ms=%d array_op=%d guard_cpu_to_lock_us=%d guard_cpu_total_us=%d\n", t.action, t.stage, t.deadline.Sub(t.start).Milliseconds(), t.acquiredMS, t.validatedMS, t.sourceMS, t.traceStartMS, t.driverMS, t.moveStartMS, t.moveDoneMS, t.finalMS, t.traceDoneMS, t.elapsed(), time.Until(t.deadline).Milliseconds(), t.arrayOp, nativeCPUInterval(t.cpuStart, t.cpuAtLock), nativeCPUInterval(t.cpuStart, nativeGuardCPU()))
+	fmt.Fprintf(os.Stderr, "DSGA_RPC_TIMING action=%s stage=%d lock_budget_ms=%d acquired_ms=%d validated_ms=%d source_ms=%d trace_start_ms=%d driver_ms=%d move_start_ms=%d move_done_ms=%d final_ms=%d trace_done_ms=%d total_ms=%d remaining_ms=%d array_op=%d guard_cpu_to_lock_us=%d guard_cpu_total_us=%d process_layout_reads=%d process_layout_hits=%d process_layout_us=%d\n", t.action, t.stage, t.deadline.Sub(t.start).Milliseconds(), t.acquiredMS, t.validatedMS, t.sourceMS, t.traceStartMS, t.driverMS, t.moveStartMS, t.moveDoneMS, t.finalMS, t.traceDoneMS, t.elapsed(), time.Until(t.deadline).Milliseconds(), t.arrayOp, nativeCPUInterval(t.cpuStart, t.cpuAtLock), nativeCPUInterval(t.cpuStart, nativeGuardCPU()), layoutReads.Load()-t.layoutReads, layoutHits.Load()-t.layoutHits, layoutMicros.Load()-t.layoutMicros)
 }

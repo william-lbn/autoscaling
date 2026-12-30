@@ -424,7 +424,7 @@ func nativeBirthParseELF(f *os.File) (nativeBirthELFMetadata, error) {
 }
 func nativeBirthBoundedELF(f *os.File) error { _, err := nativeBirthParseELF(f); return err }
 
-func nativeBirthVerifyClosure(m nativeBirthBuildManifest) (*os.File, error) {
+func nativeBirthVerifyClosure(m nativeBirthBuildManifest, reuse *layoutELFCache) (*os.File, error) {
 	if err := m.validate(); err != nil {
 		return nil, err
 	}
@@ -464,6 +464,12 @@ func nativeBirthVerifyClosure(m nativeBirthBuildManifest) (*os.File, error) {
 			}
 		}
 	}()
+	// Only repeat observations of the same read-only build can share ELF measurements.
+	// Resolve the loader paths, reopen each file and traverse the dependency graph every time.
+	audit := reuse.begin(m.Files)
+	if audit != nil {
+		defer func() { audit.finish(success) }()
+	}
 	for _, item := range m.Files {
 		real, err := nativeBirthCanonical(item.Path)
 		if err != nil || real != item.Path {
@@ -474,11 +480,7 @@ func nativeBirthVerifyClosure(m nativeBirthBuildManifest) (*os.File, error) {
 			return nil, fmt.Errorf("native closure file %s: %w", item.Path, err)
 		}
 		files[item.Path] = f
-		h, err := nativeBirthFileHash(f)
-		if err != nil || h != item.SHA256 {
-			return nil, fmt.Errorf("native pre-main file digest differs")
-		}
-		e, err := nativeBirthParseELF(f)
+		e, err := audit.inspect(item, f)
 		if err != nil {
 			return nil, err
 		}
@@ -545,6 +547,9 @@ func nativeBirthVerifyClosure(m nativeBirthBuildManifest) (*os.File, error) {
 	if len(seen) != len(files) {
 		return nil, fmt.Errorf("native manifest contains unrelated or unreached ELF")
 	}
+	if audit != nil && (audit.hits > 0 || audit.next != nil) && !audit.cache.quiet() {
+		return nil, fmt.Errorf("native loader source changed during layout observation")
+	}
 	success = true
 	return files[m.PostgresPath], nil
 }
@@ -552,6 +557,10 @@ func nativeBirthVerifyClosure(m nativeBirthBuildManifest) (*os.File, error) {
 // 只读原ISO+封存runtime+原RO构建；返回的PG FD必须由持resource flock消费者
 // 每阶段重新核来源并关闭。此入口本身不保存Birth，不启动PG，不发任何normal许可。
 func readNativeBirthOriginalSource() (nativeBirthSource, *os.File, error) {
+	return readNativeBirthSource(nil)
+}
+
+func readNativeBirthSource(reuse *layoutELFCache) (nativeBirthSource, *os.File, error) {
 	var zero nativeBirthSource
 	if os.Getuid() != 0 || os.Geteuid() != 0 {
 		return zero, nil, fmt.Errorf("native source requires real root")
@@ -587,7 +596,7 @@ func readNativeBirthOriginalSource() (nativeBirthSource, *os.File, error) {
 	if err := verifyNativeArrayHelperOriginal(source); err != nil {
 		return zero, nil, fmt.Errorf("native original helper RO: %w", err)
 	}
-	pg, err := nativeBirthVerifyClosure(source.manifest)
+	pg, err := nativeBirthVerifyClosure(source.manifest, reuse)
 	if err != nil {
 		return zero, nil, fmt.Errorf("native original loader closure: %w", err)
 	}

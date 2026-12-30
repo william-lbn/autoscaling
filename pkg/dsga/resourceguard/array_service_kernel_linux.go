@@ -28,7 +28,7 @@ func arraySplitKernelLayout(config Config) (NormalSplitTopologySnapshot, error) 
 	if e = matchSealedFile(FixedSealedRuntimePath, raw); e != nil {
 		return zero, e
 	}
-	native, pg, e := readNativeBirthOriginalSource()
+	native, pg, e := readNativeBirthSource(&layoutImages)
 	if e != nil {
 		return zero, e
 	}
