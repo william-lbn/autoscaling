@@ -303,7 +303,9 @@ func (s *Service) ownedLoop(ctx context.Context, logger *zap.Logger, d domain) {
 		callCtx, cancel := context.WithTimeout(ctx, HostOperationTimeout)
 		err := s.reconcile(callCtx, d)
 		cancel()
-		if err != nil && ctx.Err() == nil {
+		if errors.Is(err, errUpgradeInventoryChanged) {
+			logger.Info("Host upgrade reconciled ordinary Pod inventory, refreshing original snapshot")
+		} else if err != nil && ctx.Err() == nil {
 			logger.Warn("Host reconciliation retained original capacity", zap.Error(err))
 		}
 		select {

@@ -88,6 +88,9 @@ func (s *Service) upgradeCPUAccounting(ctx context.Context, d domain, snapshot *
 	if err != nil {
 		return nil, err
 	}
+	if err := s.reconcileUpgradePods(ctx, d, fenced); err != nil {
+		return nil, err
+	}
 	state = fenced.State()
 	rows := make([]hostguard.Placement, 0, len(*state.Placements))
 	for _, old := range *state.Placements {
