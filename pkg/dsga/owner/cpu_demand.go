@@ -33,6 +33,9 @@ type cpuScope struct {
 }
 
 type cpuPoint struct {
+	// Already returned by the post-read Owner journal check. No extra
+	// VM GET, no client exposed to a downstream listener.
+	vm                 *vmv1.VirtualMachine
 	scope              cpuScope
 	sequence           control.Uint64
 	generation         int64
@@ -54,6 +57,8 @@ type cpuMonitor struct {
 	next                  time.Time
 	previous              *cpuPoint
 	window                cpureader.DemandWindow
+	windowStart           time.Time
+	windowPeak            uint64
 	lastReset             string
 }
 
@@ -85,8 +90,18 @@ func (m *cpuMonitor) invalidate() {
 		m.cancel()
 		m.invalidated = true
 	}
+	m.resetBaseline()
+}
+
+func (m *cpuMonitor) resetBaseline() {
 	m.previous = nil
+	m.resetTrend()
 	m.window.ResetBaseline()
+}
+
+func (m *cpuMonitor) resetTrend() {
+	m.windowStart = time.Time{}
+	m.windowPeak = 0
 }
 
 func (m *cpuMonitor) stop() {
@@ -123,9 +138,9 @@ func (w *PGWorker) demandScope() (cpuScope, bool) {
 // Both ends of a counter read must still be from this owner, this PG boot,
 // the same journal revision and the same runtime contract. No follow-on write
 // is authorized even when all observations agree.
-func originalCPUPoint(s *journal.Snapshot, scope cpuScope, actor journal.Owner) (control.Uint64, int64, bool) {
+func originalCPUPoint(s *journal.Snapshot, scope cpuScope, actor journal.Owner) (control.Uint64, *vmv1.VirtualMachine, bool) {
 	if !s.Dispatchable() {
-		return 0, 0, false
+		return 0, nil, false
 	}
 	state := s.State()
 	vm := s.VirtualMachine()
@@ -138,9 +153,9 @@ func originalCPUPoint(s *journal.Snapshot, scope cpuScope, actor journal.Owner) 
 		b == nil || b.RuntimeContractVersion != vmv1.RuntimeContractFixedCPU || !b.Ready ||
 		b.VMUID != scope.instance.VMUID || b.ComputeInstanceID != scope.instance.ComputeInstanceID ||
 		vm.Generation <= 0 || vm.Status.Phase != vmv1.VmRunning {
-		return 0, 0, false
+		return 0, nil, false
 	}
-	return state.Sequence, vm.Generation, true
+	return state.Sequence, vm, true
 }
 
 func readCPUPoint(ctx context.Context, session *Session, reader *cpureader.Reader, scope cpuScope) cpuPoint {
@@ -149,7 +164,7 @@ func readCPUPoint(ctx context.Context, session *Session, reader *cpureader.Reade
 	if err != nil {
 		return point
 	}
-	seq, gen, ok := originalCPUPoint(before, scope, session.Actor())
+	seq, firstVM, ok := originalCPUPoint(before, scope, session.Actor())
 	if !ok {
 		return point
 	}
@@ -161,10 +176,12 @@ func readCPUPoint(ctx context.Context, session *Session, reader *cpureader.Reade
 	if err != nil || ctx.Err() != nil {
 		return point
 	}
-	if last, g, valid := originalCPUPoint(after, scope, session.Actor()); !valid || seq != last || gen != g {
+	last, vm, valid := originalCPUPoint(after, scope, session.Actor())
+	if !valid || seq != last || firstVM.Generation != vm.Generation {
 		return point
 	}
-	point.sample, point.sequence, point.generation = sample, seq, gen
+	point.vm = vm
+	point.sample, point.sequence, point.generation = sample, seq, vm.Generation
 	return point
 }
 
@@ -178,55 +195,86 @@ func (m *cpuMonitor) report(p cpuPoint, signal *cpureader.DemandSignal, reason s
 		JournalSequence: p.sequence, At: p.completed, Config: m.config, Signal: signal, ResetReason: reason})
 }
 
-func (m *cpuMonitor) accept(p cpuPoint, now time.Time) {
+func (m *cpuMonitor) accept(p cpuPoint, now time.Time) *cpuProposalEvidence {
 	prior := m.previous
 	if p.sample == nil || p.started.IsZero() || !p.completed.After(p.started) || p.completed.After(now) ||
 		now.Sub(p.started) > m.maxAge || p.completed.Sub(p.started) > time.Duration(m.config.MaximumReadSeconds)*time.Second {
 		m.invalidate()
 		m.report(p, nil, "unconfirmed_cpu_read")
-		return
+		return nil
 	}
 	if prior == nil {
 		m.previous = &p
 		m.report(p, nil, "awaiting_second_observation")
-		return
+		return nil
 	}
 	if prior.scope != p.scope || prior.sequence != p.sequence || prior.generation != p.generation {
 		m.invalidate()
 		m.report(p, nil, "owner_or_journal_changed")
-		return
+		return nil
 	}
 	interval, err := cpureader.UsageBetween(prior.sample, p.sample, now, m.interval, m.gap, m.maxAge)
 	if err != nil || interval == nil || interval.Current.Generation != p.generation {
 		m.invalidate()
 		m.report(p, nil, "invalid_cpu_interval")
-		return
+		return nil
 	}
-	signal, err := m.window.Evaluate(m.config, *interval)
+	return m.evaluate(p, *interval)
+}
+
+// 只在当值 Owner 的串行循环中传递本轮证据。诊断回调可保存或修改收到的
+// 指针，因此先冻结信号和原窗口。没有连续证据时不沿用上次的建议。
+func (m *cpuMonitor) evaluate(p cpuPoint, interval cpureader.UsageInterval) *cpuProposalEvidence {
+	before := m.window
+	signal, err := m.window.Evaluate(m.config, interval)
 	if err != nil {
 		m.invalidate()
 		m.report(p, nil, "ambiguous_cpu_demand")
-		return
+		return nil
+	}
+	// WindowMillis 只累计区间的最短时长，不能从完成时间倒推出最早读数。
+	// 每个区间至少一秒，故新方向的第一个区间可由本轮最短时长唯一识别。
+	// 方向变化或冷却打断时，不允许把旧窗口算到新的授权周期内。
+	if signal.WindowMillis == 0 {
+		m.resetTrend()
+	} else if signal.WindowMillis == uint32(interval.ElapsedMin/time.Millisecond) {
+		m.resetTrend()
+		if m.previous != nil {
+			m.windowStart = m.previous.started
+		}
+	}
+	if !m.windowStart.IsZero() {
+		m.windowPeak = max(m.windowPeak, signal.UpperMillicores)
 	}
 	m.previous = &p
+	var evidence *cpuProposalEvidence
+	if signal.Kind == cpureader.DemandHigh || signal.Kind == cpureader.DemandLow {
+		evidence = &cpuProposalEvidence{
+			scope: p.scope, sequence: p.sequence, started: p.started, completed: p.completed,
+			windowStart: m.windowStart, windowPeak: m.windowPeak,
+			before: before, interval: interval, signal: signal,
+		}
+		m.resetTrend()
+	}
 	m.report(p, &signal, "")
+	return evidence
 }
 
 // There is at most one cancelable, read-only collection per PG session.
 // No queued work, no worker access from the GET goroutine, and no shared
 // mutable state survives a session handoff. A slow response is discarded.
-func (m *cpuMonitor) tick(ctx context.Context, worker *PGWorker, eligible bool) {
+func (m *cpuMonitor) tick(ctx context.Context, worker *PGWorker, eligible bool) *cpuProposalEvidence {
 	if m == nil {
-		return
+		return nil
 	}
 	if !eligible || ctx.Err() != nil {
 		m.invalidate()
-		return
+		return nil
 	}
 	scope, ok := worker.demandScope()
 	if !ok {
 		m.invalidate()
-		return
+		return nil
 	}
 	if m.scope != scope {
 		m.invalidate()
@@ -243,16 +291,26 @@ func (m *cpuMonitor) tick(ctx context.Context, worker *PGWorker, eligible bool) 
 			m.pending = nil
 			m.next = p.completed.Add(m.interval)
 			if !m.invalidated && p.scope == scope && ctx.Err() == nil {
-				m.accept(p, now)
+				// m.next 以本次完成时间为基准。交接后不启动第二次异步读取，
+				// 且不将取消前的信号带到下一轮。
+				evidence := m.accept(p, now)
+				if ctx.Err() != nil {
+					m.invalidate()
+					return nil
+				}
+				if evidence != nil {
+					return evidence
+				}
 			}
 		default:
-			return
+			return nil
 		}
 	}
 	if now.Before(m.next) || ctx.Err() != nil {
-		return
+		return nil
 	}
 	m.start(ctx, worker.session, worker.migrationSources.runner, scope)
+	return nil
 }
 
 // Only eligible owner ticks may present the same turn again. A denied turn
@@ -264,8 +322,7 @@ func (m *cpuMonitor) start(ctx context.Context, session *Session, reader *cpurea
 	}
 	read, release, ok := m.budget.tryAcquire(ctx, m.turn)
 	if !ok {
-		m.previous = nil
-		m.window.ResetBaseline()
+		m.resetBaseline()
 		now := time.Now()
 		m.next = now.Add(m.poll)
 		if ctx.Err() != nil {

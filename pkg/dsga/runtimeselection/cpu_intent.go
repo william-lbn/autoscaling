@@ -95,9 +95,9 @@ type CPUAuthority struct {
 	LedgerOrigin string
 }
 
-func (s Selection) checkCPUApproval(now time.Time, applied Status, current CPUAuthority, target uint32) error {
+func (s Selection) checkAppliedCPU(now time.Time, applied Status, target uint32) error {
 	if s.Validate() != nil || s.CPU == nil || s.SuspensionOperation != "" || s.CPU.Mode != CPUAutomatic ||
-		!current.Active || current.Instance != s.Instance || !reflect.DeepEqual(current.Intent, *s.CPU) ||
+		!s.CPU.AutomaticConfirmed ||
 		now.IsZero() || now.Unix() < int64(s.CPU.IssuedAtUnix) || now.Unix() >= int64(s.CPU.ExpiresAtUnix) {
 		return fmt.Errorf("no current automatic CPU approval for this instance")
 	}
@@ -111,6 +111,16 @@ func (s Selection) checkCPUApproval(now time.Time, applied Status, current CPUAu
 	return nil
 }
 
+func (s Selection) checkCPUApproval(now time.Time, applied Status, current CPUAuthority, target uint32) error {
+	if err := s.checkAppliedCPU(now, applied, target); err != nil {
+		return err
+	}
+	if !current.Active || current.Instance != s.Instance || !reflect.DeepEqual(current.Intent, *s.CPU) {
+		return fmt.Errorf("independent CPU approval does not match this instance")
+	}
+	return nil
+}
+
 // CheckAutomaticCPUTarget 仅做只读的必要条件检查，不返回许可、命令或新资源值。
 // 必须传入当前 Owner 下原 cpureader 成功核实的同次观测。执行方还须独立确认
 // 选主、原日志、无待决操作、预算、需求及写入前的版本条件。失败保持原值。
@@ -118,6 +128,22 @@ func (s Selection) CheckAutomaticCPUTarget(now time.Time, applied Status, curren
 	if err := s.checkCPUApproval(now, applied, current, target); err != nil {
 		return err
 	}
+	if observed.Identity != current.Runner || observed.NodeCommitment.LedgerOrigin != current.LedgerOrigin {
+		return fmt.Errorf("unconfirmed original CPU execution or Node commitment")
+	}
+	return s.checkObservedCPU(vm, observed, target)
+}
+
+// CheckCPUObservation bounds a read-only estimate for the applied user
+// selection. It provides no independent approval and cannot grant a write.
+func (s Selection) CheckCPUObservation(now time.Time, applied Status, vm *vmv1.VirtualMachine, observed runnercpu.Observation, target uint32) error {
+	if err := s.checkAppliedCPU(now, applied, target); err != nil {
+		return err
+	}
+	return s.checkObservedCPU(vm, observed, target)
+}
+
+func (s Selection) checkObservedCPU(vm *vmv1.VirtualMachine, observed runnercpu.Observation, target uint32) error {
 	if vm == nil || observed.Pending || observed.ObservationNonce == "" || observed.Validate() != nil {
 		return fmt.Errorf("missing original VM or unconfirmed Runner CPU observation")
 	}
@@ -131,10 +157,9 @@ func (s Selection) CheckAutomaticCPUTarget(now time.Time, applied Status, curren
 	}
 	b := vm.Spec.DSGABootstrap
 	if b.RuntimeContractVersion != vmv1.RuntimeContractFixedCPU || b.Incarnation != s.Incarnation ||
-		b.ComputeInstanceID != s.Instance.ComputeInstanceID || current.Runner.VMUID != s.Instance.VMUID ||
-		current.Runner.ComputeInstanceID != s.Instance.ComputeInstanceID || current.Runner.Incarnation != s.Incarnation ||
-		observed.Identity != current.Runner || observed.Generation != vm.Generation ||
-		observed.NodeCommitment.LedgerOrigin != current.LedgerOrigin {
+		b.ComputeInstanceID != s.Instance.ComputeInstanceID || observed.Identity.VMUID != s.Instance.VMUID ||
+		observed.Identity.ComputeInstanceID != s.Instance.ComputeInstanceID || observed.Identity.Incarnation != s.Incarnation ||
+		observed.Generation != vm.Generation || !b.Ready || b.VMUID != s.Instance.VMUID {
 		return fmt.Errorf("unconfirmed original CPU execution or Node commitment")
 	}
 	return s.CPU.checkCPUEnvelope(&vm.Spec, observed, target)

@@ -153,6 +153,12 @@ func (w *PGWorker) refreshRuntimeSelection(ctx context.Context) bool {
 		}
 		w.cacheAutomatic = &automaticCache{config: config, engine: engine}
 	}
+	w.appliedCPU = nil
+	if selected.CPU != nil && selected.CPU.Mode == runtimeselection.CPUAutomatic && selected.SuspensionOperation == "" {
+		// Owned by the serial runtime reader. A changed selection, including
+		// an in-place edit, will no longer match its applied digest.
+		w.appliedCPU = selected
+	}
 	w.runtimeStatus.AppliedGeneration, w.runtimeStatus.AppliedSHA256 = selected.Generation, digest
 	w.runtimeStatus.State = "applied"
 	return true

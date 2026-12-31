@@ -337,6 +337,9 @@ func (r *Runner) runDSGA(ctx context.Context, logger *zap.Logger, updated util.C
 		}
 		return worker.Run(ownerCtx, owner.PGLoopOptions{CPUDemand: demand, CPUSamplingBudget: sampling, ObserveCPUDemand: observeDemand, RuntimeSelection: runtimeRead, EnableInFlightGrow: true, PollInterval: time.Duration(config.PollIntervalSeconds) * time.Second, Control: endpoint, Wake: updated.Recv(), Replay: nil, AdmissionReplay: nil, ResourceReplay: nil, PrepareReplay: nil, InitialAdmissionReplay: nil, VMReplay: nil, AbortReplay: nil, UnchangedAdmissionRecovery: nil, CapacityAdmissionRecovery: nil, ObserveAutomaticEvaluation: observeAutomaticEvaluation, Observe: func(tick owner.Tick) {
 			diagnostic.observe(tickLog, tick)
+			if tick.CPUReview != nil {
+				tickLog.Info("DSGA CPU selection review (not applied)", zap.Any("cpu_review", *tick.CPUReview))
+			}
 			if tick.RuntimeSelection != nil || len(tick.AutomaticDecisions) > 0 || tick.SuspensionDrain != nil {
 				if tick.RuntimeSelection != nil && tick.RuntimeSelection.AppliedGeneration > 0 {
 					phase = "running"

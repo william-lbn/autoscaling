@@ -56,6 +56,7 @@ type PGWorker struct {
 	qualification              *budget.QualificationSource
 	productionCore             coreclient.CoreV1Interface
 	runtimeReader              RuntimeSelectionReader
+	appliedCPU                 *runtimeselection.Selection
 	runtimeStatus              *runtimeselection.Status
 	runtimeNext                time.Time
 	suspensionOperation        string
@@ -693,6 +694,7 @@ type Tick struct {
 	Cache              *CacheDiagnostic
 	RuntimeSelection   *runtimeselection.Status
 	AutomaticDecisions []AutomaticDecision
+	CPUReview          *CPUReview
 	SuspensionDrain    *control.PreparedResponse
 
 	Progress pgexec.Progress
@@ -1116,9 +1118,12 @@ func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 		}
 		// The admission renewal above always has priority. Replay, failure
 		// and pending operations break continuity even if a retry is idle.
-		monitor.tick(callCtx, worker, regularIdle && automaticReady && leaseReady && !leaseExpired &&
+		evidence := monitor.tick(callCtx, worker, regularIdle && automaticReady && leaseReady && !leaseExpired &&
 			worker.suspensionOperation == "" && err == nil && progress == pgexec.Idle)
 		tick := worker.diagnosticTick(progress, err)
+		if evidence != nil && callCtx.Err() == nil {
+			tick.CPUReview = monitor.reviewCPU(time.Now(), worker, evidence)
+		}
 		tick.Cache, worker.cacheDiagnostic = worker.cacheDiagnostic, nil
 		tick.SuspensionDrain = worker.suspensionDrain
 		worker.suspensionDrain = nil
