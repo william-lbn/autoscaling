@@ -711,6 +711,9 @@ type PGLoopOptions struct {
 	CPUDemand         *cpureader.DemandConfig
 	CPUSamplingBudget *CPUSamplingBudget
 	ObserveCPUDemand  func(CPUDemandObservation)
+	// CPUApprovals snapshots a read-only verifier for the current platform
+	// object. A missing verifier never confers authority to change CPU.
+	CPUApprovals func(control.Uint64, string) runtimeselection.CPUCheck
 	// 原串行循环重读可信平台选择；nil 保留既有静态配置。
 	RuntimeSelection RuntimeSelectionReader
 	PollInterval     time.Duration

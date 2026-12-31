@@ -121,12 +121,15 @@ func reviewTarget(now time.Time, current cpuProposalContext, evidence cpuProposa
 // CPUReview is a transient, operator-only evaluation. It contains neither
 // credentials nor execution authority. Never read it back as an instruction.
 type CPUReview struct {
-	SelectionSHA256     string         `json:"selection_sha256"`
-	JournalSequence     control.Uint64 `json:"journal_sequence"`
-	ObservedAt          time.Time      `json:"observed_at"`
-	ObservationSHA256   string         `json:"observation_sha256"`
-	CurrentMillicores   uint32         `json:"current_millicores"`
-	CandidateMillicores uint32         `json:"candidate_millicores"`
+	// Operator-only result of the independent check for this observation.
+	// This is neither a persisted action nor a resource change.
+	OriginalApprovalConfirmed bool           `json:"original_approval_confirmed"`
+	SelectionSHA256           string         `json:"selection_sha256"`
+	JournalSequence           control.Uint64 `json:"journal_sequence"`
+	ObservedAt                time.Time      `json:"observed_at"`
+	ObservationSHA256         string         `json:"observation_sha256"`
+	CurrentMillicores         uint32         `json:"current_millicores"`
+	CandidateMillicores       uint32         `json:"candidate_millicores"`
 }
 
 func (m *cpuMonitor) reviewCPU(now time.Time, w *PGWorker, e *cpuProposalEvidence) *CPUReview {
@@ -152,6 +155,12 @@ func (m *cpuMonitor) reviewEvidence(now time.Time, selected runtimeselection.Sel
 	if !ok {
 		return nil
 	}
-	return &CPUReview{SelectionSHA256: m.scope.digest, JournalSequence: p.sequence, ObservedAt: p.completed.UTC(),
+	confirmed := false
+	if p.approvalUID != "" && !p.approvalMissing {
+		current.authority = p.authority
+		approved, ok := proposeCPU(now, current, e)
+		confirmed = ok && approved == target
+	}
+	return &CPUReview{OriginalApprovalConfirmed: confirmed, SelectionSHA256: m.scope.digest, JournalSequence: p.sequence, ObservedAt: p.completed.UTC(),
 		ObservationSHA256: e.signal.ObservationSHA256, CurrentMillicores: e.signal.QuotaMillicores, CandidateMillicores: target}
 }

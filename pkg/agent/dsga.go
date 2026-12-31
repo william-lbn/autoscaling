@@ -218,6 +218,7 @@ func (r *Runner) runDSGA(ctx context.Context, logger *zap.Logger, updated util.C
 			qualifications = append(qualifications, source)
 		}
 		var runtimeRead owner.RuntimeSelectionReader
+		var approvals func(control.Uint64, string) runtimeselection.CPUCheck
 		var runtimeInitial *runtimeselection.Selection
 		if len(qualifications) == 0 && config.RuntimeSelectionNamespace != "" {
 			stage = "runtime_selection"
@@ -234,6 +235,7 @@ func (r *Runner) runDSGA(ctx context.Context, logger *zap.Logger, updated util.C
 				qualifications = append(qualifications, selected.Qualification)
 			}
 			runtimeRead = reader.Read
+			approvals = reader.CPUVerifier
 		}
 		stage = "pg_worker_new"
 		worker, err := session.NewProductionPGWorker(ownerCtx, compute.Config{BaseURL: config.GatewayURL, Instance: control.Instance{VMUID: identity.VMUID, ComputeInstanceID: identity.ComputeInstanceID, PGBootID: 0}, IssuerEpoch: session.Actor().Epoch, Timeout: time.Duration(config.ComputeTimeoutSeconds) * time.Second, Transport: credentials.ManagementTransport(), Token: credentials.Token, Pending: nil, AdmissionPending: nil, AdmissionClose: nil}, resources, r.global.kubeClient.CoreV1(), qualifications...)
@@ -335,7 +337,7 @@ func (r *Runner) runDSGA(ctx context.Context, logger *zap.Logger, updated util.C
 				}
 			}
 		}
-		return worker.Run(ownerCtx, owner.PGLoopOptions{CPUDemand: demand, CPUSamplingBudget: sampling, ObserveCPUDemand: observeDemand, RuntimeSelection: runtimeRead, EnableInFlightGrow: true, PollInterval: time.Duration(config.PollIntervalSeconds) * time.Second, Control: endpoint, Wake: updated.Recv(), Replay: nil, AdmissionReplay: nil, ResourceReplay: nil, PrepareReplay: nil, InitialAdmissionReplay: nil, VMReplay: nil, AbortReplay: nil, UnchangedAdmissionRecovery: nil, CapacityAdmissionRecovery: nil, ObserveAutomaticEvaluation: observeAutomaticEvaluation, Observe: func(tick owner.Tick) {
+		return worker.Run(ownerCtx, owner.PGLoopOptions{CPUDemand: demand, CPUSamplingBudget: sampling, ObserveCPUDemand: observeDemand, RuntimeSelection: runtimeRead, CPUApprovals: approvals, EnableInFlightGrow: true, PollInterval: time.Duration(config.PollIntervalSeconds) * time.Second, Control: endpoint, Wake: updated.Recv(), Replay: nil, AdmissionReplay: nil, ResourceReplay: nil, PrepareReplay: nil, InitialAdmissionReplay: nil, VMReplay: nil, AbortReplay: nil, UnchangedAdmissionRecovery: nil, CapacityAdmissionRecovery: nil, ObserveAutomaticEvaluation: observeAutomaticEvaluation, Observe: func(tick owner.Tick) {
 			diagnostic.observe(tickLog, tick)
 			if tick.CPUReview != nil {
 				tickLog.Info("DSGA CPU selection review (not applied)", zap.Any("cpu_review", *tick.CPUReview))

@@ -9,6 +9,7 @@ import (
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/cpureader"
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
+	"github.com/neondatabase/autoscaling/pkg/dsga/runtimeselection"
 )
 
 // CPUDemandObservation is diagnostic evidence from one PG owner. It contains
@@ -33,6 +34,9 @@ type cpuScope struct {
 }
 
 type cpuPoint struct {
+	approvalUID     string
+	authority       runtimeselection.CPUAuthority
+	approvalMissing bool
 	// Already returned by the post-read Owner journal check. No extra
 	// VM GET, no client exposed to a downstream listener.
 	vm                 *vmv1.VirtualMachine
@@ -44,6 +48,7 @@ type cpuPoint struct {
 }
 
 type cpuMonitor struct {
+	approvals             func(control.Uint64, string) runtimeselection.CPUCheck
 	config                cpureader.DemandConfig
 	budget                *CPUSamplingBudget
 	turn                  *cpuSamplingTurn
@@ -73,7 +78,7 @@ func newCPUMonitor(o PGLoopOptions) (*cpuMonitor, error) {
 		time.Duration(c.MaximumSampleGapSeconds-c.SampleIntervalSeconds-2*c.MaximumReadSeconds)*time.Second < o.PollInterval {
 		return nil, fmt.Errorf("CPU observation requires an explicit runtime selection, sampling cadence and shared budget")
 	}
-	return &cpuMonitor{config: *c, observe: o.ObserveCPUDemand, budget: o.CPUSamplingBudget, poll: o.PollInterval,
+	return &cpuMonitor{config: *c, approvals: o.CPUApprovals, observe: o.ObserveCPUDemand, budget: o.CPUSamplingBudget, poll: o.PollInterval,
 		maxAge:   time.Duration(c.MaximumReadSeconds)*time.Second + o.PollInterval,
 		interval: time.Duration(c.SampleIntervalSeconds) * time.Second,
 		gap:      time.Duration(c.MaximumSampleGapSeconds) * time.Second}, nil
@@ -158,7 +163,7 @@ func originalCPUPoint(s *journal.Snapshot, scope cpuScope, actor journal.Owner) 
 	return state.Sequence, vm, true
 }
 
-func readCPUPoint(ctx context.Context, session *Session, reader *cpureader.Reader, scope cpuScope) cpuPoint {
+func readCPUPoint(ctx context.Context, session *Session, reader *cpureader.Reader, scope cpuScope, verify runtimeselection.CPUCheck) cpuPoint {
 	point := cpuPoint{scope: scope, started: time.Now()}
 	before, err := session.checkSnapshot(ctx)
 	if err != nil {
@@ -171,6 +176,15 @@ func readCPUPoint(ctx context.Context, session *Session, reader *cpureader.Reade
 	sample, err := reader.ObserveUsage(ctx, session.binding, scope.instance.ComputeInstanceID)
 	if err != nil {
 		return point
+	}
+	// No synchronous network I/O on the admission renewal path. Keep all
+	// additional reads within the same optional sampling slot and deadline.
+	if verify != nil {
+		point.authority, point.approvalUID, err = verify(ctx)
+		if err != nil || !point.authority.Active || point.approvalUID == "" {
+			point.approvalMissing = true
+			return point
+		}
 	}
 	after, err := session.checkSnapshot(ctx)
 	if err != nil || ctx.Err() != nil {
@@ -197,6 +211,11 @@ func (m *cpuMonitor) report(p cpuPoint, signal *cpureader.DemandSignal, reason s
 
 func (m *cpuMonitor) accept(p cpuPoint, now time.Time) *cpuProposalEvidence {
 	prior := m.previous
+	if p.approvalMissing || prior != nil && prior.approvalUID != p.approvalUID {
+		m.invalidate()
+		m.report(p, nil, "cpu_approval_unavailable_or_changed")
+		return nil
+	}
 	if p.sample == nil || p.started.IsZero() || !p.completed.After(p.started) || p.completed.After(now) ||
 		now.Sub(p.started) > m.maxAge || p.completed.Sub(p.started) > time.Duration(m.config.MaximumReadSeconds)*time.Second {
 		m.invalidate()
@@ -309,7 +328,16 @@ func (m *cpuMonitor) tick(ctx context.Context, worker *PGWorker, eligible bool) 
 	if now.Before(m.next) || ctx.Err() != nil {
 		return nil
 	}
-	m.start(ctx, worker.session, worker.migrationSources.runner, scope)
+	if worker.appliedCPU == nil || m.approvals == nil {
+		m.start(ctx, worker.session, worker.migrationSources.runner, scope)
+		return nil
+	}
+	verify := m.approvals(scope.generation, scope.digest)
+	if verify == nil {
+		m.invalidate()
+		return nil
+	}
+	m.startChecked(ctx, worker.session, worker.migrationSources.runner, scope, verify)
 	return nil
 }
 
@@ -317,6 +345,10 @@ func (m *cpuMonitor) tick(ctx context.Context, worker *PGWorker, eligible bool) 
 // breaks the window. Rechecking its position costs no API request, and the
 // ordinary per-instance interval still applies after every attempted read.
 func (m *cpuMonitor) start(ctx context.Context, session *Session, reader *cpureader.Reader, scope cpuScope) {
+	m.startChecked(ctx, session, reader, scope, nil)
+}
+
+func (m *cpuMonitor) startChecked(ctx context.Context, session *Session, reader *cpureader.Reader, scope cpuScope, verify runtimeselection.CPUCheck) {
 	if m.turn == nil {
 		m.turn = &cpuSamplingTurn{}
 	}
@@ -337,13 +369,13 @@ func (m *cpuMonitor) start(ctx context.Context, session *Session, reader *cpurea
 	m.pending, m.cancel, m.invalidated = results, cancel, false
 	go func() {
 		// 发布结果前归还占位，确保 stop 在取消后等到本次归还。
-		results <- collectCPUPoint(read, release, session, reader, scope)
+		results <- collectCPUPoint(read, release, session, reader, scope, verify)
 	}()
 }
 
-func collectCPUPoint(ctx context.Context, release func(), session *Session, reader *cpureader.Reader, scope cpuScope) cpuPoint {
+func collectCPUPoint(ctx context.Context, release func(), session *Session, reader *cpureader.Reader, scope cpuScope, verify runtimeselection.CPUCheck) cpuPoint {
 	defer release()
-	p := readCPUPoint(ctx, session, reader, scope)
+	p := readCPUPoint(ctx, session, reader, scope, verify)
 	p.completed = time.Now()
 	if ctx.Err() != nil {
 		p.sample = nil
