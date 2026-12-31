@@ -244,7 +244,9 @@ func (s *arrayNativeServices) populateAuthorityLocked(ctx context.Context, state
 	return found.Command.Request.ContextSHA256()
 }
 
-func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedState, r *record, b *arrayGuardBinding, q arrayRegistryWireRequest, raw []byte, peer *unix.Ucred, pidfd, procfd int) error {
+func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedState, r *record, b *arrayGuardBinding, q arrayRegistryWireRequest, raw []byte, peer *unix.Ucred, pidfd, procfd int) (failure error) {
+	point := arrayPointIdentity
+	defer func() { failure = atArrayPoint(point, failure) }()
 	o := b.original
 	if err := o.matchesCurrent(q); err != nil {
 		return err
@@ -253,6 +255,7 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 		return errors.Join(ErrUnknown, fmt.Errorf("array generation is retiring or unknown"))
 	}
 	// 即使backend继承同地址，也核其真实map_files四inode；不把同UID或地址当backing。
+	point = arrayPointMapping
 	files, ids, e := arrayRegistryOpenMappings(procfd, pidfd, q)
 	if e != nil {
 		return e
@@ -263,6 +266,7 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 	if ids != o.current.identities {
 		return errors.Join(ErrUnknown, fmt.Errorf("array peer no longer maps registered original four inodes"))
 	}
+	point = arrayPointAuthority
 	contextSHA, e := s.populateAuthorityLocked(ctx, state, r, b, q, peer)
 	if e != nil {
 		return e
@@ -270,6 +274,7 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 	if contextSHA == "" {
 		contextSHA = physicalDigest(raw)
 	}
+	point = arrayPointTopology
 	topology, e := s.guard.normalSplitLocked(ctx, s.split, normalSplitObserve, state)
 	if e != nil {
 		return e
@@ -279,6 +284,7 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 	}
 	p := o.pending.Source.Policy
 	a := topology.Current.Arrays
+	point = arrayPointSystem
 	system, e := splitReadNode(systemCgroup)
 	if e != nil {
 		return e
@@ -309,6 +315,7 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 	}
 	key := physicalDigest(raw)
 	expected := arrayRPCIntent{ProtocolVersion: 1, Scope: "original-four-array-rpc-v1", Birth: o.birthRef, RegistrationNonce: hex.EncodeToString(o.current.nonce[:]), RequestHex: hex.EncodeToString(raw), RequestSHA256: key, ResourceFloor: r.Floor}
+	point = arrayPointJournal
 	if _, yes, e := state.readPhysicalFile(arrayRPCName(key, "pending")); e != nil {
 		return e
 	} else if yes {
@@ -364,6 +371,7 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 	if e != nil {
 		return e
 	}
+	point = arrayPointIntent
 	if e = state.createPhysicalFile(arrayRPCName(key, "pending"), intentRaw); e != nil {
 		return errors.Join(ErrUnknown, e)
 	}
@@ -387,6 +395,7 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 	if chunk == 0 {
 		return errors.Join(ErrUnknown, fmt.Errorf("original helper AS has no array span"))
 	}
+	point = arrayPointHelper
 	complete := arrayRPCComplete{ProtocolVersion: expected.ProtocolVersion, IntentSHA256: physicalDigest(intentRaw)}
 	for offset, left := q.Offset, q.Bytes; left > 0; {
 		length := left
@@ -407,6 +416,7 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 		offset += length
 		left -= length
 	}
+	point = arrayPointHugeAfter
 	if base.huge() {
 		observation, provider, e := s.hugeArrayRPCObservation(r, limits, uint64(base.ArrayPageBytes))
 		if e != nil || provider.PolicySHA256 != expected.HugeAdmission.PolicySHA256 || provider.PostgresGID != expected.HugeAdmission.PostgresGID ||
@@ -415,6 +425,7 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 		}
 		complete.HugeAfter = observation
 	}
+	point = arrayPointCompletion
 	doneRaw, e := json.Marshal(complete)
 	if e != nil {
 		return e
@@ -422,12 +433,14 @@ func (s *arrayNativeServices) populateLocked(ctx context.Context, state *lockedS
 	if e = state.createPhysicalFile(arrayRPCName(key, "complete"), doneRaw); e != nil {
 		return errors.Join(ErrUnknown, e)
 	}
+	point = arrayPointConfirm
 	if e = b.rpc.confirm(state, key); e != nil {
 		return e
 	}
 	if q.keyZero() {
 		o.current.startup[q.Array] = true
 	}
+	point = arrayPointPinFinal
 	return arrayRegistryPIDFDAlive(pidfd)
 }
 

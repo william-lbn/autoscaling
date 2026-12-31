@@ -85,7 +85,7 @@ type arrayRegistryPIDFDObservation struct {
 }
 
 func arrayRegistryPIDFDAlive(fd int) error {
-	_, e := arrayRegistryPIDFDAliveObservation(fd)
+	_, e := arrayRegistryPIDFDAliveBounded(fd)
 	return e
 }
 func arrayRegistryPIDFDAliveObservation(fd int) (arrayRegistryPIDFDObservation, error) {
@@ -117,21 +117,23 @@ func arrayRegistryPIDFDAliveObservation(fd int) (arrayRegistryPIDFDObservation, 
 // read is never evidence that the original task is alive.
 func arrayRegistryPIDFDAliveBounded(fd int) (arrayRegistryPIDFDObservation, error) {
 	var out arrayRegistryPIDFDObservation
-	interruptions := 0
-	for attempt := 0; attempt < 4; attempt++ {
+	for {
 		current, e := arrayRegistryPIDFDAliveObservation(fd)
-		interruptions += current.Interruptions
-		current.Attempts = attempt + 1
-		if !current.PollCalled {
-			current.Attempts = 0
-		}
-		current.Interruptions = interruptions
-		out = current
-		if e != unix.EINTR {
+		more := out.recordPoll(current, e)
+		if !more {
 			return out, e
 		}
 	}
-	return out, unix.EINTR
+}
+
+// Preserve the last kernel result and the totals for this descriptor. Never
+// restart on a reported event, an absent descriptor or an ambiguous failure.
+func (o *arrayRegistryPIDFDObservation) recordPoll(current arrayRegistryPIDFDObservation, err error) bool {
+	current.Attempts += o.Attempts
+	current.Interruptions += o.Interruptions
+	*o = current
+	return err == unix.EINTR && o.FDPresent && o.PollCalled && o.N <= 0 &&
+		o.Revents == 0 && o.Attempts < 4
 }
 func arrayRegistryDup(fd int) (int, error) {
 	if fd < 0 {
@@ -277,7 +279,7 @@ func arrayRegistryOpenMappings(procfd int, pidfd int, request arrayRegistryWireR
 		return [4]*os.File{}, [4]arrayPopulateFile{}, err
 	}
 	if err := arrayRegistryPIDFDAlive(pidfd); err != nil {
-		return cleanup(err)
+		return cleanup(atArrayPoint(arrayPointPinBefore, err))
 	}
 	maps, err := nativeTraceProcText(procfd, "maps")
 	if err != nil {
@@ -341,7 +343,7 @@ func arrayRegistryOpenMappings(procfd int, pidfd int, request arrayRegistryWireR
 		identities[i] = arrayPopulateFile{Device: control.Uint64(st.Dev), Inode: control.Uint64(st.Ino), FileBytes: control.Uint64(st.Size)}
 	}
 	if err := arrayRegistryPIDFDAlive(pidfd); err != nil {
-		return cleanup(err)
+		return cleanup(atArrayPoint(arrayPointPinAfter, err))
 	}
 	return files, identities, nil
 }

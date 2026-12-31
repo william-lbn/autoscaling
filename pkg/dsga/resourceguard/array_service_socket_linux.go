@@ -184,14 +184,7 @@ func (s *arrayNativeServices) serve(ctx context.Context, listener *net.UnixListe
 			}
 		} else {
 			if e := s.handleArrays(call, conn); e != nil {
-				var stage *arrayPopulateStageError
-				var errno syscall.Errno
-				code := uint32(0)
-				if errors.As(e, &stage) {
-					code = stage.stage
-				}
-				_ = errors.As(e, &errno)
-				fmt.Fprintf(os.Stderr, "DSGA_ARRAY_RPC_FAILURE stage=%d errno=%d\n", code, uint32(errno))
+				fmt.Fprintln(os.Stderr, arrayRPCFailureLine(e))
 			}
 		}
 		cancel()
@@ -339,4 +332,57 @@ func (s *arrayNativeServices) handleBirth(ctx context.Context, conn *net.UnixCon
 		}
 		return nil
 	})
+}
+
+// Stable, operator-only failure locations. Never include raw messages, task
+// identifiers or paths in the RPC log or change the response on the wire.
+type arrayFailurePoint uint8
+
+const (
+	arrayPointIdentity arrayFailurePoint = iota + 1
+	arrayPointMapping
+	arrayPointPinBefore
+	arrayPointPinAfter
+	arrayPointAuthority
+	arrayPointTopology
+	arrayPointSystem
+	arrayPointJournal
+	arrayPointIntent
+	arrayPointHelper
+	arrayPointHugeAfter
+	arrayPointCompletion
+	arrayPointConfirm
+	arrayPointPinFinal
+)
+
+type arrayPointError struct {
+	point arrayFailurePoint
+	cause error
+}
+
+func (e *arrayPointError) Error() string { return e.cause.Error() }
+func (e *arrayPointError) Unwrap() error { return e.cause }
+
+func atArrayPoint(point arrayFailurePoint, err error) error {
+	var inner *arrayPointError
+	if err == nil || errors.As(err, &inner) {
+		return err
+	}
+	return &arrayPointError{point: point, cause: err}
+}
+
+func arrayRPCFailureLine(e error) string {
+	var stage *arrayPopulateStageError
+	var errno syscall.Errno
+	var point *arrayPointError
+	var code uint32
+	if errors.As(e, &stage) {
+		code = stage.stage
+	}
+	_ = errors.As(e, &errno)
+	line := fmt.Sprintf("DSGA_ARRAY_RPC_FAILURE stage=%d errno=%d", code, uint32(errno))
+	if errors.As(e, &point) {
+		line += fmt.Sprintf(" point=%d", point.point)
+	}
+	return line
 }
