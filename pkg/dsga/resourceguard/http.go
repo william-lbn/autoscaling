@@ -335,6 +335,8 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/dsg/v1/resource/identity" && r.Method == http.MethodGet {
 		result, err = h.guard.InspectIdentity()
 	} else if r.URL.Path == "/dsg/v1/resource/process" && r.Method == http.MethodGet {
+		markRootRead(1)
+		defer markRootRead(-1)
 		ctx, cost := startRootRead(readCtx)
 		defer cost.report("process")
 		if stopRead(nil) {
@@ -344,6 +346,8 @@ func (h *resourceHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		cost.base = time.Since(cost.start)
 	} else if r.URL.Path == "/dsg/v1/resource/state" && r.Method == http.MethodGet {
 		var state View
+		markRootRead(1)
+		defer markRootRead(-1)
 		ctx, cost := startRootRead(readCtx)
 		defer cost.report("state")
 		if stopRead(nil) {

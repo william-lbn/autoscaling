@@ -126,12 +126,7 @@ func runtimeSource() (SourceConfig, []byte, error) {
 	if len(data) > 64*1024 {
 		return source, nil, fmt.Errorf("runtime resource source exceeds bound")
 	}
-	var d RuntimeDocument
-	if err := json.Unmarshal(data, &d); err != nil {
-		return source, nil, err
-	}
-	source, err = d.Source()
-	return source, data, err
+	return guestRuntime.decode(data)
 }
 
 func sealedRuntimeSource() (SourceConfig, error) {
