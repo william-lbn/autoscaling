@@ -30,6 +30,7 @@ type normalGuestResourceInstance struct {
 	cancel    context.CancelFunc
 	admission *normalAuthorityAdmission
 	done      chan struct{}
+	cpuDone   chan struct{}
 	mu        sync.Mutex
 	err       error
 	closeOnce sync.Once
@@ -157,6 +158,10 @@ func prepareNormalGuestResourceInstance(parent context.Context, g *Guard, source
 		case <-v.done:
 		}
 	}()
+	if source.CompactBoot == nil {
+		v.cpuDone = make(chan struct{})
+		go func() { defer close(v.cpuDone); v.serveCPUTopology(ctx) }()
+	}
 	success = true
 	return v, nil
 }
@@ -166,6 +171,9 @@ func (v *normalGuestResourceInstance) close() {
 	}
 	v.closeOnce.Do(func() {
 		v.cancel()
+		if v.cpuDone != nil {
+			<-v.cpuDone
+		}
 		if v.server != nil {
 			_ = v.server.Close()
 		}

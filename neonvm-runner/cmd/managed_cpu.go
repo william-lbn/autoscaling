@@ -54,7 +54,7 @@ type managedCPU struct {
 	persist   func(cpuIntent) error
 	authorize func(context.Context, runnercpu.Command, vmv1.MilliCPU) error
 	getGuest  func(context.Context) (vmv1.MilliCPU, int, error)
-	setGuest  func(vmv1.MilliCPU) (int, error)
+	setGuest  func(context.Context, runnercpu.Command, vmv1.MilliCPU) (int, error)
 }
 
 func (s *managedCPU) validateTarget(cpu vmv1.MilliCPU) error {
@@ -147,7 +147,7 @@ func (s *managedCPU) change(ctx context.Context, command api.VCPUChange) (int, e
 	if err := s.applyKernelLocked(); err != nil {
 		return http.StatusServiceUnavailable, err
 	}
-	if _, err := s.setGuest(command.VCPUs); err != nil {
+	if _, err := s.setGuest(ctx, *command.Managed, command.VCPUs); err != nil {
 		return http.StatusServiceUnavailable, errors.Join(errCPUUnconfirmed, err)
 	}
 	if _, err := s.observeLocked(); err != nil {

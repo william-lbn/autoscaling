@@ -106,6 +106,9 @@ func validateInitialBootLaunch(cmd *exec.Cmd, r *Runner, bootArgs []string) erro
 			counts[key]++
 		}
 		low := strings.ToLower(value)
+		if (strings.Contains(low, "dsga_cpu") || strings.Contains(low, "tech.neon.dsga.cpu.")) && counts[key] == 0 {
+			return fmt.Errorf("CPU chardev or port replacement forbidden")
+		}
 		if flag == "-chardev" {
 			if strings.Contains(low, "mux=on") || strings.Contains(low, "dsga_boot") && counts[key] == 0 {
 				return fmt.Errorf("boot chardev replacement or monitor mux forbidden")

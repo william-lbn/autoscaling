@@ -61,7 +61,11 @@ func newInitialLifecycle(r *Runner, c *InitialBootstrapConfig) (initialLifecycle
 	return &linuxInitialLifecycle{r: r, q: q, config: InitialBootstrapConfig{RuntimeJSON: append([]byte(nil), c.RuntimeJSON...), OriginalBaseBytes: c.OriginalBaseBytes}}, nil
 }
 func (l *linuxInitialLifecycle) arguments() []string {
-	return []string{"-chardev", "socket,id=dsga_boot,path=" + filepath.Join(l.r.engine.dir, initialBootSocketName) + ",server=on,wait=off", "-device", "virtio-serial-pci,id=dsga_boot_bus", "-device", "virtserialport,bus=dsga_boot_bus.0,chardev=dsga_boot,name=" + initialBootPortName}
+	args := []string{"-chardev", "socket,id=dsga_boot,path=" + filepath.Join(l.r.engine.dir, initialBootSocketName) + ",server=on,wait=off", "-device", "virtio-serial-pci,id=dsga_boot_bus", "-device", "virtserialport,bus=dsga_boot_bus.0,chardev=dsga_boot,name=" + initialBootPortName}
+	if l.r.birth.InitialMode != nil && !l.r.birth.InitialMode.FixedMemory {
+		args = append(args, cpuPortArgs(l.r.engine.dir)...)
+	}
+	return args
 }
 func (l *linuxInitialLifecycle) freeze(ctx context.Context, cmd *exec.Cmd) error {
 	if err := l.verifyHostBackingLaunch(ctx, cmd); err != nil {

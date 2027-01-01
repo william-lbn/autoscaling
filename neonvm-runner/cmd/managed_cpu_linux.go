@@ -553,7 +553,18 @@ func initializeManagedCPU(spec *vmv1.VirtualMachineSpec, runner *vmguard.Runner)
 		return nil, nil, err
 	}
 	state := &managedCPU{kernel: group, intent: intent, persist: journal.save, authorize: authority.authorize, verifyCommitment: authority.observe,
-		getGuest: getNeonvmDaemonCPUContext, setGuest: setNeonvmDaemonCPU}
+		getGuest: getNeonvmDaemonCPUContext,
+		setGuest: func(ctx context.Context, command runnercpu.Command, cpu vmv1.MilliCPU) (int, error) {
+			if intent.MaximumVCPUs == 1 {
+				// A quota-only change cannot require CPU hotplug. observeLocked
+				// still verifies the original kernel and Guest independently.
+				return 200, nil
+			}
+			if err := runner.SetOriginalCPUTopology(ctx, command, intent.MinimumMillicores, intent.MaximumMillicores, uint32(cpu)); err != nil {
+				return 503, err
+			}
+			return 200, nil
+		}}
 	if previous != nil {
 		if previous.ProtocolVersion != intent.ProtocolVersion || previous.Identity != intent.Identity ||
 			previous.MinimumMillicores != intent.MinimumMillicores || previous.MaximumMillicores != intent.MaximumMillicores || previous.CommittedMillicores != intent.CommittedMillicores || previous.MaximumVCPUs != intent.MaximumVCPUs ||

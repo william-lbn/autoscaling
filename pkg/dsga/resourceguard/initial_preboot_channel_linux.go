@@ -207,6 +207,9 @@ func initialGuestReadSys(fd int, name string, limit int) (string, error) {
 // 这只跳过不相关口，不选设备/不发许可；所有未选中FD在返回前关闭。
 // 已选目标的dev/name二次复核仍直接使用原strict reader，不能借此忽略漂移。
 func initialGuestSelectPortName(port int) (bool, error) {
+	return selectGuestPort(port, initialGuestPortName)
+}
+func selectGuestPort(port int, expected string) (bool, error) {
 	name, err := initialGuestReadSys(port, "name", 128)
 	if err != nil {
 		unix.Close(port)
@@ -215,7 +218,7 @@ func initialGuestSelectPortName(port int) (bool, error) {
 		}
 		return false, err
 	}
-	if name != initialGuestPortName {
+	if name != expected {
 		unix.Close(port)
 		return false, nil
 	}
@@ -223,6 +226,12 @@ func initialGuestSelectPortName(port int) (bool, error) {
 }
 
 func openInitialGuestPort(ctx context.Context) (*initialGuestStream, error) {
+	return openFixedGuestPort(ctx, initialGuestPortName)
+}
+func openFixedGuestPort(ctx context.Context, expected string) (*initialGuestStream, error) {
+	if expected != initialGuestPortName && expected != bootprotocol.CPUTopologyPort {
+		return nil, fmt.Errorf("unknown resource port")
+	}
 	fd, e := unix.Open("/sys/class/virtio-ports", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if e == unix.ENOENT {
 		return nil, errInitialGuestPortPending
@@ -259,7 +268,7 @@ func openInitialGuestPort(ctx context.Context) (*initialGuestStream, error) {
 		if err != nil {
 			return nil, err
 		}
-		matches, err := initialGuestSelectPortName(port)
+		matches, err := selectGuestPort(port, expected)
 		if err != nil {
 			return nil, err
 		}
@@ -294,7 +303,7 @@ func openInitialGuestPort(ctx context.Context) (*initialGuestStream, error) {
 	}
 	again, err := initialGuestReadSys(selected, "dev", 32)
 	name, ne := initialGuestReadSys(selected, "name", 128)
-	if err != nil || ne != nil || again != number || name != initialGuestPortName {
+	if err != nil || ne != nil || again != number || name != expected {
 		unix.Close(device)
 		return nil, fmt.Errorf("original virtio sysfs identity changed during open")
 	}

@@ -68,7 +68,7 @@ func managedCPUFixture() (*managedCPU, *fakeCPUGroup, *vmv1.MilliCPU) {
 		MaximumMillicores: 2000, CommittedMillicores: 2000, MaximumVCPUs: 2, CgroupDevice: 1, CgroupInode: 2, Generation: 1, TargetMillicores: 500},
 		persist: func(cpuIntent) error { return nil }, authorize: func(context.Context, runnercpu.Command, vmv1.MilliCPU) error { return nil },
 		getGuest: func(context.Context) (vmv1.MilliCPU, int, error) { return online, http.StatusOK, nil },
-		setGuest: func(cpu vmv1.MilliCPU) (int, error) {
+		setGuest: func(_ context.Context, _ runnercpu.Command, cpu vmv1.MilliCPU) (int, error) {
 			online = vmv1.MilliCPU(cpu.RoundedUp() * 1000)
 			return http.StatusOK, nil
 		}}
@@ -114,7 +114,9 @@ func TestManagedCPUUnknownPrefixRetainsOriginalAndCanResume(t *testing.T) {
 			case "readback-lost":
 				group.readFailAfterWrite = true
 			case "guest-partial":
-				state.setGuest = func(vmv1.MilliCPU) (int, error) { return 503, errors.New("Guest change may be partial") }
+				state.setGuest = func(context.Context, runnercpu.Command, vmv1.MilliCPU) (int, error) {
+					return 503, errors.New("Guest change may be partial")
+				}
 			}
 			_, err := state.change(context.Background(), cpuCommand(2, 1500))
 			if !errors.Is(err, errCPUUnconfirmed) || !state.intent.Pending || state.intent.Generation != 2 {
@@ -129,7 +131,10 @@ func TestManagedCPUUnknownPrefixRetainsOriginalAndCanResume(t *testing.T) {
 			if err != nil || !value.Managed.Pending {
 				t.Fatal("partial topology or old quota became complete", err)
 			}
-			state.setGuest = func(cpu vmv1.MilliCPU) (int, error) { *online = vmv1.MilliCPU(cpu.RoundedUp() * 1000); return 200, nil }
+			state.setGuest = func(_ context.Context, _ runnercpu.Command, cpu vmv1.MilliCPU) (int, error) {
+				*online = vmv1.MilliCPU(cpu.RoundedUp() * 1000)
+				return 200, nil
+			}
 			if _, err = state.change(context.Background(), cpuCommand(2, 1500)); err != nil {
 				t.Fatal("same original retry failed:", err)
 			}

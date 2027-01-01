@@ -105,7 +105,12 @@ func (s *lockedState) load() (*record, error) {
 	return &r, nil
 }
 
-func (s *lockedState) save(r *record) error {
+func (s *lockedState) save(r *record) error { return s.saveJournal("state.json", r) }
+
+func (s *lockedState) saveJournal(dst string, r any) error {
+	if dst != "state.json" && dst != "cpu-topology.json" {
+		return fmt.Errorf("unrecognized resource journal")
+	}
 	data, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -136,7 +141,7 @@ func (s *lockedState) save(r *record) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	if err = unix.Renameat(dirfd, name, dirfd, "state.json"); err != nil {
+	if err = unix.Renameat(dirfd, name, dirfd, dst); err != nil {
 		return err
 	}
 	// rename原子性不等于掉电持久性；必须将父目录也fsync。fsync失败保留未知，
