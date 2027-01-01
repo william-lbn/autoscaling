@@ -117,6 +117,9 @@ func (v *normalGuestResourceInstance) serveCPUTopology(ctx context.Context) {
 		return
 	}
 	defer port.close()
+	changes := make(chan int64, 1)
+	go watchGuestActivity(ctx, changes, v.guard.config.SystemCgroup)
+	defer close(changes)
 	for ctx.Err() == nil {
 		frame, cancel, e := beginCPUFrame(ctx, port)
 		if e != nil {
@@ -134,6 +137,9 @@ func (v *normalGuestResourceInstance) serveCPUTopology(ctx context.Context) {
 			}
 		}
 		cancel()
+		if e == nil {
+			notifyGuestActivity(changes, req.Topology.Command.Generation)
+		}
 		if e != nil && ctx.Err() == nil {
 			log.Printf("original CPU topology not confirmed: %v", e)
 		}
