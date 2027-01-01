@@ -40,6 +40,7 @@ type linuxInitialLifecycle struct {
 	source          *initialBootSource
 	process         *initialBootProcess
 	ready           *InitialBootstrapPublication
+	verifiedStages  initialStageWitness
 	hostBacking     *hostBackingLaunch
 	memoryOrigin    *normalMemoryHostOriginSource
 	hostOrigin      *hostBackingHostOriginSource
@@ -519,15 +520,17 @@ func (l *linuxInitialLifecycle) gateLocked(s *lockedState) error {
 	if e := l.portableBirthGateLocked(s); e != nil {
 		return e
 	}
-	entries, e := initialBootRead(s)
-	if e != nil {
-		return e
+	// Fixed and resize-capable boots both retain an immutable stage journal.
+	// Keep process, QMP and all mutable witnesses on their original paths.
+	n := len(initialBootStages)
+	if ready.Compact != nil {
+		n = 2
+	}
+	if err := l.verifiedStages.confirm(s, n, ready.CompletedEntryJSON); err != nil {
+		return err
 	}
 	if ready.Compact != nil {
-		return l.compactGateLocked(s, ready, entries)
-	}
-	if len(entries) != len(initialBootStages) || !bytes.Equal(initialBootCanonical(entries[len(entries)-1]), ready.CompletedEntryJSON) {
-		return fmt.Errorf("current original initial completion WAL changed")
+		return l.compactGateLocked(s, ready)
 	}
 	if err := validateInitialLifecyclePublication(l.r.birth, l.r.engine.binding, *ready); err != nil {
 		return err

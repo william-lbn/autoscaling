@@ -101,10 +101,7 @@ func (p InitialBootstrapPublication) MatchCompactHost(birth Birth, ref budget.Ob
 	return nil
 }
 
-func (l *linuxInitialLifecycle) compactGateLocked(state *lockedState, proof *InitialBootstrapPublication, entries []initialBootEntry) error {
-	if len(entries) != 2 || !bytes.Equal(initialBootCanonical(entries[1]), proof.CompletedEntryJSON) {
-		return fmt.Errorf("original compact Host witness changed")
-	}
+func (l *linuxInitialLifecycle) compactGateLocked(state *lockedState, proof *InitialBootstrapPublication) error {
 	for _, witness := range []struct {
 		name string
 		raw  []byte

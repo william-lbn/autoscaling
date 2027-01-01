@@ -58,22 +58,22 @@ func initialBootFile(i int) string      { return fmt.Sprintf("initial-boot-v2-%0
 
 // reader/append只接受持有原Runner flock的lockedState；所有阶段是非授权原文。
 // 链可描述已发生事实，但缺少真实consumer时不能用complete日志开启旧协议。
-func initialBootRead(s *lockedState) ([]initialBootEntry, error) {
+func checkInitialStageNames(s *lockedState) error {
 	if s == nil || s.dir == nil {
-		return nil, fmt.Errorf("original locked state missing")
+		return fmt.Errorf("original locked state missing")
 	}
 	fd, e := unix.Openat(int(s.dir.Fd()), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if e != nil {
-		return nil, e
+		return e
 	}
 	f := os.NewFile(uintptr(fd), "initial-stage-directory")
 	names, e := f.Readdirnames(2049)
 	f.Close()
 	if e != nil && e != io.EOF {
-		return nil, e
+		return e
 	}
 	if len(names) > 2048 {
-		return nil, fmt.Errorf("original state directory exceeds scan bound")
+		return fmt.Errorf("original state directory exceeds scan bound")
 	}
 	known := map[string]bool{}
 	for i := range initialBootStages {
@@ -81,8 +81,15 @@ func initialBootRead(s *lockedState) ([]initialBootEntry, error) {
 	}
 	for _, n := range names {
 		if strings.HasPrefix(n, "initial-boot-v2-") && !known[n] {
-			return nil, fmt.Errorf("unknown initial stage file")
+			return fmt.Errorf("unknown initial stage file")
 		}
+	}
+	return nil
+}
+
+func initialBootRead(s *lockedState) ([]initialBootEntry, error) {
+	if err := checkInitialStageNames(s); err != nil {
+		return nil, err
 	}
 	var entries []initialBootEntry
 	gap := false
