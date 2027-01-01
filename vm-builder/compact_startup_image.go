@@ -24,14 +24,37 @@ func compactStartupScript(original string, service bool) string {
 	return strings.Replace(result, "/neonvm/bin/dsga-resource-guard runtime-compute-id", "compact_guard_check identity runtime-compute-id", 1)
 }
 
+// The clock identity and writable leaves belong to the managed service ABI.
+// Compose the optional short-check gate after rendering this shared launcher.
+func controllerStartupScript(original string, service bool, controls uint32, compact bool) (string, error) {
+	if controls != 1 && controls != 2 {
+		return "", fmt.Errorf("unknown system service controls")
+	}
+	result := original
+	if service && controls == 2 {
+		var err error
+		result, err = managedClockLaunch(original)
+		if err != nil {
+			return "", err
+		}
+	}
+	if compact {
+		result = compactStartupScript(result, service)
+	}
+	return result, nil
+}
+
 // Called before inventory sealing in the isolated disk assembly. Each file
 // accepts its original bytes or this build's complete result for a restart.
-func prepareCompactStartup(root string, plan normalBuildPlan, controls uint32) error {
-	if plan.ExecutionModel != resourceguard.TrustedControllerExecutionModel {
+func prepareControllerStartup(root string, plan normalBuildPlan, controls uint32, compact bool) error {
+	if compact && plan.ExecutionModel != resourceguard.TrustedControllerExecutionModel {
 		return fmt.Errorf("Compact startup requires trusted-controller startup")
 	}
-	if controls != 1 && controls != 2 {
-		return fmt.Errorf("unknown system service controls")
+	if err := prepareManagedServiceRuntime(root, plan, controls, 0); err != nil {
+		return err
+	}
+	if !compact && (controls != 2 || plan.ExecutionModel != resourceguard.TrustedControllerExecutionModel) {
+		return nil
 	}
 	for _, file := range []struct {
 		name     string
@@ -41,6 +64,9 @@ func prepareCompactStartup(root string, plan normalBuildPlan, controls uint32) e
 		{"/neonvm/bin/dsga-resource-service", scriptTrustedControllerResourceService, true},
 		{"/neonvm/bin/vmstart", normalTrustedComputeScript(plan), false},
 	} {
+		if !compact && !file.service {
+			continue
+		}
 		existing, err := normalStockAssetReadFile(root, file.name, 64<<10, true)
 		if err != nil {
 			return err
@@ -52,30 +78,27 @@ func prepareCompactStartup(root string, plan normalBuildPlan, controls uint32) e
 		}
 		stat, ok := st.Sys().(*syscall.Stat_t)
 		if !ok || stat.Uid != 0 || stat.Gid != 0 || stat.Nlink != 1 || st.Mode().Perm() != 0755 {
-			return fmt.Errorf("Compact startup launcher identity differs: %s", file.name)
+			return fmt.Errorf("Controller startup launcher identity differs: %s", file.name)
 		}
-		want := compactStartupScript(file.original, file.service)
-		if file.service && controls == 2 {
-			want, err = managedClockLaunch(want)
-			if err != nil {
-				return err
-			}
+		want, err := controllerStartupScript(file.original, file.service, controls, compact)
+		if err != nil {
+			return err
 		}
 		if string(existing.raw) == want {
 			continue
 		}
 		if string(existing.raw) != file.original {
-			return fmt.Errorf("Compact startup launcher source differs: %s", file.name)
+			return fmt.Errorf("Controller startup launcher source differs: %s", file.name)
 		}
-		if err := writeCompactStartup(path, want); err != nil {
+		if err := writeControllerStartup(path, want); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func writeCompactStartup(path, script string) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".compact-launcher-")
+func writeControllerStartup(path, script string) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".controller-launcher-")
 	if err != nil {
 		return err
 	}

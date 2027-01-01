@@ -59,8 +59,8 @@ func managedClockLaunch(service string) (string, error) {
 		return "", fmt.Errorf("invalid managed clock identity or directory plan")
 	}
 	const entry = " clock) exec /neonvm/bin/chronyd -n -f /neonvm/config/chrony.conf -l /var/log/chrony/chrony.log ;;"
-	const checked = "compact_guard_check \"$1\" check-system-service"
-	if strings.Count(service, entry) != 1 || strings.Count(service, checked) != 1 || strings.Index(service, checked) > strings.Index(service, entry) {
+	const checked = `/neonvm/bin/dsga-resource-guard check-system-service "$1"`
+	if service != scriptTrustedControllerResourceService || strings.Count(service, entry) != 1 || strings.Count(service, checked) != 1 || strings.Index(service, checked) > strings.Index(service, entry) {
 		return "", fmt.Errorf("managed clock requires the original guarded launcher")
 	}
 	// /run is replaced at boot. Only these exact leaves are writable by

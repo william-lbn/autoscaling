@@ -49,7 +49,7 @@ func TestCompactStartupOriginalLaunchers(t *testing.T) {
 		}
 	}
 	for attempt := 0; attempt < 2; attempt++ {
-		if err := prepareCompactStartup(root, plan, 2); err != nil {
+		if err := prepareControllerStartup(root, plan, 2, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -66,7 +66,7 @@ func TestCompactStartupOriginalLaunchers(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "vmstart"), []byte("changed"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareCompactStartup(root, plan, 2); err == nil {
+	if err := prepareControllerStartup(root, plan, 2, true); err == nil {
 		t.Fatal("accepted different launcher")
 	}
 }

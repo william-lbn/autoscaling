@@ -308,13 +308,9 @@ func main() {
 					log.Fatal(err)
 				}
 			}
-			if e := prepareManagedServiceRuntime(*normalManifestRoot, plan, uint32(*normalOrdinaryControls), 0); e != nil {
+			compact := resourceguard.IsCompactKernelProfile(*normalPhysicalKernelProfile)
+			if e := prepareControllerStartup(*normalManifestRoot, plan, uint32(*normalOrdinaryControls), compact); e != nil {
 				log.Fatal(e)
-			}
-			if resourceguard.IsCompactKernelProfile(*normalPhysicalKernelProfile) {
-				if e := prepareCompactStartup(*normalManifestRoot, plan, uint32(*normalOrdinaryControls)); e != nil {
-					log.Fatal(e)
-				}
 			}
 			if *normalOrdinaryControls == 2 {
 				if _, e := prepareNormalSystemStockUdevAssets(*normalManifestRoot, packageLock, plan.ComputeUID, plan.ComputeGID, 2); e != nil {
