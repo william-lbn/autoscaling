@@ -426,11 +426,12 @@ func (m *cpuMonitor) startChecked(ctx context.Context, session *Session, reader 
 			results <- (cpuPoint{scope: scope, completed: time.Now()}).failed("start", err)
 			return
 		}
+		collector := cpuSurplusRead(read)
 		if !retain {
-			results <- collectCPUPoint(read, release, session, reader, scope, verify)
+			results <- collectCPUPoint(collector, release, session, reader, scope, verify)
 			return
 		}
-		p := readCPUPoint(read, session, reader, scope, verify)
+		p := readCPUPoint(collector, session, reader, scope, verify)
 		p.completed = time.Now()
 		if read.Err() != nil || p.sample == nil {
 			if p.sample != nil {

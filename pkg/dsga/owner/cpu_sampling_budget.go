@@ -105,20 +105,86 @@ func (b *CPUSamplingBudget) Wait(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if permit.budget != b || permit.lifetime == nil || !b.gate.TryLock() {
+	if permit.budget != b || permit.lifetime == nil {
 		return errCPUSamplingBusy
+	}
+	if async, _ := ctx.Value(cpuSurplusReadKey{}).(bool); async {
+		return b.awaitSurplus(ctx, permit)
+	}
+	// The serial Owner and the application of a change must never wait here.
+	_, err := b.debitSurplus(ctx, permit)
+	return err
+}
+
+// Only the goroutine collecting read-only evidence uses this child context.
+// The parent permit, in particular the one retained for a possible action,
+// remains fail-fast. A marker alone cannot create or extend a permit.
+type cpuSurplusReadKey struct{}
+
+func cpuSurplusRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, cpuSurplusReadKey{}, true)
+}
+
+// debitSurplus makes one decision at the instant of the debit. A positive
+// delay is a hint, not a reservation. Never hold the gate across a timer,
+// an HTTP request or a business wait.
+func (b *CPUSamplingBudget) debitSurplus(ctx context.Context, permit cpuSamplingPermit) (time.Duration, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if err := permit.lifetime.Err(); err != nil {
+		return 0, err
+	}
+	if !b.gate.TryLock() {
+		return b.replenishDelay(1), errCPUSamplingBusy
 	}
 	defer b.gate.Unlock()
-	// A detached child must not outlive its original slot. Never queue, sleep
-	// or reserve future tokens. Compare and debit under one lock at one time.
-	if err := permit.lifetime.Err(); err != nil {
-		return err
-	}
 	now := time.Now()
-	if b.work.TokensAt(now) < float64(b.config.BusinessReserveTokens)+1 || !b.work.AllowN(now, 1) {
+	need := float64(b.config.BusinessReserveTokens) + 1 - b.work.TokensAt(now)
+	if need > 0 {
+		return b.replenishDelay(need), errCPUSamplingBusy
+	}
+	if !b.work.AllowN(now, 1) {
+		return 0, errCPUSamplingBusy
+	}
+	return 0, nil
+}
+
+// Wait only before issuing this GET. Business traffic can use all newly
+// available tokens first, so re-evaluate against the live balance. There
+// is no second bucket, request retry, extra goroutine or new deadline.
+func (b *CPUSamplingBudget) awaitSurplus(ctx context.Context, permit cpuSamplingPermit) error {
+	end, ok := ctx.Deadline()
+	expires, bounded := permit.lifetime.Deadline()
+	if !ok || !bounded {
 		return errCPUSamplingBusy
 	}
-	return nil
+	if expires.Before(end) {
+		end = expires
+	}
+	var timer *time.Timer
+	for {
+		if !time.Now().Before(end) {
+			return context.DeadlineExceeded
+		}
+		delay, err := b.debitSurplus(ctx, permit)
+		if err != errCPUSamplingBusy || delay <= 0 || delay >= time.Until(end) {
+			return err
+		}
+		if timer == nil {
+			timer = time.NewTimer(delay)
+			defer timer.Stop()
+		} else {
+			timer.Reset(delay)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-permit.lifetime.Done():
+			return permit.lifetime.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 // A turn records only a place in line. There is no queued operation, network
@@ -245,6 +311,10 @@ func (b *CPUSamplingBudget) sampleStartDelay(now time.Time, approved bool) time.
 	}
 	target := min(float64(b.work.Burst()), float64(b.config.BusinessReserveTokens)+float64(reads))
 	short := target - b.work.TokensAt(now)
+	return b.replenishDelay(short)
+}
+
+func (b *CPUSamplingBudget) replenishDelay(short float64) time.Duration {
 	if short <= 0 {
 		return 0
 	}
@@ -256,7 +326,7 @@ func (b *CPUSamplingBudget) sampleStartDelay(now time.Time, approved bool) time.
 }
 
 // Only the asynchronous collector schedules a start. Never reserve future
-// tokens, wait inside an API call, retry a partial read or extend the slot.
+// tokens, retry a partial read or extend the slot.
 func (b *CPUSamplingBudget) beginSample(ctx context.Context, approved bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
