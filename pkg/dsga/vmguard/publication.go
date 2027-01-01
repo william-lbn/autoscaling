@@ -298,6 +298,10 @@ func ReadReceipt(ctx context.Context, client coreclient.CoreV1Interface, binding
 }
 
 func (r *Runner) publish(ctx context.Context) error {
+	return r.publishForTick(ctx, nil)
+}
+
+func (r *Runner) publishForTick(ctx context.Context, steady *steadySample) error {
 	return r.engine.withRecord(ctx, func(state *record, s *lockedState) error {
 		if state.Last != nil && state.LastPublished == nil {
 			raw, err := json.Marshal(state.Last)
@@ -347,6 +351,9 @@ func (r *Runner) publish(ctx context.Context) error {
 			return fmt.Errorf("Runner published state is malformed or newer than local durable state")
 		}
 		if cm.Data[ClaimKey] == string(raw) {
+			if steady != nil && steady.source.claimVersion == cm.ResourceVersion && steady.source.sequence == state.Sequence && prior.converged {
+				steady.unchanged = true
+			}
 			return nil
 		}
 		cm.Data = map[string]string{ClaimKey: string(raw)}

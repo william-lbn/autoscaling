@@ -30,6 +30,8 @@ type nativeMemory interface {
 // 它不是公开票据：CommandSHA/JournalSHA相等只能绑定原文，不能认证预算来源。
 // 读回旧未知只需当前owner；缺少新派发资格仍允许提高floor并只读观察旧目标。
 type authorization struct {
+	// Scheduling hint only. Never authorizes reads, replay, or side effects.
+	settled       steadySource
 	Owner         journal.Owner
 	LeaseUID      string
 	Command       *Command
@@ -156,6 +158,13 @@ func (e *engine) advance(ctx context.Context) error {
 // idle is a scheduling hint for this dispatch only. It is never persisted
 // or used for authorization, identity, or command decisions.
 func (e *engine) advanceObserved(ctx context.Context, idle *bool) error {
+	return e.advanceForTick(ctx, idle, nil)
+}
+
+func (e *engine) advanceForTick(ctx context.Context, idle *bool, source *steadySource) error {
+	if source != nil {
+		*source = steadySource{}
+	}
 	if idle != nil {
 		*idle = false
 	}
@@ -190,6 +199,9 @@ func (e *engine) advanceObserved(ctx context.Context, idle *bool) error {
 		if a.Command == nil {
 			if idle != nil && a.Abort == nil && !a.Dispatch && a.ReplayNonce == "" && a.Denied == nil && (r.Last == nil || r.LastPublished != nil) {
 				*idle = true
+				if source != nil && a.settled.sequence == r.Sequence && a.settled.owner == r.Floor && a.settled.lease == r.LeaseUID {
+					*source = a.settled
+				}
 			}
 			return a.Denied
 		}

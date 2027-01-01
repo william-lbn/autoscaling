@@ -16,9 +16,14 @@ func (l *linuxInitialLifecycle) observationCPU() (uint32, time.Duration, bool) {
 		quota = l.source.CompactBoot.CPUMillicores
 	}
 	l.mu.Unlock()
+	t, ok := l.runnerCPU()
+	return quota, t, ok && quota != 0
+}
+
+func (*linuxInitialLifecycle) runnerCPU() (time.Duration, bool) {
 	var usage unix.Rusage
-	if quota == 0 || unix.Getrusage(unix.RUSAGE_SELF, &usage) != nil {
-		return 0, 0, false
+	if unix.Getrusage(unix.RUSAGE_SELF, &usage) != nil {
+		return 0, false
 	}
-	return quota, time.Duration(usage.Utime.Nano()) + time.Duration(usage.Stime.Nano()), true
+	return time.Duration(usage.Utime.Nano()) + time.Duration(usage.Stime.Nano()), true
 }

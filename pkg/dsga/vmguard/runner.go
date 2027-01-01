@@ -303,15 +303,39 @@ func (r *Runner) Tick(ctx context.Context) error {
 }
 
 func (r *Runner) tickObserved(ctx context.Context, pace *publicationPace) error {
+	return r.periodicTick(ctx, pace, nil)
+}
+
+func (r *Runner) periodicTick(ctx context.Context, pace *publicationPace, steady *steadyPoll) error {
 	var idle bool
+	var sample steadySample
+	var start, mid time.Duration
+	var measured bool
+	if steady != nil {
+		sample.start = time.Now()
+		start, measured = steady.meter.runnerCPU()
+	}
 	cost := observationCost{}
 	if pace != nil {
 		cost = r.observationStart()
 	}
 	// advance包含完整双authority及原QMP；原命令deadline/父ctx仍各自先行拒绝。
 	callCtx, cancel := context.WithTimeout(ctx, runnerAdvanceTimeout)
-	err := r.engine.advanceObserved(callCtx, &idle)
+	err := r.engine.advanceForTick(callCtx, &idle, &sample.source)
 	cancel()
+	if steady != nil {
+		var ok bool
+		mid, ok = steady.meter.runnerCPU()
+		measured = measured && ok && start >= 0 && mid >= start && ctx.Err() == nil && err == nil && idle
+		if measured {
+			sample.advance = mid - start
+			if steady.window.skip(sample, time.Now()) {
+				steady.stats.add(sample, true)
+				return nil
+			}
+		}
+		steady.window = quietWindow{}
+	}
 	if pace != nil {
 		if err == nil && ctx.Err() == nil && idle && pace.deferOnce(cost, time.Now()) {
 			return nil
@@ -324,7 +348,14 @@ func (r *Runner) tickObserved(ctx context.Context, pace *publicationPace) error 
 	// 发布有自己的有限窗口，不借它重新派发；父ctx取消仍立即传播。
 	publishCtx, publishCancel := context.WithTimeout(ctx, runnerPublicationTimeout)
 	defer publishCancel()
-	result := errors.Join(err, r.publish(publishCtx))
+	result := errors.Join(err, r.publishForTick(publishCtx, &sample))
+	if steady != nil && measured && result == nil && ctx.Err() == nil {
+		if end, ok := steady.meter.runnerCPU(); ok && end >= mid {
+			sample.publish = end - mid
+			steady.stats.add(sample, false)
+			steady.window.arm(sample)
+		}
+	}
 	if pace != nil && idle && result == nil {
 		pace.record(cost, time.Now())
 	}
@@ -346,15 +377,23 @@ func (r *Runner) Run(ctx context.Context, report func(error)) {
 	timer := time.NewTicker(interval)
 	defer timer.Stop()
 	var pace *publicationPace
+	var steady *steadyPoll
 	if interval == compactDispatchInterval {
 		pace = &publicationPace{}
+	} else if meter, ok := r.initial.(runnerMeter); ok && r.birth.ProtocolVersion == 2 {
+		steady = &steadyPoll{meter: meter}
 	}
 	for {
 		handled, err := r.advanceMigrationSource(ctx)
 		if !handled && err == nil {
-			err = r.tickObserved(ctx, pace)
-		} else if pace != nil {
-			pace.clear()
+			err = r.periodicTick(ctx, pace, steady)
+		} else {
+			if pace != nil {
+				pace.clear()
+			}
+			if steady != nil {
+				steady.window = quietWindow{}
+			}
 		}
 		if err != nil {
 			if errors.Is(err, ErrStopped) {

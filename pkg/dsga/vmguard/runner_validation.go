@@ -20,6 +20,7 @@ type runnerValidation struct {
 }
 
 type publicationFacts struct {
+	converged     bool
 	sequence      control.Uint64
 	bindingAgrees bool
 }
@@ -52,6 +53,9 @@ func (c *runnerValidation) publication(body string, b Birth, ref budget.ObjectRe
 	facts := publicationFacts{bindingAgrees: p.BindingClaim == nil || *p.BindingClaim == ref}
 	if p.State != nil {
 		facts.sequence = p.State.Sequence
+		facts.converged = p.InitialBootstrap != nil && p.BindingClaim != nil && p.State.Pending == nil &&
+			(p.State.Last == nil || p.State.LastPublished != nil) && p.Actual != nil &&
+			p.Actual.RequestedBytes == p.Actual.ActualBytes
 	}
 	if c != nil && facts.bindingAgrees && len(body) <= journal.MaxObservationBytes {
 		c.lastPublication.Store(&verifiedPublication{birth: retainedBirth(b), ref: ref, body: body, facts: facts})

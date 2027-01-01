@@ -83,6 +83,9 @@ func (r *Runner) authorizeOnce(ctx context.Context, scope *initialAuthorityReadS
 		if checkErr != nil || !checked.bindingAgrees {
 			return a, fmt.Errorf("Runner original publication source changed before dispatch")
 		}
+		if checked.converged && model.Migration == nil && s.Dispatchable() {
+			a.settled = r.idleSource(s.VirtualMachine(), model, string(last.UID), stateCM.ResourceVersion, checked.sequence)
+		}
 	} else if json.Unmarshal([]byte(stateCM.Data[ClaimKey]), &published) != nil || initialPublicationMatches(published, r.birth, &r.engine.binding, true) != nil || published.Identity != r.birth.Identity || published.BindingClaim != nil && *published.BindingClaim != r.engine.binding {
 		return a, fmt.Errorf("Runner original publication source changed before dispatch")
 	}
