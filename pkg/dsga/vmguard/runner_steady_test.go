@@ -20,8 +20,8 @@ func TestRunnerSteadyChargesEveryMandatoryRead(t *testing.T) {
 		t.Fatal("must cap CPU debt")
 	}
 	s.source.milliCPU = 2000
-	if s.interval() != 2*time.Second {
-		t.Fatal("missing mandatory cost or missed rounding")
+	if s.interval() != compactDispatchInterval {
+		t.Fatal("budget omitted mandatory time")
 	}
 	s.source.milliCPU = 4000
 	if s.interval() != 0 {
@@ -49,7 +49,9 @@ func TestRunnerSteadyOnlyAfterUnchangedSuccess(t *testing.T) {
 		var w quietWindow
 		w.arm(stableInput())
 		w.arm(s)
-		if w.skip(stableInput(), s.start.Add(time.Second)) {
+		next := stableInput()
+		next.start = s.start.Add(time.Second)
+		if w.skip(next, next.start) {
 			t.Fatal(i)
 		}
 	}
@@ -61,7 +63,9 @@ func TestRunnerSteadyNeverSlidesDeadline(t *testing.T) {
 	w.arm(s)
 	for i := 1; i <= 4; i++ {
 		now := s.start.Add(time.Duration(i) * time.Second)
-		if w.skip(s, now) != (i < 4) {
+		tick := s
+		tick.start = now
+		if w.skip(tick, now) != (i < 4) {
 			t.Fatal(i)
 		}
 	}
@@ -98,7 +102,11 @@ func TestRunnerSteadySourceInvalidation(t *testing.T) {
 		case 7:
 			s.source.owner.HolderID += "new"
 		}
-		if w.skip(s, s.start.Add(time.Second)) || w.skip(stableInput(), s.start.Add(time.Second)) {
+		tick := s
+		tick.start = tick.start.Add(time.Second)
+		stable := stableInput()
+		stable.start = tick.start
+		if w.skip(tick, tick.start) || w.skip(stable, stable.start) {
 			t.Fatal(i)
 		}
 	}
@@ -168,5 +176,62 @@ func TestRunnerSteadyRejectsCancellationAndRestarts(t *testing.T) {
 	cancel()
 	if f.runner.periodicTick(ctx, nil, &p) == nil || p.window != (quietWindow{}) {
 		t.Fatal("cancellation must clear pacing state")
+	}
+}
+
+func TestRunnerCadenceChargesDispatchOnce(t *testing.T) {
+	s := stableInput()
+	s.source.milliCPU = 2000
+	s.advance = 13 * time.Millisecond
+	s.publish = 131 * time.Millisecond
+	var w quietWindow
+	w.arm(s)
+	for i := 1; i <= 4; i++ {
+		tick := s
+		tick.start = s.start.Add(time.Duration(i)*time.Second + time.Millisecond)
+		if w.skip(tick, tick.start.Add(tick.advance)) != (i < 4) {
+			t.Fatalf("tick %d", i)
+		}
+	}
+}
+
+func TestRunnerCadenceForcesPollAfterBurstOrOverrun(t *testing.T) {
+	s := stableInput()
+	var w quietWindow
+	w.arm(s)
+	for i := 1; i <= 4; i++ {
+		tick := s
+		tick.start = s.start.Add(time.Duration(i) * 100 * time.Millisecond)
+		if w.skip(tick, tick.start.Add(time.Millisecond)) != (i < 4) {
+			t.Fatal("burst extended the poll count")
+		}
+	}
+	w.arm(s)
+	overdue := s
+	overdue.start = s.start.Add(compactDispatchInterval - time.Millisecond)
+	if w.skip(overdue, overdue.start.Add(2*time.Millisecond)) {
+		t.Fatal("crossed deadline during authority")
+	}
+	w.arm(s)
+	if w.skip(s, s.start.Add(time.Second)) {
+		t.Fatal("overrun queued a tick")
+	}
+}
+
+func TestRunnerCadenceCostBoundary(t *testing.T) {
+	s := stableInput()
+	s.source.milliCPU = 1750
+	s.advance = 20 * time.Millisecond
+	s.publish = 67500 * time.Microsecond
+	if s.interval() != 0 {
+		t.Fatal("exact budget must retain normal frequency")
+	}
+	s.publish++
+	if s.interval() != compactDispatchInterval {
+		t.Fatal("over budget must use bounded polling")
+	}
+	s.advance = time.Duration(1<<63 - 1)
+	if s.interval() != compactDispatchInterval {
+		t.Fatal("counter overflow")
 	}
 }

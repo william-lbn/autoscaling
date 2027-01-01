@@ -43,6 +43,7 @@ type steadySample struct {
 type quietWindow struct {
 	source     steadySource
 	start, due time.Time
+	remaining  int
 }
 type steadyPoll struct {
 	meter  runnerMeter
@@ -50,38 +51,37 @@ type steadyPoll struct {
 	stats  steadyTotals
 }
 
-// Use the existing 5% observation budget. Charge mandatory work every
-// second, spreading only the extra publication across the available share.
-// Bound the interval by the existing four-second observation period.
+// The per-tick CPU budget selects between ordinary polling and bounded
+// idle polling. Do not continually retune the period using one expensive
+// read. No change to dispatch, command deadlines or the maximum idle gap.
 func (s steadySample) interval() time.Duration {
 	if !s.unchanged || s.source.milliCPU == 0 || s.advance < 0 || s.publish <= 0 {
 		return 0
 	}
-	free := time.Duration(s.source.milliCPU)*time.Second/20000 - s.advance
-	if free > 0 && s.publish <= free {
+	budget := time.Duration(s.source.milliCPU) * time.Second / 20000
+	if s.publish <= budget-s.advance {
 		return 0
 	}
-	if free <= 0 || s.publish >= free*(compactDispatchInterval/time.Second) {
-		return compactDispatchInterval
-	}
-	// Divide before multiplying, so subsecond rounding cannot overflow.
-	return (1 + (s.publish-1)/free) * time.Second
+	return compactDispatchInterval
 }
 
 func (w *quietWindow) arm(s steadySample) {
 	*w = quietWindow{}
 	if span := s.interval(); span > 0 {
-		*w = quietWindow{source: s.source, start: s.start, due: s.start.Add(span)}
+		*w = quietWindow{source: s.source, start: s.start, due: s.start.Add(span), remaining: int(span/time.Second) - 1}
 	}
 }
 func (w *quietWindow) skip(s steadySample, now time.Time) bool {
-	// Never slide the deadline on a skipped poll. Leave enough room for
-	// the next regular tick, including when the current tick ran late.
-	if s.source.milliCPU == 0 || w.source != s.source || s.start.Before(w.start) || now.Before(s.start) ||
-		now.Add(time.Second).After(w.due) {
+	// The dispatch ticker is periodic. Adding a whole tick after the
+	// authority read double-counts the time spent on the read. Bound by
+	// both the number of ticks and an absolute monotonic deadline. A late
+	// wake or an authority read consuming an entire tick forces a poll.
+	if w.remaining <= 0 || s.source.milliCPU == 0 || w.source != s.source ||
+		s.start.Before(w.start) || now.Before(s.start) || now.Sub(s.start) >= time.Second || !now.Before(w.due) {
 		*w = quietWindow{}
 		return false
 	}
+	w.remaining--
 	return true
 }
 
