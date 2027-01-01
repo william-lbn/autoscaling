@@ -22,6 +22,10 @@ const (
 	classDevices
 	classSupervisor
 	classOther
+	classNetwork
+	classMetrics
+	classLauncher
+	classPower
 	serviceClasses
 	serviceMaxObservations = 128
 )
@@ -40,7 +44,15 @@ func guestServiceClass(comm string) serviceClass {
 		return classPostgres
 	case "chronyd", "chrony":
 		return classClock
-	case "acpid", "udevd", "systemd-udevd":
+	case "udhcpc", "dhcpcd":
+		return classNetwork
+	case "vector":
+		return classMetrics
+	case "flock", "sh", "ash", "vmstart", "busybox":
+		return classLauncher
+	case "acpid":
+		return classPower
+	case "udevd", "systemd-udevd":
 		return classDevices
 	case "runsv", "runsvdir", "runit", "supervisord", "init", "tini", "s6-supervise":
 		return classSupervisor
@@ -79,7 +91,12 @@ func guestServiceStat(pid int, line string) (systemProcess, guestServiceMeter, b
 		}
 		ticks[n] = int64(v)
 	}
-	return key, guestServiceMeter{guestServiceClass(line[i+2 : j]), ticks[0] + ticks[1], ticks[2] + ticks[3]}, true
+	class := guestServiceClass(line[i+2 : j])
+	// PID 1 is the boot supervisor even when its comm is busybox.
+	if pid == 1 && (class == classLauncher || class == classOther) {
+		class = classSupervisor
+	}
+	return key, guestServiceMeter{class, ticks[0] + ticks[1], ticks[2] + ticks[3]}, true
 }
 
 func collectGuestServices(pids []int, read func(int, string) (string, error)) guestServiceSnapshot {
@@ -108,7 +125,7 @@ func readGuestServices() guestServiceSnapshot {
 }
 
 type guestServiceWindow struct {
-	ticks                          [serviceClasses]int64
+	ticks, reaped, present         [serviceClasses]int64
 	waited                         int64
 	joined, lost, skipped, matched int
 }
@@ -130,6 +147,8 @@ func compareGuestServices(a, b guestServiceSnapshot) (guestServiceWindow, bool) 
 			continue
 		}
 		w.ticks[v.class] += delta
+		w.reaped[v.class] += children
+		w.present[v.class]++
 		w.waited += children
 		w.matched++
 	}
@@ -141,13 +160,25 @@ func compareGuestServices(a, b guestServiceSnapshot) (guestServiceWindow, bool) 
 	return w, true
 }
 
+func (w guestServiceWindow) summaryTicks() [serviceClasses]int64 {
+	t := w.ticks
+	// Preserve the original summary schema and totals for existing readers.
+	t[classDevices] += t[classPower]
+	t[classOther] += t[classNetwork] + t[classMetrics] + t[classLauncher]
+	return t
+}
+
 func (now guestServiceSnapshot) report(generation int64, previous guestServiceSnapshot) {
 	w, ok := compareGuestServices(previous, now)
 	if !ok {
 		log.Printf("DSGA_GUEST_SERVICES generation=%d unavailable=1", generation)
 		return
 	}
-	t := w.ticks
+	// Self and waited-for CPU can overlap. Only report aggregates for
+	// processes with the same boot identity and class in both snapshots.
+	// Never expose process names, PIDs, command lines or environment.
+	log.Printf("DSGA_GUEST_PARENTS generation=%d stable=%v self=%v waited=%v", generation, w.present, w.ticks, w.reaped)
+	t := w.summaryTicks()
 	log.Printf("DSGA_GUEST_SERVICES generation=%d matched=%d skipped=%d joined=%d lost=%d guard_ticks=%d helper_ticks=%d daemon_ticks=%d compute_ticks=%d pg_ticks=%d clock_ticks=%d device_ticks=%d supervisor_ticks=%d other_ticks=%d waited_ticks=%d",
 		generation, w.matched, w.skipped, w.joined, w.lost, t[classGuard], t[classHelper], t[classDaemon], t[classCompute], t[classPostgres], t[classClock], t[classDevices], t[classSupervisor], t[classOther], w.waited)
 }
