@@ -349,27 +349,8 @@ func (m *cpuMonitor) tick(ctx context.Context, worker *PGWorker, eligible bool) 
 		select {
 		case p := <-m.pending:
 			now = time.Now()
-			if p.slot != nil {
-				// Keep only this turn's deadline until the synchronous Owner finishes.
-				m.slot = p.slot
-				p.slot = nil
-			} else {
-				m.cancel()
-			}
-			m.cancel = nil
-			m.pending = nil
-			m.next = p.completed.Add(m.interval)
-			if !m.invalidated && p.scope == scope && ctx.Err() == nil {
-				// m.next 以本次完成时间为基准。交接后不启动第二次异步读取，
-				// 且不将取消前的信号带到下一轮。
-				evidence := m.accept(p, now)
-				if ctx.Err() != nil {
-					m.invalidate()
-					return nil
-				}
-				if evidence != nil {
-					return evidence
-				}
+			if evidence := m.take(ctx, scope, p, now); evidence != nil {
+				return evidence
 			}
 		default:
 			return nil
@@ -453,4 +434,39 @@ func collectCPUPoint(ctx context.Context, release func(), session *Session, read
 		p = p.failed("completion", ctx.Err())
 	}
 	return p
+}
+
+// take consumes exactly one result, always on the serial owner. Both the
+// periodic fallback and the idle select use the same freshness checks, and
+// neither accepts a read that crossed an invalidation or a scope change.
+func (m *cpuMonitor) take(ctx context.Context, scope cpuScope, p cpuPoint, now time.Time) *cpuProposalEvidence {
+	if p.slot != nil {
+		m.slot = p.slot
+		p.slot = nil
+	} else {
+		m.cancel()
+	}
+	m.cancel, m.pending = nil, nil
+	m.next = p.completed.Add(m.interval)
+	if m.invalidated || p.scope != scope || m.scope != scope || ctx.Err() != nil {
+		m.invalidate()
+		return nil
+	}
+	evidence := m.accept(p, now)
+	if ctx.Err() != nil {
+		m.invalidate()
+		return nil
+	}
+	return evidence
+}
+
+// Only the first idle wait after launching a read may consume it early.
+// A busy owner never queues a second read, prolongs a pending turn or moves
+// a native lease deadline. The fallback remains the normal audited tick.
+func (m *cpuMonitor) idleRead(eligible, withinRenewal bool, before <-chan cpuPoint) <-chan cpuPoint {
+	if m == nil || !eligible || !withinRenewal || m.invalidated || m.slot != nil ||
+		m.pending == nil || before == m.pending {
+		return nil
+	}
+	return m.pending
 }

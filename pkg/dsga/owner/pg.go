@@ -932,6 +932,88 @@ func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 		}
 		return false
 	}
+	// Waiting on samples is optional. Reuse the full owner select so that
+	// cancellation, management, wake and every replay can still interrupt.
+	waitNext := func(samples <-chan cpuPoint) *cpuPoint {
+		select {
+		case <-callCtx.Done():
+			return nil
+		case point := <-samples:
+			return &point
+		case call := <-resourceReads:
+			pendingControl = &call
+		case call := <-controls:
+			pendingControl = &call
+		case <-ticker.C:
+		case key, open := <-admissionReplays:
+			if !open {
+				admissionReplays = nil
+			} else {
+				copy := key
+				admissionReplay = &copy
+			}
+		case key, open := <-resourceReplays:
+			if !open {
+				resourceReplays = nil
+			} else {
+				copy := key
+				resourceReplay = &copy
+			}
+		case key, open := <-prepareReplays:
+			if !open {
+				prepareReplays = nil
+			} else {
+				selectedKey := key
+				prepareReplay = &selectedKey
+			}
+		case selector, open := <-initialReplays:
+			if !open {
+				initialReplays = nil
+			} else {
+				selected := selector
+				initialReplay = &selected
+			}
+		case key, open := <-vmReplays:
+			if !open {
+				vmReplays = nil
+			} else {
+				selectedKey := key
+				vmReplay = &selectedKey
+			}
+		case key, open := <-abortReplays:
+			if !open {
+				abortReplays = nil
+			} else {
+				selectedKey := key
+				abortReplay = &selectedKey
+			}
+		case key, open := <-unchangedAdmissions:
+			if !open {
+				unchangedAdmissions = nil
+			} else {
+				selectedKey := key
+				unchangedAdmission = &selectedKey
+			}
+		case key, open := <-capacityAdmissions:
+			if !open {
+				capacityAdmissions = nil
+			} else {
+				selectedKey := key
+				capacityAdmission = &selectedKey
+			}
+		case _, open := <-wake:
+			if !open {
+				wake = nil
+			}
+		case key, open := <-replays:
+			if open {
+				replay = &key
+			} else {
+				replays = nil
+			}
+		}
+		return nil
+	}
 	for {
 		if callCtx.Err() != nil {
 			return callCtx.Err()
@@ -1123,8 +1205,33 @@ func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 		}
 		// The admission renewal above always has priority. Replay, failure
 		// and pending operations break continuity even if a retry is idle.
-		evidence := monitor.tick(callCtx, worker, regularIdle && automaticReady && leaseReady && !leaseExpired &&
-			worker.suspensionOperation == "" && err == nil && progress == pgexec.Idle)
+		eligible := regularIdle && automaticReady && leaseReady && !leaseExpired &&
+			worker.suspensionOperation == "" && err == nil && progress == pgexec.Idle
+		var before <-chan cpuPoint
+		if monitor != nil {
+			before = monitor.pending
+		}
+		evidence := monitor.tick(callCtx, worker, eligible)
+		interrupted := false
+		withinRenewal := enforcedBudget || time.Until(nextLeaseRenew) > options.PollInterval
+		if samples := monitor.idleRead(eligible, withinRenewal, before); samples != nil {
+			// An audit may outlive its tick. Coalesce that elapsed tick only
+			// at this successful enforced-budget boundary. Keep the original poll
+			// interval and sample deadline. No delay for queued management.
+			readCredit, controlCredit = true, true
+			if takeCreditedCall() {
+				interrupted = true
+			} else {
+				if enforcedBudget {
+					ticker.Reset(options.PollInterval)
+				}
+				if p := waitNext(samples); p != nil {
+					evidence = monitor.take(callCtx, monitor.scope, *p, time.Now())
+				} else {
+					interrupted = true
+				}
+			}
+		}
 		tick := worker.diagnosticTick(progress, err)
 		if evidence != nil && callCtx.Err() == nil {
 			tick.CPUReview = monitor.reviewCPU(time.Now(), worker, evidence)
@@ -1159,6 +1266,9 @@ func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 				return err
 			}
 		}
+		if interrupted {
+			continue
+		}
 		readCredit = err == nil
 		// 非致命安全等待仍可接原管理恢复；消费后必须再走原audit/renew。
 		controlCredit = true
@@ -1166,80 +1276,6 @@ func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 		if takeCreditedCall() {
 			continue
 		}
-		select {
-		case <-callCtx.Done():
-			return callCtx.Err()
-		case call := <-resourceReads:
-			pendingControl = &call
-		case call := <-controls:
-			pendingControl = &call
-		case <-ticker.C:
-		case key, open := <-admissionReplays:
-			if !open {
-				admissionReplays = nil
-			} else {
-				copy := key
-				admissionReplay = &copy
-			}
-		case key, open := <-resourceReplays:
-			if !open {
-				resourceReplays = nil
-			} else {
-				copy := key
-				resourceReplay = &copy
-			}
-		case key, open := <-prepareReplays:
-			if !open {
-				prepareReplays = nil
-			} else {
-				selectedKey := key
-				prepareReplay = &selectedKey
-			}
-		case selector, open := <-initialReplays:
-			if !open {
-				initialReplays = nil
-			} else {
-				selected := selector
-				initialReplay = &selected
-			}
-		case key, open := <-vmReplays:
-			if !open {
-				vmReplays = nil
-			} else {
-				selectedKey := key
-				vmReplay = &selectedKey
-			}
-		case key, open := <-abortReplays:
-			if !open {
-				abortReplays = nil
-			} else {
-				selectedKey := key
-				abortReplay = &selectedKey
-			}
-		case key, open := <-unchangedAdmissions:
-			if !open {
-				unchangedAdmissions = nil
-			} else {
-				selectedKey := key
-				unchangedAdmission = &selectedKey
-			}
-		case key, open := <-capacityAdmissions:
-			if !open {
-				capacityAdmissions = nil
-			} else {
-				selectedKey := key
-				capacityAdmission = &selectedKey
-			}
-		case _, open := <-wake:
-			if !open {
-				wake = nil
-			}
-		case key, open := <-replays:
-			if open {
-				replay = &key
-			} else {
-				replays = nil
-			}
-		}
+		waitNext(nil)
 	}
 }
