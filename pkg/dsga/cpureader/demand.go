@@ -155,6 +155,51 @@ func demandBounds(usageUS, minNS, maxNS uint64, quota uint32) (DemandSignal, err
 	return s, nil
 }
 
+// shrinkEstimate charges each CPU PSI "some" microsecond as if every online
+// vCPU needed another microsecond. This is a conservative policy cost, not
+// measured usage or an estimate of the number of tasks in the run queue.
+// For a completed observation the protocol checks online == ceil(quota/1000).
+// Preserve the raw telemetry and high-load path. Never spend a throttled,
+// contradictory, or unbounded interval as evidence of spare capacity.
+func (s DemandSignal) shrinkEstimate() (uint64, uint64, bool) {
+	if s.ThrottledPeriods != 0 || s.ThrottledUS != 0 {
+		return 0, 0, false
+	}
+	if s.PressureSomeTotalUS == 0 {
+		return s.UpperMillicores, s.UpperPermille, true
+	}
+	if s.UsageUS == 0 || s.Periods == 0 || s.QuotaMillicores == 0 ||
+		s.PressureSomeTotalUS > s.ElapsedMinNS/uint64(time.Microsecond) {
+		return 0, 0, false
+	}
+	online := (uint64(s.QuotaMillicores) + 999) / 1000
+	if s.PressureSomeTotalUS > (math.MaxUint64-s.UsageUS)/online {
+		return 0, 0, false
+	}
+	cost := s.UsageUS + s.PressureSomeTotalUS*online
+	estimated, err := demandBounds(cost, s.ElapsedMinNS, s.ElapsedMaxNS, s.QuotaMillicores)
+	if err != nil {
+		return 0, 0, false
+	}
+	return max(s.UpperMillicores, estimated.UpperMillicores), max(s.UpperPermille, estimated.UpperPermille), true
+}
+
+// WindowCostMillicores keeps the same pressure allowance through the Owner's
+// adjacent-step check, even if the final sample of the window is completely idle.
+func (s DemandSignal) WindowCostMillicores() uint64 {
+	if s.Kind == DemandHigh || s.WindowMillis == 0 {
+		return s.UpperMillicores
+	}
+	cost, _, ok := s.shrinkEstimate()
+	if !ok {
+		if s.Kind != DemandLow {
+			return s.UpperMillicores
+		}
+		return math.MaxUint64
+	}
+	return cost
+}
+
 type demandTrend struct {
 	direction string
 	duration  time.Duration
@@ -181,16 +226,17 @@ func (t *demandTrend) record(c DemandConfig, s *DemandSignal) {
 		t.clear()
 		s.Reason = "throttled"
 		return
-	case s.PressureSomeTotalUS != 0:
-		t.clear()
-		s.Reason = "pressure"
-		return
-	case s.UpperPermille <= uint64(c.ShrinkThresholdPermille):
-		direction, threshold = DemandLow, c.ShrinkWindowSeconds
 	default:
-		t.clear()
-		s.Reason = "no_confirmed_threshold"
-		return
+		_, upper, ok := s.shrinkEstimate()
+		if !ok || upper > uint64(c.ShrinkThresholdPermille) {
+			t.clear()
+			s.Reason = "no_confirmed_threshold"
+			if s.PressureSomeTotalUS != 0 {
+				s.Reason = "pressure"
+			}
+			return
+		}
+		direction, threshold = DemandLow, c.ShrinkWindowSeconds
 	}
 	if direction != t.direction {
 		t.direction, t.duration = direction, 0

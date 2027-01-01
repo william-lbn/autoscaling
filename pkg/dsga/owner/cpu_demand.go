@@ -306,7 +306,7 @@ func (m *cpuMonitor) evaluate(p cpuPoint, interval cpureader.UsageInterval) *cpu
 		}
 	}
 	if !m.windowStart.IsZero() {
-		m.windowPeak = max(m.windowPeak, signal.UpperMillicores)
+		m.windowPeak = max(m.windowPeak, signal.WindowCostMillicores())
 	}
 	m.previous = &p
 	var evidence *cpuProposalEvidence

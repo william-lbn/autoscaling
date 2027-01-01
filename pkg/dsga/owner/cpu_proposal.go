@@ -79,7 +79,7 @@ func reviewTarget(now time.Time, current cpuProposalContext, evidence cpuProposa
 	// 冷却中的旧信号也不能复用。触发信号的本轮本身会开始冷却。
 	signal, err := evidence.before.Evaluate(c, evidence.interval)
 	if err != nil || signal != evidence.signal || evidence.before != current.window ||
-		evidence.windowPeak < signal.UpperMillicores {
+		evidence.windowPeak < signal.WindowCostMillicores() {
 		return 0, false
 	}
 	grid := s.CPU.QualifiedMillicores
@@ -99,7 +99,7 @@ func reviewTarget(now time.Time, current cpuProposalContext, evidence cpuProposa
 			return 0, false
 		}
 		target = grid[i-1]
-		// 以整个连续低负载窗口的实测上界判断下一档。仅看最后一区间可能
+		// 以整个连续低负载窗口的实测上界加等待成本判断下一档。仅看最后一区间可能
 		// 导致反复升降，按两档容量比例一律禁止又会让空闲实例无法缩容。
 		grow := uint64(target) * uint64(c.GrowThresholdPermille)
 		if evidence.windowPeak >= uint64(target) || evidence.windowPeak*1000 >= grow {
