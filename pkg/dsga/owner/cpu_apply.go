@@ -24,6 +24,23 @@ func (s *cpuApplySlot) close() {
 	}
 }
 
+// Keep transport details on the operator side. Never log the client error,
+// owner identity, approval contents or an API response.
+func cpuActionFailure(stage string, err error) string {
+	switch {
+	case errors.Is(err, errCPUSamplingBusy):
+		return stage + "_budget"
+	case errors.Is(err, context.DeadlineExceeded):
+		return stage + "_deadline"
+	case errors.Is(err, context.Canceled):
+		return stage + "_canceled"
+	case errors.Is(err, ErrLeadershipLost):
+		return stage + "_leadership"
+	default:
+		return stage + "_unavailable"
+	}
+}
+
 type cpuOutstanding struct {
 	scope     cpuScope
 	proof     string
@@ -153,7 +170,7 @@ func (m *cpuMonitor) finishSample(w *PGWorker, e *cpuProposalEvidence, renew tim
 	}
 	snapshot, err := s.checkSnapshot(ctx)
 	if err != nil {
-		m.report(p, nil, "cpu_target_owner_unavailable")
+		m.report(p, nil, cpuActionFailure("cpu_target_owner", err))
 		return
 	}
 	seq, vm, ok := originalCPUPoint(snapshot, scope, s.Actor())
@@ -164,7 +181,7 @@ func (m *cpuMonitor) finishSample(w *PGWorker, e *cpuProposalEvidence, renew tim
 	}
 	fresh, uid, err := verify(ctx)
 	if err != nil {
-		m.report(p, nil, "cpu_target_approval_unavailable")
+		m.report(p, nil, cpuActionFailure("cpu_target_approval", err))
 		return
 	}
 	c.vm, c.authority = vm, fresh

@@ -120,6 +120,30 @@ func (b *CPUSamplingBudget) Wait(ctx context.Context) error {
 // The parent permit, in particular the one retained for a possible action,
 // remains fail-fast. A marker alone cannot create or extend a permit.
 type cpuSurplusReadKey struct{}
+type cpuActionReadKey struct{}
+
+// A potential action re-reads Lease/VM/Lease and both approval objects,
+// then submits one conditional patch. Only the optional collector paces its
+// GETs for this cost. No tokens are held, debited in advance or promised.
+const (
+	cpuOwnerFenceReads = 3
+	cpuApprovalReads   = 2
+	cpuActionCost      = cpuOwnerFenceReads + cpuApprovalReads + 1
+)
+
+func cpuActionRead(ctx context.Context) context.Context {
+	return context.WithValue(cpuSurplusRead(ctx), cpuActionReadKey{}, true)
+}
+
+func (b *CPUSamplingBudget) readFloor(ctx context.Context) int {
+	reserve := int(b.config.BusinessReserveTokens)
+	if action, _ := ctx.Value(cpuActionReadKey{}).(bool); !action {
+		return reserve
+	}
+	// Even the smallest valid bucket must be able to issue a single GET.
+	// The serial owner must still acquire each token independently.
+	return reserve + min(cpuActionCost, b.work.Burst()-reserve-1)
+}
 
 func cpuSurplusRead(ctx context.Context) context.Context {
 	return context.WithValue(ctx, cpuSurplusReadKey{}, true)
@@ -140,7 +164,7 @@ func (b *CPUSamplingBudget) debitSurplus(ctx context.Context, permit cpuSampling
 	}
 	defer b.gate.Unlock()
 	now := time.Now()
-	need := float64(b.config.BusinessReserveTokens) + 1 - b.work.TokensAt(now)
+	need := float64(b.readFloor(ctx)) + 1 - b.work.TokensAt(now)
 	if need > 0 {
 		return b.replenishDelay(need), errCPUSamplingBusy
 	}
@@ -304,10 +328,10 @@ func (b *CPUSamplingBudget) tryAcquire(ctx context.Context, t *cpuSamplingTurn) 
 // Pod, Node and two closure claims. An enabled review reads two approvals.
 // This estimate never grants permission: every request still uses Wait.
 func (b *CPUSamplingBudget) sampleStartDelay(now time.Time, approved bool) time.Duration {
-	const fence, frame, review = 3, 6, 2
-	reads := 2 * (fence + frame)
+	const frame = 6
+	reads := 2 * (cpuOwnerFenceReads + frame)
 	if approved {
-		reads += review
+		reads += cpuApprovalReads
 	}
 	target := min(float64(b.work.Burst()), float64(b.config.BusinessReserveTokens)+float64(reads))
 	short := target - b.work.TokensAt(now)
