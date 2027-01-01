@@ -76,7 +76,35 @@ func TestCompactRunnerCompletionRequiresOriginalFixedAndRoot(t *testing.T) {
 	if _, _, quota, actual, err := decoded.InspectCompactOriginal(birth, source.BirthClaim); err != nil || actual != *proof.Compact || quota != observed.CPUQuota {
 		t.Fatalf("compact original proof failed: %+v %v", actual, err)
 	}
+
+	var checks runnerValidation
+	for i := 0; i < 2; i++ {
+		if err := checks.completion(birth, source.BirthClaim, decoded); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := checks.lastCompletion.Load()
+	if first == nil {
+		t.Fatal("no confirmed completion")
+	}
+	decoded.CompletedEntryJSON[0] ^= 1
+	if checks.completion(birth, source.BirthClaim, decoded) == nil {
+		t.Fatal("accepted modified stage")
+	}
+	decoded.CompletedEntryJSON[0] ^= 1
+	old := birth.InitialMode.ResourceSHA256
+	birth.InitialMode.ResourceSHA256 = ""
+	if checks.completion(birth, source.BirthClaim, decoded) == nil {
+		t.Fatal("accepted changed source")
+	}
+	birth.InitialMode.ResourceSHA256 = old
+	if checks.lastCompletion.Load() != first || !first.same(birth, source.BirthClaim, decoded) {
+		t.Fatal("lost immutable original")
+	}
 	decoded.Compact.Root.PhysicalReceiptSHA256 = strings.Repeat("cd", 32)
+	if checks.completion(birth, source.BirthClaim, decoded) == nil {
+		t.Fatal("accepted changed root after success")
+	}
 	if err := validateInitialLifecyclePublication(birth, source.BirthClaim, decoded); err == nil {
 		t.Fatal("accepted replacement original Root receipt")
 	}

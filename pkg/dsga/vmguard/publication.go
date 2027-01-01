@@ -342,8 +342,8 @@ func (r *Runner) publish(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		var prior Publication
-		if json.Unmarshal([]byte(cm.Data[ClaimKey]), &prior) != nil || prior.Identity != r.birth.Identity || initialPublicationMatches(prior, r.birth, &r.engine.binding, true) != nil || prior.State != nil && prior.State.Sequence > state.Sequence {
+		prior, checkErr := r.validation.publication(cm.Data[ClaimKey], r.birth, r.engine.binding)
+		if checkErr != nil || prior.sequence > state.Sequence {
 			return fmt.Errorf("Runner published state is malformed or newer than local durable state")
 		}
 		if cm.Data[ClaimKey] == string(raw) {

@@ -532,7 +532,7 @@ func (l *linuxInitialLifecycle) gateLocked(s *lockedState) error {
 	if ready.Compact != nil {
 		return l.compactGateLocked(s, ready)
 	}
-	if err := validateInitialLifecyclePublication(l.r.birth, l.r.engine.binding, *ready); err != nil {
+	if err := l.r.validation.completion(l.r.birth, l.r.engine.binding, *ready); err != nil {
 		return err
 	}
 	l.mu.Lock()

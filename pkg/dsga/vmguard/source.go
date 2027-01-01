@@ -75,8 +75,15 @@ func (r *Runner) authorizeOnce(ctx context.Context, scope *initialAuthorityReadS
 	if err != nil {
 		return a, err
 	}
+	// Idle reads require only verified identity. Commands and replay still
+	// decode this exact claim in full to inspect the retained receipt.
 	var published Publication
-	if json.Unmarshal([]byte(stateCM.Data[ClaimKey]), &published) != nil || initialPublicationMatches(published, r.birth, &r.engine.binding, true) != nil || published.Identity != r.birth.Identity || published.BindingClaim != nil && *published.BindingClaim != r.engine.binding {
+	if model.Active == nil {
+		checked, checkErr := r.validation.publication(stateCM.Data[ClaimKey], r.birth, r.engine.binding)
+		if checkErr != nil || !checked.bindingAgrees {
+			return a, fmt.Errorf("Runner original publication source changed before dispatch")
+		}
+	} else if json.Unmarshal([]byte(stateCM.Data[ClaimKey]), &published) != nil || initialPublicationMatches(published, r.birth, &r.engine.binding, true) != nil || published.Identity != r.birth.Identity || published.BindingClaim != nil && *published.BindingClaim != r.engine.binding {
 		return a, fmt.Errorf("Runner original publication source changed before dispatch")
 	}
 	pod, err := r.core.Pods(r.store.Binding().Namespace).Get(ctx, r.pod, metav1.GetOptions{})

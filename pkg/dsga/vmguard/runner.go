@@ -42,6 +42,7 @@ type Config struct {
 }
 
 type Runner struct {
+	validation *runnerValidation
 	cpuProcess *cpuProcessObserver
 	engine     *engine
 	store      *journal.Store
@@ -247,7 +248,7 @@ func boundRunner(store *journal.Store, coreClient coreclient.CoreV1Interface, co
 	if err != nil {
 		return nil, err
 	}
-	r := &Runner{cpuProcess: &cpuProcessObserver{}, store: store, core: coreClient, coord: coord, birth: birth, pod: c.PodName, node: c.NodeName, claims: claims, engine: nil}
+	r := &Runner{validation: &runnerValidation{}, cpuProcess: &cpuProcessObserver{}, store: store, core: coreClient, coord: coord, birth: birth, pod: c.PodName, node: c.NodeName, claims: claims, engine: nil}
 	r.engine = &engine{dir: c.StateDir, id: birth.Identity, binding: ref, native: &nativeQMP{id: birth.Identity, path: filepath.Join(c.StateDir, "qmp.sock"), timeout: 2 * time.Second}, now: time.Now, read: nil}
 	r.engine.read = r.authorize
 	r.engine.initialMode = cloneInitialMode(birth.InitialMode)
