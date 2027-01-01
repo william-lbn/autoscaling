@@ -28,9 +28,15 @@ import (
 	"github.com/neondatabase/autoscaling/pkg/util"
 )
 
+// CPUActionPolicy is a deployment opt-in. It cannot grant a user entitlement.
+type CPUActionPolicy struct {
+	Enabled bool `json:"enabled"`
+}
+
 // DSGAConfig是受信Agent配置，不从VM普通注解/HTTP请求接受URL、CA或token路径。
 // nil保留原官方静态流程；看到受管标记后即使缺配置也只能失败，不能回落legacy。
 type DSGAConfig struct {
+	CPUActions *CPUActionPolicy `json:"cpuActions,omitempty"`
 	// Optional CPU observation thresholds only. Never a tenant size or an
 	// authorization to change a running VM. Omission issues no challenges.
 	CPUDemand *cpureader.DemandConfig `json:"cpuDemand,omitempty"`
@@ -337,10 +343,10 @@ func (r *Runner) runDSGA(ctx context.Context, logger *zap.Logger, updated util.C
 				}
 			}
 		}
-		return worker.Run(ownerCtx, owner.PGLoopOptions{CPUDemand: demand, CPUSamplingBudget: sampling, ObserveCPUDemand: observeDemand, RuntimeSelection: runtimeRead, CPUApprovals: approvals, EnableInFlightGrow: true, PollInterval: time.Duration(config.PollIntervalSeconds) * time.Second, Control: endpoint, Wake: updated.Recv(), Replay: nil, AdmissionReplay: nil, ResourceReplay: nil, PrepareReplay: nil, InitialAdmissionReplay: nil, VMReplay: nil, AbortReplay: nil, UnchangedAdmissionRecovery: nil, CapacityAdmissionRecovery: nil, ObserveAutomaticEvaluation: observeAutomaticEvaluation, Observe: func(tick owner.Tick) {
+		return worker.Run(ownerCtx, owner.PGLoopOptions{ApplyCPU: demand != nil && config.CPUActions != nil && config.CPUActions.Enabled, CPUDemand: demand, CPUSamplingBudget: sampling, ObserveCPUDemand: observeDemand, RuntimeSelection: runtimeRead, CPUApprovals: approvals, EnableInFlightGrow: true, PollInterval: time.Duration(config.PollIntervalSeconds) * time.Second, Control: endpoint, Wake: updated.Recv(), Replay: nil, AdmissionReplay: nil, ResourceReplay: nil, PrepareReplay: nil, InitialAdmissionReplay: nil, VMReplay: nil, AbortReplay: nil, UnchangedAdmissionRecovery: nil, CapacityAdmissionRecovery: nil, ObserveAutomaticEvaluation: observeAutomaticEvaluation, Observe: func(tick owner.Tick) {
 			diagnostic.observe(tickLog, tick)
 			if tick.CPUReview != nil {
-				tickLog.Info("DSGA CPU selection review (not applied)", zap.Any("cpu_review", *tick.CPUReview))
+				tickLog.Info("DSGA CPU demand review", zap.Any("cpu_review", *tick.CPUReview))
 			}
 			if tick.RuntimeSelection != nil || len(tick.AutomaticDecisions) > 0 || tick.SuspensionDrain != nil {
 				if tick.RuntimeSelection != nil && tick.RuntimeSelection.AppliedGeneration > 0 {

@@ -34,6 +34,7 @@ type cpuScope struct {
 }
 
 type cpuPoint struct {
+	slot            *cpuApplySlot
 	approvalUID     string
 	authority       runtimeselection.CPUAuthority
 	approvalMissing bool
@@ -48,6 +49,9 @@ type cpuPoint struct {
 }
 
 type cpuMonitor struct {
+	enabled               bool
+	outstanding           *cpuOutstanding
+	slot                  *cpuApplySlot
 	approvals             func(control.Uint64, string) runtimeselection.CPUCheck
 	config                cpureader.DemandConfig
 	budget                *CPUSamplingBudget
@@ -69,6 +73,9 @@ type cpuMonitor struct {
 
 func newCPUMonitor(o PGLoopOptions) (*cpuMonitor, error) {
 	c := o.CPUDemand
+	if o.ApplyCPU && (c == nil || o.CPUApprovals == nil || o.PollInterval >= time.Duration(c.MaximumReadSeconds)*time.Second) {
+		return nil, fmt.Errorf("CPU actions require observation, independent approvals and time to recheck after polling")
+	}
 	if c == nil && o.ObserveCPUDemand == nil && o.CPUSamplingBudget == nil {
 		return nil, nil
 	}
@@ -78,7 +85,7 @@ func newCPUMonitor(o PGLoopOptions) (*cpuMonitor, error) {
 		time.Duration(c.MaximumSampleGapSeconds-c.SampleIntervalSeconds-2*c.MaximumReadSeconds)*time.Second < o.PollInterval {
 		return nil, fmt.Errorf("CPU observation requires an explicit runtime selection, sampling cadence and shared budget")
 	}
-	return &cpuMonitor{config: *c, approvals: o.CPUApprovals, observe: o.ObserveCPUDemand, budget: o.CPUSamplingBudget, poll: o.PollInterval,
+	return &cpuMonitor{enabled: o.ApplyCPU, config: *c, approvals: o.CPUApprovals, observe: o.ObserveCPUDemand, budget: o.CPUSamplingBudget, poll: o.PollInterval,
 		maxAge:   time.Duration(c.MaximumReadSeconds)*time.Second + o.PollInterval,
 		interval: time.Duration(c.SampleIntervalSeconds) * time.Second,
 		gap:      time.Duration(c.MaximumSampleGapSeconds) * time.Second}, nil
@@ -114,8 +121,11 @@ func (m *cpuMonitor) stop() {
 		return
 	}
 	m.invalidate()
+	m.slot.close()
+	m.slot = nil
 	if m.pending != nil {
-		<-m.pending
+		p := <-m.pending
+		p.slot.close()
 	}
 }
 
@@ -238,6 +248,9 @@ func (m *cpuMonitor) accept(p cpuPoint, now time.Time) *cpuProposalEvidence {
 		m.report(p, nil, "invalid_cpu_interval")
 		return nil
 	}
+	if m.reconcileCPU(p, interval.Current) {
+		return nil
+	}
 	return m.evaluate(p, *interval)
 }
 
@@ -297,6 +310,7 @@ func (m *cpuMonitor) tick(ctx context.Context, worker *PGWorker, eligible bool) 
 	}
 	if m.scope != scope {
 		m.invalidate()
+		m.outstanding = nil
 		m.scope = scope
 		m.lastReset = ""
 	}
@@ -305,7 +319,13 @@ func (m *cpuMonitor) tick(ctx context.Context, worker *PGWorker, eligible bool) 
 		select {
 		case p := <-m.pending:
 			now = time.Now()
-			m.cancel()
+			if p.slot != nil {
+				// Keep only this turn's deadline until the synchronous Owner finishes.
+				m.slot = p.slot
+				p.slot = nil
+			} else {
+				m.cancel()
+			}
 			m.cancel = nil
 			m.pending = nil
 			m.next = p.completed.Add(m.interval)
@@ -367,9 +387,23 @@ func (m *cpuMonitor) startChecked(ctx context.Context, session *Session, reader 
 	results := make(chan cpuPoint, 1)
 	read, cancel := context.WithCancel(read)
 	m.pending, m.cancel, m.invalidated = results, cancel, false
+	// Only a potential action may retain the original collection slot.
+	// stop drains the channel on shutdown, including a cancelled read.
+	retain := m.enabled && verify != nil && m.previous != nil && m.outstanding == nil
 	go func() {
-		// 发布结果前归还占位，确保 stop 在取消后等到本次归还。
-		results <- collectCPUPoint(read, release, session, reader, scope, verify)
+		if !retain {
+			results <- collectCPUPoint(read, release, session, reader, scope, verify)
+			return
+		}
+		p := readCPUPoint(read, session, reader, scope, verify)
+		p.completed = time.Now()
+		if read.Err() != nil || p.sample == nil {
+			p.sample = nil
+			release()
+		} else {
+			p.slot = &cpuApplySlot{ctx: read, release: func() { cancel(); release() }}
+		}
+		results <- p
 	}()
 }
 

@@ -183,6 +183,9 @@ func decodeAgentConfig(r io.Reader, out *Config) error {
 	if _, err := d.Token(); err != io.EOF {
 		return fmt.Errorf("trailing agent configuration")
 	}
+	if err := checkDemandKeys(raw, 0, "cpuActions", CPUActionPolicy{}); err != nil {
+		return err
+	}
 	if err := checkDemandKeys(raw, 0, "cpuDemand", cpureader.DemandConfig{}); err != nil {
 		return err
 	}
@@ -203,6 +206,9 @@ func decodeAgentConfig(r io.Reader, out *Config) error {
 }
 
 func (d *DSGAConfig) validateCPUSamplingBudget() error {
+	if d != nil && d.CPUActions != nil && d.CPUActions.Enabled && (d.CPUDemand == nil || d.CPUSamplingBudget == nil || d.RuntimeSelectionNamespace == "" || d.PollIntervalSeconds == 0 || d.PollIntervalSeconds >= d.CPUDemand.MaximumReadSeconds) {
+		return fmt.Errorf("CPU actions require the platform selection namespace, observation, a shared budget and a poll interval below the read deadline")
+	}
 	if d == nil || d.CPUDemand == nil && d.CPUSamplingBudget == nil {
 		return nil
 	}
@@ -212,7 +218,7 @@ func (d *DSGAConfig) validateCPUSamplingBudget() error {
 	return d.CPUSamplingBudget.Validate(*d.CPUDemand)
 }
 
-// 仅沿两个可信观测设置检查准确拼写、重复、空值和缺项。其他字段沿用原模式。
+// 仅沿可信 CPU 设置检查准确拼写、重复、空值和缺项。其他字段沿用原模式。
 func checkDemandKeys(raw json.RawMessage, depth int, section string, limits any) error {
 	if depth == 1 && bytes.Equal(raw, []byte("null")) {
 		return nil

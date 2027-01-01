@@ -706,6 +706,8 @@ type Tick struct {
 }
 
 type PGLoopOptions struct {
+	// Requires an independent approval, the original idle Owner and a current observation.
+	ApplyCPU bool
 	// Optional observation only, coupled to this owner's lifetime. The callback
 	// must return promptly and never issue an action from these diagnostics.
 	CPUDemand         *cpureader.DemandConfig
@@ -1127,6 +1129,7 @@ func (worker *PGWorker) Run(ctx context.Context, options PGLoopOptions) error {
 		if evidence != nil && callCtx.Err() == nil {
 			tick.CPUReview = monitor.reviewCPU(time.Now(), worker, evidence)
 		}
+		monitor.finishSample(worker, evidence, nextLeaseRenew)
 		tick.Cache, worker.cacheDiagnostic = worker.cacheDiagnostic, nil
 		tick.SuspensionDrain = worker.suspensionDrain
 		worker.suspensionDrain = nil
