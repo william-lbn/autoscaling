@@ -634,9 +634,10 @@ func runQEMU(
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			cfg.managedMemory.Run(ctx, func(err error) {
+			cost := pollPressure{state: managedCPUState}
+			cfg.managedMemory.RunWithPollObserver(ctx, func(err error) {
 				logger.Warn("DSGA original memory action remains blocked or unconfirmed", zap.Error(err))
-			})
+			}, cost.begin)
 		}()
 	}
 

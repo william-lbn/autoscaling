@@ -348,7 +348,14 @@ func (r *Runner) periodicTick(ctx context.Context, pace *publicationPace, steady
 	// 发布有自己的有限窗口，不借它重新派发；父ctx取消仍立即传播。
 	publishCtx, publishCancel := context.WithTimeout(ctx, runnerPublicationTimeout)
 	defer publishCancel()
+	var finish func(bool)
+	if measured && sample.source.milliCPU != 0 && steady.observe != nil {
+		finish = steady.observe(publishCtx)
+	}
 	result := errors.Join(err, r.publishForTick(publishCtx, &sample))
+	if finish != nil {
+		finish(result == nil && sample.unchanged && publishCtx.Err() == nil)
+	}
 	if steady != nil && measured && result == nil && ctx.Err() == nil {
 		if end, ok := steady.meter.runnerCPU(); ok && end >= mid {
 			sample.publish = end - mid
@@ -373,6 +380,13 @@ func runnerObservationInterval(b Birth) time.Duration {
 }
 
 func (r *Runner) Run(ctx context.Context, report func(error)) {
+	r.RunWithPollObserver(ctx, report, nil)
+}
+
+// RunWithPollObserver brackets stable publications, outside the journal lock.
+// The optional observer is synchronous, private to this loop and has no
+// authority to change an observation, a command or the publication result.
+func (r *Runner) RunWithPollObserver(ctx context.Context, report func(error), observe func(context.Context) func(bool)) {
 	interval := runnerObservationInterval(r.birth)
 	timer := time.NewTicker(interval)
 	defer timer.Stop()
@@ -381,7 +395,7 @@ func (r *Runner) Run(ctx context.Context, report func(error)) {
 	if interval == compactDispatchInterval {
 		pace = &publicationPace{}
 	} else if meter, ok := r.initial.(runnerMeter); ok && r.birth.ProtocolVersion == 2 {
-		steady = &steadyPoll{meter: meter}
+		steady = &steadyPoll{meter: meter, observe: observe}
 	}
 	for {
 		handled, err := r.advanceMigrationSource(ctx)

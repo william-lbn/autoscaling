@@ -1,6 +1,7 @@
 package vmguard
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"time"
@@ -46,9 +47,10 @@ type quietWindow struct {
 	remaining  int
 }
 type steadyPoll struct {
-	meter  runnerMeter
-	window quietWindow
-	stats  steadyTotals
+	observe func(context.Context) func(bool)
+	meter   runnerMeter
+	window  quietWindow
+	stats   steadyTotals
 }
 
 // The per-tick CPU budget selects between ordinary polling and bounded
