@@ -19,6 +19,7 @@ const (
 )
 
 type guestActivity struct {
+	services                                                guestServiceSnapshot
 	at                                                      time.Time
 	all, pg, system, guard, user, kernel, idle, wait, steal int64
 }
@@ -77,6 +78,7 @@ func readGuestActivity(hasSystem bool) guestActivity {
 	s := guestActivity{at: time.Now(), all: guestGroupUsage("/sys/fs/cgroup"), pg: guestGroupUsage(pgCgroup), system: -1, guard: -1}
 	if hasSystem {
 		s.system = guestGroupUsage(systemCgroup)
+		s.services = readGuestServices()
 	}
 	if n := nativeGuardCPU(); n >= 0 {
 		s.guard = n / 1000
@@ -96,6 +98,9 @@ func activityDelta(old, now int64) int64 {
 func (s guestActivity) report(generation int64, prev guestActivity) {
 	if generation <= 0 || !s.at.After(prev.at) {
 		return
+	}
+	if s.system >= 0 || prev.system >= 0 {
+		s.services.report(generation, prev.services)
 	}
 	log.Printf("DSGA_GUEST_ACTIVITY generation=%d elapsed_us=%d all_us=%d pg_us=%d system_us=%d guard_us=%d user_ticks=%d kernel_ticks=%d idle_ticks=%d wait_ticks=%d steal_ticks=%d",
 		generation, s.at.Sub(prev.at).Microseconds(), activityDelta(prev.all, s.all),
