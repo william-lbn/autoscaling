@@ -33,11 +33,6 @@ func prepareCompactStartup(root string, plan normalBuildPlan, controls uint32) e
 	if controls != 1 && controls != 2 {
 		return fmt.Errorf("unknown system service controls")
 	}
-	if controls == 2 {
-		if err := ensureSystemRunAlias(root, 0); err != nil {
-			return err
-		}
-	}
 	for _, file := range []struct {
 		name     string
 		original string

@@ -86,3 +86,19 @@ func managedClockLaunch(service string) (string, error) {
     exec /neonvm/bin/chronyd -u "$clock_user" -n -f /neonvm/config/chrony.conf -l /var/log/chrony/chrony.log ;;`, role.User, role.UID, role.GID, strings.Join(role.PrivatePaths, " "))
 	return strings.Replace(service, entry, launch, 1), nil
 }
+
+// Prepare the service namespace before sealing the image. The need for
+// /var/run follows the service launcher, independent of the physical kernel.
+// Only vminit mounts /run. Never create a PID file or socket at build time.
+func prepareManagedServiceRuntime(root string, plan normalBuildPlan, controls, owner uint32) error {
+	if controls == 1 {
+		return nil
+	}
+	if controls != 2 {
+		return fmt.Errorf("unsupported system service controls %d", controls)
+	}
+	if plan.ExecutionModel != resourceguard.TrustedControllerExecutionModel {
+		return nil
+	}
+	return ensureSystemRunAlias(root, owner)
+}

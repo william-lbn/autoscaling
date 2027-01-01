@@ -308,6 +308,9 @@ func main() {
 					log.Fatal(err)
 				}
 			}
+			if e := prepareManagedServiceRuntime(*normalManifestRoot, plan, uint32(*normalOrdinaryControls), 0); e != nil {
+				log.Fatal(e)
+			}
 			if resourceguard.IsCompactKernelProfile(*normalPhysicalKernelProfile) {
 				if e := prepareCompactStartup(*normalManifestRoot, plan, uint32(*normalOrdinaryControls)); e != nil {
 					log.Fatal(e)
