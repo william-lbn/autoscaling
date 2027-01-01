@@ -3,15 +3,16 @@
 package resourceguard
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"time"
 
 	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 	"github.com/neondatabase/autoscaling/pkg/neonvm/cpuscaling"
-	"golang.org/x/sys/unix"
 )
 
 // Keep the original VM generation independent of memory revisions. Persist
@@ -87,6 +88,22 @@ func (v *normalGuestResourceInstance) reconcileCPUTopology(ctx context.Context, 
 	return online, err
 }
 
+// A virtio port can report POLLIN while its host is disconnected. Only an
+// actual byte starts a CPU request. The existing stream waits for that byte
+// under the service context and treats a partial frame followed by EOF as a
+// failure. Neither the command deadline nor the host deadline is renewed.
+func beginCPUFrame(ctx context.Context, port *initialGuestStream) (io.Reader, context.CancelFunc, error) {
+	port.started = false
+	port.ctx = ctx
+	var lead [1]byte
+	if _, err := io.ReadFull(port, lead[:]); err != nil {
+		return nil, nil, err
+	}
+	call, cancel := context.WithTimeout(ctx, time.Second)
+	port.ctx = call
+	return io.MultiReader(bytes.NewReader(lead[:]), port), cancel, nil
+}
+
 // The root-only virtio character device belongs to this QEMU. No TCP,
 // filesystem path or user-supplied descriptor is accepted. The HTTP daemon
 // continues to reject writes. A missing port on an earlier Guest confers
@@ -101,30 +118,17 @@ func (v *normalGuestResourceInstance) serveCPUTopology(ctx context.Context) {
 	}
 	defer port.close()
 	for ctx.Err() == nil {
-		fds := []unix.PollFd{{Fd: int32(port.fd), Events: unix.POLLIN}}
-		n, e := unix.Poll(fds, 250)
-		if e == unix.EINTR || n == 0 && e == nil {
-			continue
-		}
-		if e != nil || fds[0].Revents&(unix.POLLNVAL|unix.POLLERR) != 0 {
+		frame, cancel, e := beginCPUFrame(ctx, port)
+		if e != nil {
+			if ctx.Err() == nil {
+				log.Printf("CPU topology channel read failed: %v", e)
+			}
 			return
 		}
-		if fds[0].Revents&unix.POLLIN == 0 {
-			// The host opens a connection only for one authorized intent.
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(100 * time.Millisecond):
-			}
-			continue
-		}
-		call, cancel := context.WithTimeout(ctx, time.Second)
-		port.ctx = call
-		port.started = false
-		req, e := bootprotocol.ReadCPURequest(port)
+		req, e := bootprotocol.ReadCPURequest(frame)
 		if e == nil {
 			var online uint32
-			online, e = v.reconcileCPUTopology(call, req.Topology)
+			online, e = v.reconcileCPUTopology(port.ctx, req.Topology)
 			if e == nil {
 				e = bootprotocol.WriteCPUReply(port, bootprotocol.CPUReply{Request: req, Online: online})
 			}
