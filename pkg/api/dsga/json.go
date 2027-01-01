@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"reflect"
 	"strconv"
 	"strings"
@@ -95,16 +94,12 @@ func schemaForObject(destination reflect.Type) (*objectSchema, error) {
 // 持久账本有多条完整历史，显式扩大对象边界；请求入口仍使用原64KiB/2048默认值。
 // 上限封顶1MiB/65536个值，禁止以可配置的无限制解码破坏内存边界。
 func UnmarshalObjectBounded(data []byte, into any, maxBytes, maxValues int) error {
-	if err := ValidateJSON(data, maxBytes, maxValues); err != nil {
+	fields, err := checkDocument(data, maxBytes, maxValues, 1<<20, 65536)
+	if err != nil {
 		return err
 	}
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
+	if fields == nil {
 		return fmt.Errorf("DSGA value requires an object")
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
 	}
 	destinationType := reflect.TypeOf(into)
 	if destinationType == nil || destinationType.Kind() != reflect.Pointer || destinationType.Elem().Kind() != reflect.Struct {
@@ -118,13 +113,13 @@ func UnmarshalObjectBounded(data []byte, into any, maxBytes, maxValues int) erro
 		return err
 	}
 	for _, field := range schema.fields {
-		raw, present := fields[field.name]
+		null, present := fields[field.name]
 		if !present && !field.optional {
 			return fmt.Errorf("missing DSGA field %q", field.name)
 		}
 		// encoding/json会把null布尔/整数静默变成零值，Rust/C则不接受。可为null
 		// 的协议字段必须显式使用指针；字节slice的null由各模型的Planned语义处理。
-		if present && !field.nullable && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		if present && !field.nullable && null {
 			return fmt.Errorf("nonnull DSGA field %q is null", field.name)
 		}
 	}
@@ -153,63 +148,110 @@ func ValidateObservationJSON(data []byte, maxBytes, maxValues int) error {
 }
 
 func validateJSONLimits(data []byte, maxBytes, maxValues, byteLimit, valueLimit int) error {
-	if maxBytes < 1 || maxBytes > byteLimit || maxValues < 1 || maxValues > valueLimit || len(data) > maxBytes || !utf8.Valid(data) {
-		return fmt.Errorf("invalid DSGA JSON size or UTF-8")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	tokens := 0
-	if err := uniqueValue(decoder, 0, &tokens, maxValues); err != nil {
-		return err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return fmt.Errorf("trailing DSGA JSON data")
-	}
-	return nil
+	_, err := checkDocument(data, maxBytes, maxValues, byteLimit, valueLimit)
+	return err
 }
 
-func uniqueValue(decoder *json.Decoder, depth int, tokens *int, maxValues int) error {
-	*tokens += 1
-	if depth > 32 || *tokens > maxValues {
-		return fmt.Errorf("DSGA JSON exceeds structural limits")
+// encoding/json owns the grammar, Unicode escape handling and typed decoding.
+// Walk validated bytes once for the extra protocol rules. Retain only names
+// and nullness, never a second copy of each nested value or a cross-read cache.
+func checkDocument(data []byte, maxBytes, maxValues, byteLimit, valueLimit int) (map[string]bool, error) {
+	if maxBytes < 1 || maxBytes > byteLimit || maxValues < 1 || maxValues > valueLimit || len(data) > maxBytes || !utf8.Valid(data) {
+		return nil, fmt.Errorf("invalid DSGA JSON size or UTF-8")
 	}
-	token, err := decoder.Token()
-	if err != nil {
-		return err
+	if !json.Valid(data) {
+		return nil, fmt.Errorf("invalid DSGA JSON document")
 	}
-	delim, isDelim := token.(json.Delim)
-	if !isDelim {
-		return nil
+	v := documentIndex{data: data, remaining: maxValues}
+	return v.value(0)
+}
+
+type documentIndex struct {
+	data           []byte
+	pos, remaining int
+}
+
+// All calls that expect a token are within a complete, validated document.
+func (v *documentIndex) next() byte {
+	for v.data[v.pos] <= ' ' {
+		v.pos++
 	}
-	switch delim {
+	return v.data[v.pos]
+}
+
+func (v *documentIndex) quoted() ([]byte, bool) {
+	start := v.pos
+	v.pos++
+	escaped := false
+	for {
+		switch v.data[v.pos] {
+		case '"':
+			v.pos++
+			return v.data[start:v.pos], escaped
+		case '\\':
+			escaped = true
+			v.pos++
+		}
+		v.pos++
+	}
+}
+
+func (v *documentIndex) value(depth int) (map[string]bool, error) {
+	v.remaining--
+	if depth > 32 || v.remaining < 0 {
+		return nil, fmt.Errorf("DSGA JSON exceeds structural limits")
+	}
+	switch v.next() {
 	case '{':
-		seen := make(map[string]bool)
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-			if err != nil {
-				return err
+		v.pos++
+		fields := make(map[string]bool)
+		for v.next() != '}' {
+			if len(fields) > 0 {
+				v.pos++
+				v.next()
+			} // comma
+			raw, escaped := v.quoted()
+			var key string
+			if escaped {
+				if err := json.Unmarshal(raw, &key); err != nil {
+					return nil, err
+				}
+			} else {
+				key = string(raw[1 : len(raw)-1])
 			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return fmt.Errorf("non-string DSGA JSON key")
+			if _, ok := fields[key]; ok {
+				return nil, fmt.Errorf("duplicate DSGA field %q", key)
 			}
-			if seen[key] {
-				return fmt.Errorf("duplicate DSGA field %q", key)
-			}
-			seen[key] = true
-			if err := uniqueValue(decoder, depth+1, tokens, maxValues); err != nil {
-				return err
+			v.next()
+			v.pos++ // colon
+			fields[key] = v.next() == 'n'
+			if _, err := v.value(depth + 1); err != nil {
+				return nil, err
 			}
 		}
+		v.pos++
+		return fields, nil
 	case '[':
-		for decoder.More() {
-			if err := uniqueValue(decoder, depth+1, tokens, maxValues); err != nil {
-				return err
+		v.pos++
+		for v.next() != ']' {
+			if _, err := v.value(depth + 1); err != nil {
+				return nil, err
+			}
+			if v.next() == ',' {
+				v.pos++
 			}
 		}
+		v.pos++
+	case '"':
+		v.quoted()
 	default:
-		return fmt.Errorf("unexpected DSGA JSON delimiter")
+		for v.pos < len(v.data) {
+			b := v.data[v.pos]
+			if b <= ' ' || b == ',' || b == ']' || b == '}' {
+				break
+			}
+			v.pos++
+		}
 	}
-	_, err = decoder.Token()
-	return err
+	return nil, nil
 }
