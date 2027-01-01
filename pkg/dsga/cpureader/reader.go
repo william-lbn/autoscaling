@@ -60,7 +60,17 @@ type frame struct {
 }
 
 func (r *Reader) frame(ctx context.Context, binding journal.Binding, compute string) (frame, error) {
+	return r.readFrame(ctx, binding, compute, nil, "")
+}
+
+func (r *Reader) readFrame(ctx context.Context, binding journal.Binding, compute string, usage *UsageSample, side string) (frame, error) {
 	var f frame
+	mark := func(step string) {
+		if usage != nil {
+			usage.stage(side + "_" + step)
+		}
+	}
+	mark("vm")
 	vm, err := r.source.vm(ctx, binding.Namespace, binding.Name)
 	if err != nil || vm == nil {
 		return f, errors.Join(err, fmt.Errorf("original CPU VM unavailable"))
@@ -74,6 +84,7 @@ func (r *Reader) frame(ctx context.Context, binding journal.Binding, compute str
 		(vm.Status.Phase != vmv1.VmRunning && vm.Status.Phase != vmv1.VmScaling && vm.Status.Phase != vmv1.VmPending) {
 		return f, errors.Join(heldErr, fmt.Errorf("current original CPU VM is absent, historical or changing identity"))
 	}
+	mark("journal")
 	original, inspectErr := journal.Inspect(vm, binding)
 	if inspectErr != nil {
 		return f, inspectErr
@@ -82,10 +93,12 @@ func (r *Reader) frame(ctx context.Context, binding journal.Binding, compute str
 	if originalState.Migration != nil && originalState.Migration.SourceNoResumeIntentSequence != 0 {
 		return f, ErrPending
 	}
+	mark("contract")
 	maximum, committed, err := vm.Spec.DSGARuntimeCPUBudget()
 	if err != nil {
 		return f, err
 	}
+	mark("birth")
 	cm, err := r.source.configMap(ctx, binding.Namespace, vmguard.BindingName(binding))
 	if err != nil {
 		return f, err
@@ -95,6 +108,7 @@ func (r *Reader) frame(ctx context.Context, binding journal.Binding, compute str
 		return f, err
 	}
 	// Birth在QEMU启动前已固定；不读PG初始化后才有的runtime selection或publication。
+	mark("pod")
 	pod, err := r.source.pod(ctx, binding.Namespace, vm.Status.PodName)
 	if err != nil || pod == nil {
 		return f, errors.Join(err, fmt.Errorf("original CPU Pod unavailable"))
@@ -107,6 +121,7 @@ func (r *Reader) frame(ctx context.Context, binding journal.Binding, compute str
 		vm.Spec.RunnerPort <= 0 || vm.Spec.RunnerPort > 65535 || pod.Spec.HostNetwork {
 		return f, fmt.Errorf("current CPU endpoint is not the original same-Pod Runner")
 	}
+	mark("container")
 	runnerCount := 0
 	for _, container := range pod.Spec.Containers {
 		if container.Name != "neonvm-runner" {
@@ -133,6 +148,7 @@ func (r *Reader) frame(ctx context.Context, binding journal.Binding, compute str
 	if runnerCount != 1 || stateCount != 1 {
 		return f, fmt.Errorf("original Runner CPU task source is ambiguous")
 	}
+	mark("node")
 	node, err := r.source.node(ctx, pod.Spec.NodeName)
 	if err != nil || node == nil {
 		return f, errors.Join(err, fmt.Errorf("original CPU Node unavailable"))
@@ -140,6 +156,7 @@ func (r *Reader) frame(ctx context.Context, binding journal.Binding, compute str
 	if string(node.UID) != birth.Identity.NodeUID || node.DeletionTimestamp != nil {
 		return f, fmt.Errorf("original CPU Node changed")
 	}
+	mark("commitment")
 	fact, err := hostguard.InspectCPUCommitment(node, binding, pod.Name, string(pod.UID), maximum, committed)
 	if err != nil {
 		return f, err
@@ -149,6 +166,7 @@ func (r *Reader) frame(ctx context.Context, binding journal.Binding, compute str
 		return f, fmt.Errorf("original Node lacks the complete current Pod CPU request")
 	}
 	// 原出生已关闭、来源读取未知或格式异常都不能发新资格；不推断退出后再收养。
+	mark("closure")
 	for _, name := range []string{vmguard.ExitClaimName(binding, birth), vmguard.StoppedPodClaimName(binding, birth)} {
 		_, err := r.source.configMap(ctx, binding.Namespace, name)
 		if !apierrors.IsNotFound(err) {
@@ -176,10 +194,11 @@ func (r *Reader) observe(ctx context.Context, binding journal.Binding, computeIn
 	}
 	bounded, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	before, err := r.frame(bounded, binding, computeInstanceID)
+	before, err := r.readFrame(bounded, binding, computeInstanceID, usage, "before")
 	if err != nil {
 		return nil, err
 	}
+	usage.stage("nonce")
 	nonceRaw := make([]byte, 16)
 	if _, err = rand.Read(nonceRaw); err != nil {
 		return nil, err
@@ -200,18 +219,25 @@ func (r *Reader) observe(ctx context.Context, binding journal.Binding, computeIn
 		req.Header.Set(api.CPUUsageHeader, api.CPUUsageVersion)
 		usage.started = time.Now()
 	}
+	usage.stage("transport")
 	resp, err := r.http.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	usage.stage("http_status")
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusServiceUnavailable {
+			usage.stage("runner_unavailable")
+		}
 		return nil, fmt.Errorf("original CPU readback status %d", resp.StatusCode)
 	}
+	usage.stage("response_body")
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
 	if err != nil || len(raw) > 4096 {
 		return nil, errors.Join(err, fmt.Errorf("original CPU readback exceeds bound"))
 	}
+	usage.stage("encoding")
 	var answer api.VCPUCgroup
 	if usage != nil {
 		answer, err = decodeCPUUsage(raw)
@@ -228,6 +254,7 @@ func (r *Reader) observe(ctx context.Context, binding journal.Binding, computeIn
 			return nil, fmt.Errorf("original CPU readback has trailing content")
 		}
 	}
+	usage.stage("identity")
 	observation := answer.Managed
 	if observation == nil || answer.HistoricalGuest != nil || observation.Validate() != nil || observation.ObservationNonce != nonce ||
 		observation.ObservedBootTimeNS == 0 || observation.Identity != before.identity || observation.Generation > before.vm.Generation ||
@@ -235,14 +262,16 @@ func (r *Reader) observe(ctx context.Context, binding journal.Binding, computeIn
 		observation.CommittedMillicores != before.committed || observation.TargetMillicores < uint32(before.vm.Spec.Guest.CPUs.Min) {
 		return nil, fmt.Errorf("current CPU challenge is missing, foreign, stale or outside the original envelope")
 	}
+	usage.stage("quota")
 	current, err := observation.Millicores()
 	if err != nil || uint32(answer.VCPUs) != current {
 		return nil, fmt.Errorf("CPU response differs from actual kernel quota")
 	}
-	after, err := r.frame(bounded, binding, computeInstanceID)
+	after, err := r.readFrame(bounded, binding, computeInstanceID, usage, "after")
 	if err != nil {
 		return nil, err
 	}
+	usage.stage("source_changed")
 	if before.vm.Generation != after.vm.Generation || !reflect.DeepEqual(before.vm.Spec, after.vm.Spec) ||
 		before.birthRef != after.birthRef || !reflect.DeepEqual(before.birth, after.birth) || before.identity != after.identity ||
 		before.pod.Name != after.pod.Name || before.pod.Status.PodIP != after.pod.Status.PodIP || before.containerID != after.containerID ||
@@ -255,6 +284,7 @@ func (r *Reader) observe(ctx context.Context, binding journal.Binding, computeIn
 		return nil, fmt.Errorf("original CPU sources changed during this challenge")
 	}
 	// 其他Pod使Node RV/sequence前进可接受；原CPU行持有未增授、未退还。
+	usage.stage("pending")
 	if observation.Pending || observation.Generation != after.vm.Generation ||
 		current != uint32(after.vm.Spec.Guest.CPUs.Use) || observation.OnlineVCPUs != after.vm.Spec.Guest.CPUs.Use.RoundedUp() {
 		return observation, ErrPending

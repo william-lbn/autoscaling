@@ -232,3 +232,50 @@ func (b *CPUSamplingBudget) tryAcquire(ctx context.Context, t *cpuSamplingTurn) 
 	})
 	return read, release, true
 }
+
+// sampleStartDelay estimates replenishment before starting an entire optional
+// read. Both fences read Lease/VM/Lease. Each frame reads the VM, birth,
+// Pod, Node and two closure claims. An enabled review reads two approvals.
+// This estimate never grants permission: every request still uses Wait.
+func (b *CPUSamplingBudget) sampleStartDelay(now time.Time, approved bool) time.Duration {
+	const fence, frame, review = 3, 6, 2
+	reads := 2 * (fence + frame)
+	if approved {
+		reads += review
+	}
+	target := min(float64(b.work.Burst()), float64(b.config.BusinessReserveTokens)+float64(reads))
+	short := target - b.work.TokensAt(now)
+	if short <= 0 {
+		return 0
+	}
+	ns := math.Ceil(short * float64(time.Second) / float64(b.work.Limit()))
+	if ns >= float64(math.MaxInt64) {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(ns)
+}
+
+// Only the asynchronous collector schedules a start. Never reserve future
+// tokens, wait inside an API call, retry a partial read or extend the slot.
+func (b *CPUSamplingBudget) beginSample(ctx context.Context, approved bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	now := time.Now()
+	delay := b.sampleStartDelay(now, approved)
+	if delay == 0 {
+		return nil
+	}
+	end, ok := ctx.Deadline()
+	if !ok || delay >= end.Sub(now) {
+		return errCPUSamplingBusy
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return ctx.Err()
+	}
+}

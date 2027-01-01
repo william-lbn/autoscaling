@@ -2,6 +2,7 @@ package owner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -34,6 +35,7 @@ type cpuScope struct {
 }
 
 type cpuPoint struct {
+	readFailure     string
 	slot            *cpuApplySlot
 	approvalUID     string
 	authority       runtimeselection.CPUAuthority
@@ -150,6 +152,23 @@ func (w *PGWorker) demandScope() (cpuScope, bool) {
 	return cpuScope{instance, epoch, status.AppliedGeneration, status.AppliedSHA256}, true
 }
 
+// Only constants from this package and cpureader are exported to diagnostics.
+func (p cpuPoint) failed(stage string, err error) cpuPoint {
+	p.sample = nil
+	p.readFailure = "cpu_read_" + stage
+	switch {
+	case errors.Is(err, errCPUSamplingBusy):
+		p.readFailure += "_budget"
+	case errors.Is(err, context.DeadlineExceeded):
+		p.readFailure += "_deadline"
+	case errors.Is(err, context.Canceled):
+		p.readFailure += "_canceled"
+	case errors.Is(err, ErrLeadershipLost):
+		p.readFailure += "_leadership"
+	}
+	return p
+}
+
 // Both ends of a counter read must still be from this owner, this PG boot,
 // the same journal revision and the same runtime contract. No follow-on write
 // is authorized even when all observations agree.
@@ -177,32 +196,38 @@ func readCPUPoint(ctx context.Context, session *Session, reader *cpureader.Reade
 	point := cpuPoint{scope: scope, started: time.Now()}
 	before, err := session.checkSnapshot(ctx)
 	if err != nil {
-		return point
+		return point.failed("owner_before", err)
 	}
 	seq, firstVM, ok := originalCPUPoint(before, scope, session.Actor())
 	if !ok {
-		return point
+		return point.failed("state_before", nil)
 	}
-	sample, err := reader.ObserveUsage(ctx, session.binding, scope.instance.ComputeInstanceID)
+	sample, stage, err := reader.ObserveUsageWithStage(ctx, session.binding, scope.instance.ComputeInstanceID)
 	if err != nil {
-		return point
+		return point.failed(stage, err)
 	}
 	// No synchronous network I/O on the admission renewal path. Keep all
 	// additional reads within the same optional sampling slot and deadline.
 	if verify != nil {
 		point.authority, point.approvalUID, err = verify(ctx)
 		if err != nil || !point.authority.Active || point.approvalUID == "" {
+			if err != nil {
+				return point.failed("approval", err)
+			}
 			point.approvalMissing = true
 			return point
 		}
 	}
 	after, err := session.checkSnapshot(ctx)
 	if err != nil || ctx.Err() != nil {
-		return point
+		return point.failed("owner_after", errors.Join(err, ctx.Err()))
 	}
 	last, vm, valid := originalCPUPoint(after, scope, session.Actor())
-	if !valid || seq != last || firstVM.Generation != vm.Generation {
-		return point
+	if !valid {
+		return point.failed("state_after", nil)
+	}
+	if seq != last || firstVM.Generation != vm.Generation {
+		return point.failed("owner_changed", nil)
 	}
 	point.vm = vm
 	point.sample, point.sequence, point.generation = sample, seq, vm.Generation
@@ -221,6 +246,11 @@ func (m *cpuMonitor) report(p cpuPoint, signal *cpureader.DemandSignal, reason s
 
 func (m *cpuMonitor) accept(p cpuPoint, now time.Time) *cpuProposalEvidence {
 	prior := m.previous
+	if p.readFailure != "" {
+		m.invalidate()
+		m.report(p, nil, p.readFailure)
+		return nil
+	}
 	if p.approvalMissing || prior != nil && prior.approvalUID != p.approvalUID {
 		m.invalidate()
 		m.report(p, nil, "cpu_approval_unavailable_or_changed")
@@ -391,6 +421,11 @@ func (m *cpuMonitor) startChecked(ctx context.Context, session *Session, reader 
 	// stop drains the channel on shutdown, including a cancelled read.
 	retain := m.enabled && verify != nil && m.previous != nil && m.outstanding == nil
 	go func() {
+		if err := m.budget.beginSample(read, verify != nil); err != nil {
+			release()
+			results <- (cpuPoint{scope: scope, completed: time.Now()}).failed("start", err)
+			return
+		}
 		if !retain {
 			results <- collectCPUPoint(read, release, session, reader, scope, verify)
 			return
@@ -398,7 +433,9 @@ func (m *cpuMonitor) startChecked(ctx context.Context, session *Session, reader 
 		p := readCPUPoint(read, session, reader, scope, verify)
 		p.completed = time.Now()
 		if read.Err() != nil || p.sample == nil {
-			p.sample = nil
+			if p.sample != nil {
+				p = p.failed("completion", read.Err())
+			}
 			release()
 		} else {
 			p.slot = &cpuApplySlot{ctx: read, release: func() { cancel(); release() }}
@@ -411,8 +448,8 @@ func collectCPUPoint(ctx context.Context, release func(), session *Session, read
 	defer release()
 	p := readCPUPoint(ctx, session, reader, scope, verify)
 	p.completed = time.Now()
-	if ctx.Err() != nil {
-		p.sample = nil
+	if ctx.Err() != nil && p.sample != nil {
+		p = p.failed("completion", ctx.Err())
 	}
 	return p
 }

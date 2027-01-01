@@ -16,6 +16,7 @@ import (
 // UsageSample can only be populated by a fresh, confirmed ObserveUsage.
 // Keep local monotonic times and source references private to this process.
 type UsageSample struct {
+	failedAt                  string
 	observation               runnercpu.Observation
 	counterUS, startNS        uint64
 	started, finished         time.Time
@@ -37,11 +38,25 @@ type UsageInterval struct {
 // ObserveUsage performs one challenge without retries. Older runners only
 // support Observe. On any error discard the baseline before sampling again.
 func (r *Reader) ObserveUsage(ctx context.Context, binding journal.Binding, computeInstanceID string) (*UsageSample, error) {
-	var sample UsageSample
+	sample, _, err := r.ObserveUsageWithStage(ctx, binding, computeInstanceID)
+	return sample, err
+}
+
+// ObserveUsageWithStage never returns a partial sample. Only fixed stage codes
+// may be recorded by the owner. HTTP bodies, resource names and errors stay local.
+func (r *Reader) ObserveUsageWithStage(ctx context.Context, binding journal.Binding, computeInstanceID string) (*UsageSample, string, error) {
+	sample := UsageSample{failedAt: "binding"}
 	if _, err := r.observe(ctx, binding, computeInstanceID, &sample); err != nil {
-		return nil, err
+		return nil, sample.failedAt, err
 	}
-	return &sample, nil
+	sample.failedAt = ""
+	return &sample, "", nil
+}
+
+func (s *UsageSample) stage(name string) {
+	if s != nil {
+		s.failedAt = name
+	}
 }
 
 func decodeCPUUsage(raw []byte) (api.VCPUCgroup, error) {
