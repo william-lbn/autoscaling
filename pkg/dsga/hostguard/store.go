@@ -221,23 +221,35 @@ func (s *Store) node(ctx context.Context) (*core.Node, error) {
 }
 
 func inspect(n *core.Node, binding Binding) (*Snapshot, error) {
-	if n == nil || n.Name != binding.NodeName || n.UID != binding.NodeUID || n.ResourceVersion == "" {
-		return nil, fmt.Errorf("original Host Node response identity changed")
+	m, err := inspectProtectedLedger(n, &binding, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &Snapshot{node: n.DeepCopy(), model: m}, nil
+}
+
+// Writers supply their original binding. An independent CPU reader derives
+// the binding from this same protected document and still matches the live
+// node. No path can supply a decoded model separately from the node bytes.
+func inspectProtectedLedger(n *core.Node, expected *Binding, reader *CPUCommitmentInspector) (Model, error) {
+	if n == nil || n.ResourceVersion == "" || (expected != nil && (n.Name != expected.NodeName || n.UID != expected.NodeUID)) {
+		return Model{}, fmt.Errorf("original Host Node response identity changed")
 	}
 	raw, hasLedger := n.Annotations[LedgerAnnotation]
 	origin, hasOrigin := n.Annotations[OriginAnnotation]
 	protected := slices.Contains(n.Finalizers, ProtectionFinalizer)
 	if !hasLedger && !hasOrigin && !protected {
-		return nil, ErrUninitialized
+		return Model{}, ErrUninitialized
 	}
 	if len(raw) > MaxRawBytes || !protected {
-		return nil, fmt.Errorf("original Host ledger missing, malformed or unprotected; reset forbidden")
+		return Model{}, fmt.Errorf("original Host ledger missing, malformed or unprotected; reset forbidden")
 	}
-	var m Model
-	if json.Unmarshal([]byte(raw), &m) != nil || m.Binding != binding || origin != "1:"+m.Origin {
-		return nil, fmt.Errorf("original Host ledger identity/content changed; reset forbidden")
+	m, err := reader.decode(raw)
+	if err != nil || n.Name != m.Binding.NodeName || n.UID != m.Binding.NodeUID ||
+		(expected != nil && m.Binding != *expected) || origin != "1:"+m.Origin {
+		return Model{}, fmt.Errorf("original Host ledger identity/content changed; reset forbidden")
 	}
-	return &Snapshot{node: n.DeepCopy(), model: m}, nil
+	return m, nil
 }
 
 func (s *Store) Load(ctx context.Context) (*Snapshot, error) {

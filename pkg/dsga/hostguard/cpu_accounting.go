@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	kuberesource "k8s.io/kubernetes/pkg/api/v1/resource"
 	"math"
+	"sync/atomic"
 )
 
 const CPUAccountingVersion uint32 = 1
@@ -124,22 +125,51 @@ func (m Model) CheckCPUCapacity(node *core.Node) error {
 
 // InspectCPUCommitment只有本次原Node读取中的完整v11行才可给出事实；不依赖PG已初始化。
 func InspectCPUCommitment(node *core.Node, vm journal.Binding, podName, podUID string, maximum, committed uint32) (runnercpu.NodeCommitment, error) {
+	return (*CPUCommitmentInspector)(nil).Inspect(node, vm, podName, podUID, maximum, committed)
+}
+
+// CPUCommitmentInspector belongs to one Runner. Only one successful bounded
+// decode is retained. No node, commitment, authorization or capacity result
+// is retained. Racing replacements can only cause another decode.
+type CPUCommitmentInspector struct {
+	last atomic.Pointer[decodedCPULedger]
+}
+
+type decodedCPULedger struct {
+	raw   string
+	model Model
+}
+
+func (c *CPUCommitmentInspector) decode(raw string) (Model, error) {
+	if c != nil {
+		if found := c.last.Load(); found != nil && found.raw == raw {
+			return found.model.Clone(), nil
+		}
+	}
+	var m Model
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return Model{}, err
+	}
+	if c != nil {
+		c.last.Store(&decodedCPULedger{raw: raw, model: m.Clone()})
+	}
+	return m, nil
+}
+
+// Inspect re-evaluates the live node, placement and request on every call.
+func (c *CPUCommitmentInspector) Inspect(node *core.Node, vm journal.Binding, podName, podUID string, maximum, committed uint32) (runnercpu.NodeCommitment, error) {
 	var none runnercpu.NodeCommitment
-	if node == nil || maximum == 0 || committed < maximum {
+	if node == nil || node.DeletionTimestamp != nil || maximum == 0 || committed < maximum {
 		return none, fmt.Errorf("original Node-Pod CPU maximum required")
 	}
-	var model Model
-	if err := json.Unmarshal([]byte(node.Annotations[LedgerAnnotation]), &model); err != nil {
-		return none, err
-	}
-	snapshot, err := inspect(node, model.Binding)
+	model, err := inspectProtectedLedger(node, nil, c)
 	if err != nil || (model.ProtocolVersion != 11 && model.ProtocolVersion != 12) || model.Profile == nil || model.Profile.CPUAccountingVersion != CPUAccountingVersion {
 		return none, fmt.Errorf("original protected v11 CPU domain is not qualified")
 	}
 	if err = model.CheckResourceCapacity(node); err != nil {
 		return none, err
 	}
-	row, err := snapshot.model.Placement(podUID)
+	row, err := model.Placement(podUID)
 	if err != nil || !row.Managed || row.CPUAccountingVersion != CPUAccountingVersion || row.Namespace != vm.Namespace ||
 		row.PodName != podName || row.VMName != vm.Name || row.VMUID != string(vm.VMUID) || row.Incarnation != vm.Incarnation ||
 		row.CommittedCPUMillicores < control.Uint64(committed) {

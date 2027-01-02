@@ -349,12 +349,13 @@ func authorizeManagedCPU(id runnercpu.Identity, fixedMin, fixedMax vmv1.MilliCPU
 	if namespace == "" || name == "" || podName == "" {
 		return managedCPUSource{}, fmt.Errorf("original CPU Kubernetes source missing")
 	}
+	var observations cpuCommitmentReader
 	return managedCPUSource{
 		initialGeneration: managedCPUInitialGeneration(id, fixedMin, fixedMax, fixedPodCPU, vms.NeonvmV1(), core.CoreV1(), namespace, name, podName),
 		authorize:         managedCPUAuthority(id, fixedMin, fixedMax, fixedPodCPU, vms.NeonvmV1(), core.CoreV1(), namespace, name, podName),
 		observe: func(ctx context.Context) (runnercpu.NodeCommitment, error) {
 			var fact runnercpu.NodeCommitment
-			read := managedCPUAuthorityMode(id, fixedMin, fixedMax, fixedPodCPU, vms.NeonvmV1(), core.CoreV1(), namespace, name, podName, false, &fact)
+			read := observations.authority(id, fixedMin, fixedMax, fixedPodCPU, vms.NeonvmV1(), core.CoreV1(), namespace, name, podName, false, &fact, nil)
 			err := read(ctx, runnercpu.Command{}, 0)
 			return fact, err
 		}}, nil
@@ -385,6 +386,19 @@ type cpuBirthSource struct {
 func managedCPUAuthoritySources(id runnercpu.Identity, fixedMin, fixedMax vmv1.MilliCPU, fixedPodCPU string,
 	vms vmtyped.NeonvmV1Interface, core coreclient.CoreV1Interface, namespace, name, podName string,
 	requireCommand bool, capture *runnercpu.NodeCommitment, captureBirth *cpuBirthSource) func(context.Context, runnercpu.Command, vmv1.MilliCPU) error {
+	return new(cpuCommitmentReader).authority(id, fixedMin, fixedMax, fixedPodCPU, vms, core, namespace, name, podName, requireCommand, capture, captureBirth)
+}
+
+// The observation closure outlives individual requests. Keep its decode
+// workspace private to this Runner and independent of all write requests.
+type cpuCommitmentReader struct {
+	vm   journal.ModelInspector
+	host hostguard.CPUCommitmentInspector
+}
+
+func (reader *cpuCommitmentReader) authority(id runnercpu.Identity, fixedMin, fixedMax vmv1.MilliCPU, fixedPodCPU string,
+	vms vmtyped.NeonvmV1Interface, core coreclient.CoreV1Interface, namespace, name, podName string,
+	requireCommand bool, capture *runnercpu.NodeCommitment, captureBirth *cpuBirthSource) func(context.Context, runnercpu.Command, vmv1.MilliCPU) error {
 	return func(ctx context.Context, c runnercpu.Command, cpu vmv1.MilliCPU) error {
 		bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
@@ -408,7 +422,7 @@ func managedCPUAuthoritySources(id runnercpu.Identity, fixedMin, fixedMax vmv1.M
 
 		// BootstrapHeld 只核外层 marker；原完整日志仍必须独立有界解码，不能把损坏/丢失当空闲。
 
-		original, inspectErr := journal.Inspect(vm, journal.Binding{Namespace: namespace, Name: name, VMUID: vm.UID, Incarnation: id.Incarnation})
+		original, inspectErr := reader.vm.Inspect(vm, journal.Binding{Namespace: namespace, Name: name, VMUID: vm.UID, Incarnation: id.Incarnation})
 		if inspectErr != nil {
 			return fmt.Errorf("original CPU journal is unconfirmed: %w", inspectErr)
 		}
@@ -466,7 +480,7 @@ func managedCPUAuthoritySources(id runnercpu.Identity, fixedMin, fixedMax vmv1.M
 		if err != nil || string(node.UID) != id.NodeUID || node.DeletionTimestamp != nil {
 			return errors.Join(err, fmt.Errorf("CPU Node differs from original Birth"))
 		}
-		fact, err := hostguard.InspectCPUCommitment(node, journal.Binding{Namespace: namespace, Name: name, VMUID: vm.UID,
+		fact, err := reader.host.Inspect(node, journal.Binding{Namespace: namespace, Name: name, VMUID: vm.UID,
 			Incarnation: id.Incarnation}, podName, id.RunnerPodUID, maximum, committed)
 		if err != nil {
 			return err
