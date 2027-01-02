@@ -5,7 +5,17 @@ api:
   address: "0.0.0.0:8686"
   playground: false
 sources:
+  # Keep the fast signals consumed by the compute scaler independent of
+  # device enumeration and filesystem probes. Both sources keep the
+  # default host namespace. Each metric family has exactly one writer.
   host_metrics:
+    type: host_metrics
+    collectors: [load, memory]
+    scrape_interval_secs: 1
+  # Operational counters use the collector's default cadence.
+  host_inventory:
+    type: host_metrics
+    collectors: [cgroups, cpu, disk, filesystem, host, network]
     filesystem:
       devices:
         excludes: [binfmt_misc]
@@ -13,11 +23,10 @@ sources:
         excludes: [binfmt_misc]
       mountPoints:
         excludes: ["*/proc/sys/fs/binfmt_misc"]
-    type: host_metrics
-    scrape_interval_secs: 1 # default is 15, but we scrape every 5s in autoscaler-agent
 sinks:
   prom_exporter:
     type: prometheus_exporter
     inputs:
       - host_metrics
+      - host_inventory
     address: "0.0.0.0:9100"
