@@ -51,7 +51,7 @@ func (l *linuxInitialLifecycle) observeCompactInitialHost(ctx context.Context, s
 	if err := l.recheckInitialAuthority(ctx, source); err != nil {
 		return out, err
 	}
-	out, err := l.readCompactHostQMP(ctx, source, process, challenge)
+	out, err := l.readCompactHostQMP(ctx, source, process, challenge, nil)
 	if err != nil {
 		return compactInitialHostObservation{}, err
 	}
@@ -62,7 +62,7 @@ func (l *linuxInitialLifecycle) observeCompactInitialHost(ctx context.Context, s
 }
 
 func (l *linuxInitialLifecycle) readCompactHostQMP(ctx context.Context, source initialBootSource,
-	process *initialBootProcess, challenge bootprotocol.InitialPrebootChallenge) (compactInitialHostObservation, error) {
+	process *initialBootProcess, challenge bootprotocol.InitialPrebootChallenge, live *LiveBandwidth) (compactInitialHostObservation, error) {
 	var out compactInitialHostObservation
 	connection, err := l.q.connect(ctx)
 	if err != nil {
@@ -98,23 +98,36 @@ func (l *linuxInitialLifecycle) readCompactHostQMP(ctx context.Context, source i
 	if err != nil {
 		return compactInitialHostObservation{}, err
 	}
-	before, err := process.observeCompactCPUGroup(ctx, l.r, source)
+	// Birth always uses the immutable contract. Runtime substitutes only
+	// the settled entitlement in a private copy. No cgroup value ever
+	// becomes its own expected target.
+	policy := *source.CompactBoot
+	if live != nil {
+		if !live.valid(source.Identity) {
+			return compactInitialHostObservation{}, fmt.Errorf("compact CPU change in progress")
+		}
+		policy.CPUMillicores = live.MilliCPU
+	}
+	before, err := process.observeCompactCPUGroup(ctx, l.r, source, policy.CPUMillicores)
 	if err != nil {
 		return compactInitialHostObservation{}, fmt.Errorf("read original compact QEMU CPU quota: %w", err)
 	}
 	out.CgroupPath, out.CPUQuota = before.leaf, before.quota
-	if err := source.CompactBoot.MatchHost(challenge, out.Memory, out.CPUs, out.CPUQuota); err != nil {
+	if live != nil && !before.matchesBandwidth(*live) {
+		return compactInitialHostObservation{}, fmt.Errorf("current compact CPU cgroup differs from settled intent")
+	}
+	if err := policy.MatchHost(challenge, out.Memory, out.CPUs, out.CPUQuota); err != nil {
 		return compactInitialHostObservation{}, err
 	}
 	out.Hardware, err = readInitialBootHardwareCurrent(ctx, l.q, connection, process, source, out.CPUs)
 	if err != nil {
 		return compactInitialHostObservation{}, fmt.Errorf("read original compact QEMU hardware: %w", err)
 	}
-	after, err := process.observeCompactCPUGroup(ctx, l.r, source)
+	after, err := process.observeCompactCPUGroup(ctx, l.r, source, policy.CPUMillicores)
 	if err != nil {
 		return compactInitialHostObservation{}, fmt.Errorf("recheck original compact QEMU CPU quota: %w", err)
 	}
-	if after != before {
+	if after != before || (live != nil && !live.valid(source.Identity)) {
 		return compactInitialHostObservation{}, fmt.Errorf("original compact QEMU CPU group or quota changed")
 	}
 	if err := process.checkPeer(connection, source); err != nil {

@@ -115,7 +115,7 @@ func (l *linuxInitialLifecycle) compactGateLocked(state *lockedState, proof *Ini
 			return fmt.Errorf("original compact completion file changed: %s", witness.name)
 		}
 	}
-	return validateInitialLifecyclePublication(l.r.birth, l.r.engine.binding, *proof)
+	return l.r.validation.completion(l.r.birth, l.r.engine.binding, *proof)
 }
 
 func (l *linuxInitialLifecycle) readCurrentCompact(ctx context.Context, source initialBootSource, process *initialBootProcess) (Observation, error) {
@@ -126,12 +126,16 @@ func (l *linuxInitialLifecycle) readCurrentCompact(ctx context.Context, source i
 		return Observation{}, errInitialBootUnavailable
 	}
 	proof := ready.Compact.Physical.Challenge
-	current, err := l.readCompactHostQMP(ctx, source, process, proof)
+	live, err := bandwidthForRead(ctx, source.Identity)
+	if err != nil {
+		return Observation{}, err
+	}
+	current, err := l.readCompactHostQMP(ctx, source, process, proof, live)
 	if err != nil {
 		return Observation{}, err
 	}
 	frozen, err := validateCompactBootstrapPublication(l.r.birth, l.r.engine.binding, *ready)
-	if err != nil || frozen.CgroupPath != current.CgroupPath || frozen.Hardware != current.Hardware {
+	if err != nil || frozen.CgroupPath != current.CgroupPath || frozen.Hardware != current.Hardware || (live != nil && !live.valid(source.Identity)) {
 		return Observation{}, fmt.Errorf("live compact QEMU source changed since original Root bootstrap")
 	}
 	return Observation{source.OriginalBase, source.OriginalBase}, nil

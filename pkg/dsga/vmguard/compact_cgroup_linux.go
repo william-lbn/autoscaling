@@ -22,7 +22,7 @@ type compactCPUGroupObservation struct {
 	quota      string
 }
 
-func (p *initialBootProcess) observeCompactCPUGroup(ctx context.Context, r *Runner, source initialBootSource) (compactCPUGroupObservation, error) {
+func (p *initialBootProcess) observeCompactCPUGroup(ctx context.Context, r *Runner, source initialBootSource, milli uint32) (compactCPUGroupObservation, error) {
 	var observation compactCPUGroupObservation
 	membership, err := p.compactCgroup()
 	if err != nil {
@@ -58,7 +58,7 @@ func (p *initialBootProcess) observeCompactCPUGroup(ctx context.Context, r *Runn
 		return observation, err
 	}
 	defer unix.Close(group)
-	quota, err := readCompactCPUHierarchy(root, group, leaf, source.CompactBoot.CPUMillicores)
+	quota, err := readCompactCPUHierarchy(root, group, leaf, milli)
 	if err != nil {
 		return observation, err
 	}
@@ -126,4 +126,15 @@ func verifyCompactCPUProcessGroup(group, runnerPID, qemuPID int, identity *unix.
 		return fmt.Errorf("original compact CPU leaf does not contain both Runner and QEMU")
 	}
 	return nil
+}
+
+func (g compactCPUGroupObservation) matchesBandwidth(v LiveBandwidth) bool {
+	fields := strings.Fields(g.quota)
+	if len(fields) != 2 || g.device != v.Device || g.inode != v.Inode || v.PeriodUS == 0 || v.MilliCPU == 0 || v.MilliCPU > 1000 {
+		return false
+	}
+	period, e := strconv.ParseUint(fields[1], 10, 64)
+	quota, err := strconv.ParseUint(fields[0], 10, 64)
+	return e == nil && err == nil && period == v.PeriodUS && period <= ^uint64(0)/1000 && quota > 0 && quota <= period &&
+		quota*1000 == period*uint64(v.MilliCPU)
 }

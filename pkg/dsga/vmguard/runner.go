@@ -370,7 +370,8 @@ func (r *Runner) periodicTick(ctx context.Context, pace *publicationPace, steady
 }
 
 func runnerObservationInterval(b Birth) time.Duration {
-	// Compact has no resize path. At 500m, a full publication every second
+	// Compact memory is fixed but CPU bandwidth can change at runtime.
+	// At 500m, a full publication every second
 	// consumed ~200m checking fixed geometry. Keep the first tick immediate
 	// and use four seconds as the minimum interval for full observations.
 	if b.ProtocolVersion == 2 && b.InitialMode != nil && b.InitialMode.FixedMemory {
