@@ -278,7 +278,7 @@ func (m *cpuMonitor) accept(p cpuPoint, now time.Time) *cpuProposalEvidence {
 		m.report(p, nil, "invalid_cpu_interval")
 		return nil
 	}
-	if m.reconcileCPU(p, interval.Current) {
+	if m.reconcileCPU(p, *interval) {
 		return nil
 	}
 	return m.evaluate(p, *interval)

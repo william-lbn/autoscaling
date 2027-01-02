@@ -7,6 +7,7 @@ import (
 
 	vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
 	"github.com/neondatabase/autoscaling/pkg/api/runnercpu"
+	"github.com/neondatabase/autoscaling/pkg/dsga/cpureader"
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
 )
 
@@ -91,15 +92,30 @@ func (a cpuOutstanding) settled(p cpuPoint, o runnercpu.Observation) (string, bo
 	}
 }
 
-func (m *cpuMonitor) reconcileCPU(p cpuPoint, o runnercpu.Observation) bool {
+func (m *cpuMonitor) reconcileCPU(p cpuPoint, span cpureader.UsageInterval) bool {
 	if m.outstanding == nil {
 		return false
 	}
-	reason, done := m.outstanding.settled(p, o)
+	attempt := m.outstanding
+	reason, done := attempt.settled(p, span.Current)
 	if done {
 		m.outstanding = nil
 	}
+	// accept has already checked both fresh points, including their
+	// approval UID, journal, Runner, cgroup, generation and actual quota.
+	// Drop all pre-write trend and counter state. Only a confirmed pair
+	// wholly after the submitted observation can advance that cooldown.
 	m.resetBaseline()
+	if reason == "cpu_target_observed" && attempt.submitted && p.sample != nil &&
+		span.ElapsedMax > 0 && span.Current.ObservedBootTimeNS-attempt.before.ObservedBootTimeNS > uint64(span.ElapsedMax) {
+		candidate := m.window
+		signal, err := candidate.Evaluate(m.config, span)
+		if err == nil && signal.Kind == cpureader.DemandHold && signal.Reason == "cooldown" && signal.WindowMillis == 0 {
+			// The second point is the start of the next interval, never
+			// evidence of low load. This turn cannot propose a new action.
+			m.previous, m.window = &p, candidate
+		}
+	}
 	m.report(p, nil, reason)
 	return true
 }
