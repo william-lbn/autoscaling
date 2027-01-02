@@ -148,3 +148,76 @@ func TestCompactRunnerKernelBytesMustMatch(t *testing.T) {
 		t.Fatal("compact Runner accepted a replacement kernel")
 	}
 }
+
+func compactBandwidthSelection(t *testing.T, ceiling vmv1.MilliCPU) (*Config, *vmv1.VirtualMachineSpec) {
+	t.Helper()
+	assets := compactRunnerAssets(t)
+	initial := &Config{architecture: architectureAmd64, cpuScalingMode: vmv1.CpuScalingModeSysfs}
+	if err := configureRuntimeBootRequirements(initial, assets); err != nil {
+		t.Fatal(err)
+	}
+	if selected, err := fixedRuntimeISOSelected(assets); err != nil || !selected {
+		t.Fatalf("compact fixed ISO selection: %v %v", selected, err)
+	}
+	acceleration := true
+	spec := &vmv1.VirtualMachineSpec{DSGABootstrap: &vmv1.DSGABootstrap{RuntimeContractVersion: vmv1.RuntimeContractFixedCPU},
+		EnableAcceleration: &acceleration,
+		PodResources: core.ResourceRequirements{
+			Requests: core.ResourceList{core.ResourceCPU: resource.MustParse("500m")},
+			Limits:   core.ResourceList{core.ResourceCPU: resource.MustParse("500m")},
+		}}
+	spec.Guest.MemorySlotSize = resource.MustParse("8Mi")
+	spec.Guest.MemorySlots.Min, spec.Guest.MemorySlots.Use, spec.Guest.MemorySlots.Max = 128, 128, 128
+	spec.Guest.CPUs.Min, spec.Guest.CPUs.Use, spec.Guest.CPUs.Max = 500, 500, 500
+	spec.Guest.CPUs.Max = ceiling
+	spec.PodResources.Requests[core.ResourceCPU] = *ceiling.ToResourceQuantity()
+	spec.PodResources.Limits[core.ResourceCPU] = *ceiling.ToResourceQuantity()
+	return initial, spec
+}
+
+func TestCompactBandwidthKeepsOriginalBirth(t *testing.T) {
+	for _, upper := range []vmv1.MilliCPU{750, 1000} {
+		cfg, spec := compactBandwidthSelection(t, upper)
+		original := cfg.compactBoot.boot
+		got, err := initialBootMemoryArguments(cfg, spec)
+		if err != nil || !reflect.DeepEqual(got, []string{"-m", "size=1024M", "-S"}) ||
+			cfg.compactBoot.boot != original || spec.Guest.CPUs.Use != 500 || spec.Guest.CPUs.Max != upper {
+			t.Fatalf("birth was not preserved for ceiling %d: %v %v", upper, got, err)
+		}
+	}
+}
+
+func TestCompactBandwidthRejectsUnboundBirth(t *testing.T) {
+	for i, mutate := range []func(*vmv1.VirtualMachineSpec){
+		func(v *vmv1.VirtualMachineSpec) { v.Guest.CPUs.Min = 250 },
+		func(v *vmv1.VirtualMachineSpec) { v.Guest.CPUs.Use = 750 },
+		func(v *vmv1.VirtualMachineSpec) { v.Guest.CPUs.Use = 1000 },
+		func(v *vmv1.VirtualMachineSpec) { v.DSGABootstrap.RuntimeContractVersion = 0 },
+		func(v *vmv1.VirtualMachineSpec) { v.DSGABootstrap = nil },
+		func(v *vmv1.VirtualMachineSpec) { v.Guest.MemorySlots.Max++ },
+	} {
+		cfg, spec := compactBandwidthSelection(t, 1000)
+		mutate(spec)
+		if _, err := initialBootMemoryArguments(cfg, spec); err == nil {
+			t.Fatalf("accepted stale boot choice %d", i)
+		}
+	}
+}
+
+func TestCompactBandwidthRejectsForeignReservation(t *testing.T) {
+	for _, limits := range [][2]string{{"500m", "500m"}, {"500m", "1"}, {"1", "1500m"}, {"2", "2"}} {
+		cfg, spec := compactBandwidthSelection(t, 1000)
+		spec.PodResources.Requests[core.ResourceCPU] = resource.MustParse(limits[0])
+		spec.PodResources.Limits[core.ResourceCPU] = resource.MustParse(limits[1])
+		if _, err := initialBootMemoryArguments(cfg, spec); err == nil {
+			t.Fatalf("accepted unrelated reservation %v", limits)
+		}
+	}
+}
+
+func TestCompactBandwidthCannotGrowTopology(t *testing.T) {
+	cfg, spec := compactBandwidthSelection(t, 1250)
+	if _, err := initialBootMemoryArguments(cfg, spec); err == nil {
+		t.Fatal("accepted a second vCPU for a fixed topology")
+	}
+}

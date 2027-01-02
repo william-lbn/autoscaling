@@ -54,6 +54,32 @@ func compactRunnerFromAssets(assets map[string][]byte) (*compactRunnerPlan, erro
 	return &compactRunnerPlan{boot: *source.CompactBoot, runtimeSHA: sha256.Sum256(raw), kernelArgs: args}, nil
 }
 
+// The boot witness describes the initial cgroup, including the quota that
+// must be read back before starting the Guest. The immutable VM range and
+// Pod commitment describe capacity, not a request to change that quota.
+// A compact kernel can only vary bandwidth within its original topology.
+// Later adjustments still require a matching Owner intent and generation.
+func (p *compactRunnerPlan) validateBirthCPU(spec *vmv1.VirtualMachineSpec) error {
+	maximum, reserved, err := spec.DSGARuntimeCPUBudget()
+	if err != nil || p == nil || p.boot.Validate() != nil {
+		return fmt.Errorf("compact launch requires a verified CPU commitment")
+	}
+	cpus := spec.Guest.CPUs
+	if cpus.Use != cpus.Min || uint32(cpus.Use) != p.boot.CPUMillicores || maximum > reserved {
+		return fmt.Errorf("compact CPU at birth differs from the original selection")
+	}
+	if cpus.Min == cpus.Max {
+		return nil
+	}
+	ceiling := p.boot
+	ceiling.CPUMillicores = maximum
+	if spec.DSGABootstrap.RuntimeContractVersion != vmv1.RuntimeContractFixedCPU ||
+		reserved != maximum || cpus.Max.RoundedUp() != cpus.Min.RoundedUp() || ceiling.Validate() != nil {
+		return fmt.Errorf("compact CPU range differs from the kernel or reserved bandwidth")
+	}
+	return nil
+}
+
 func (p *compactRunnerPlan) memoryArguments(cfg *Config, spec *vmv1.VirtualMachineSpec) ([]string, error) {
 	initial := cfg.initialBootstrap
 	if p == nil || initial == nil || spec.DSGABootstrap == nil || cfg.architecture != architectureAmd64 ||
@@ -62,12 +88,8 @@ func (p *compactRunnerPlan) memoryArguments(cfg *Config, spec *vmv1.VirtualMachi
 		initial.OriginalBaseBytes != uint64(p.boot.MemoryBytes) || sha256.Sum256(initial.RuntimeJSON) != p.runtimeSHA {
 		return nil, fmt.Errorf("compact launch differs from original immutable Runner plan")
 	}
-	cpu := vmv1.MilliCPU(p.boot.CPUMillicores)
-	vcpus := spec.Guest.CPUs
-	entitlement, reserved, err := spec.DSGARuntimeCPUBudget()
-	if err != nil || entitlement != p.boot.CPUMillicores || reserved < entitlement ||
-		vcpus.Min != cpu || vcpus.Use != cpu || vcpus.Max != cpu {
-		return nil, fmt.Errorf("compact launch needs original fixed CPU and Pod reservation")
+	if err := p.validateBirthCPU(spec); err != nil {
+		return nil, err
 	}
 	slot, exact := spec.Guest.MemorySlotSize.AsInt64()
 	slots := spec.Guest.MemorySlots
