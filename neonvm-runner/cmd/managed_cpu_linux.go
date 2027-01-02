@@ -579,6 +579,7 @@ func initializeManagedCPU(spec *vmv1.VirtualMachineSpec, runner *vmguard.Runner)
 			}
 			return 200, nil
 		}}
+	state.observeCost = state.costObserver()
 	if previous != nil {
 		if previous.ProtocolVersion != intent.ProtocolVersion || previous.Identity != intent.Identity ||
 			previous.MinimumMillicores != intent.MinimumMillicores || previous.MaximumMillicores != intent.MaximumMillicores || previous.CommittedMillicores != intent.CommittedMillicores || previous.MaximumVCPUs != intent.MaximumVCPUs ||

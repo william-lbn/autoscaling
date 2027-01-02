@@ -138,6 +138,12 @@ func (s *managedCPU) sampleUsage(ctx context.Context) (*api.VCPUCgroup, error) {
 	}
 	defer s.sampling.Unlock()
 	start, ok := s.beginSample(ctx)
+	var accepted *api.VCPUCgroup
+	if s.observeCost != nil {
+		// The observer is serialized by sampling. A failed read breaks its
+		// baseline even if the next successful read has the same generation.
+		defer func() { s.observeCost(ctx, start, accepted) }()
+	}
 	if !ok {
 		return nil, errCPUUnconfirmed
 	}
@@ -157,5 +163,6 @@ func (s *managedCPU) sampleUsage(ctx context.Context) (*api.VCPUCgroup, error) {
 		before == 0 || before > current.Managed.ObservedBootTimeNS || !s.stillCurrent(ctx, start) {
 		return nil, errCPUUnconfirmed
 	}
+	accepted = current
 	return current, nil
 }

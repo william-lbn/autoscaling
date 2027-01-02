@@ -40,6 +40,7 @@ type cpuKernel interface {
 
 type managedCPU struct {
 	window           managedCPUWindow
+	observeCost      func(context.Context, cpuSampleStart, *api.VCPUCgroup)
 	verifyCommitment func(context.Context) (runnercpu.NodeCommitment, error)
 	process          func() (int, uint64, error)
 	mu               sync.Mutex
