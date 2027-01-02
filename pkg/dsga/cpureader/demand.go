@@ -242,13 +242,13 @@ func (s DemandSignal) WindowCostMillicores() uint64 {
 }
 
 type demandTrend struct {
-	direction   string
-	duration    time.Duration
-	cooldown    time.Duration
-	interrupted bool
+	direction string
+	duration  time.Duration
+	cooldown  time.Duration
+	held      time.Duration
 }
 
-func (t *demandTrend) clear() { t.direction, t.duration, t.interrupted = "", 0, false }
+func (t *demandTrend) clear() { t.direction, t.duration, t.held = "", 0, 0 }
 
 func (t *demandTrend) record(c DemandConfig, s *DemandSignal) {
 	s.Kind = DemandHold
@@ -265,11 +265,16 @@ func (t *demandTrend) record(c DemandConfig, s *DemandSignal) {
 	case s.LowerPermille >= uint64(c.GrowThresholdPermille):
 	// 用量下界已满足条件。单凭节流或 PSI 不能判断高需求。
 	case s.ThrottledPeriods != 0 || s.ThrottledUS != 0:
-		// One bounded interruption between clean observations can freeze
-		// an existing low trend. Repeated or ambiguous pressure clears it.
-		if t.direction == DemandLow && t.duration > 0 && !t.interrupted && elapsed < time.Duration(c.ShrinkWindowSeconds)*time.Second {
+		// Sampling cadence must not decide how many short bursts a low
+		// window tolerates. Charge the entire uncertain span, including
+		// both reads. Keep at least a growth window of margin and never
+		// retain more uncertainty than proven low time or one sample gap.
+		margin := time.Duration(c.ShrinkWindowSeconds) - time.Duration(c.GrowWindowSeconds)
+		budget := min(t.duration, margin*time.Second, time.Duration(c.MaximumSampleGapSeconds)*time.Second)
+		if t.direction == DemandLow && elapsed > 0 && s.ElapsedMaxNS >= s.ElapsedMinNS &&
+			t.held < budget && s.ElapsedMaxNS <= uint64(budget-t.held) {
 			if _, upper, ok := s.interruptedCost(); ok && upper <= uint64(c.ShrinkThresholdPermille) {
-				t.interrupted = true
+				t.held += time.Duration(s.ElapsedMaxNS)
 				s.WindowMillis = uint32(t.duration / time.Millisecond)
 				s.Reason = "throttled_hold"
 				return
@@ -291,7 +296,7 @@ func (t *demandTrend) record(c DemandConfig, s *DemandSignal) {
 		direction, threshold = DemandLow, c.ShrinkWindowSeconds
 	}
 	if direction != t.direction {
-		t.direction, t.duration, t.interrupted = direction, 0, false
+		t.direction, t.duration, t.held = direction, 0, 0
 	}
 	// 上一连续时长必小于一天，单次最多新增 300 秒。
 	t.duration += elapsed
