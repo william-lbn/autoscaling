@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	control "github.com/neondatabase/autoscaling/pkg/api/dsga"
@@ -41,6 +42,7 @@ type linuxInitialLifecycle struct {
 	process         *initialBootProcess
 	ready           *InitialBootstrapPublication
 	verifiedStages  initialStageWitness
+	compactOriginal atomic.Pointer[compactBaseline]
 	hostBacking     *hostBackingLaunch
 	memoryOrigin    *normalMemoryHostOriginSource
 	hostOrigin      *hostBackingHostOriginSource

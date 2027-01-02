@@ -127,13 +127,25 @@ func (l *linuxInitialLifecycle) readCompactHostQMP(ctx context.Context, source i
 	if err != nil {
 		return compactInitialHostObservation{}, fmt.Errorf("recheck original compact QEMU CPU quota: %w", err)
 	}
-	if after != before || (live != nil && !live.valid(source.Identity)) {
-		return compactInitialHostObservation{}, fmt.Errorf("original compact QEMU CPU group or quota changed")
+	if err := compareCompactCPU(before, after, live, source.Identity); err != nil {
+		return compactInitialHostObservation{}, err
 	}
 	if err := process.checkPeer(connection, source); err != nil {
 		return compactInitialHostObservation{}, fmt.Errorf("recheck original compact QMP peer: %w", err)
 	}
 	return out, nil
+}
+
+// A changed host reading and a lost journal witness invalidate the same
+// observation, but only the former proves the two kernel reads differed.
+func compareCompactCPU(before, after compactCPUGroupObservation, live *LiveBandwidth, id Identity) error {
+	if before != after {
+		return fmt.Errorf("original compact QEMU CPU group or quota changed")
+	}
+	if live != nil && !live.valid(id) {
+		return fmt.Errorf("compact CPU journal invalidated during hardware read")
+	}
+	return nil
 }
 
 // The original Host WAL embeds the CPU reply as JSON. Hash the same JSON

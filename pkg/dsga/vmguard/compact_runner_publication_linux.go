@@ -101,21 +101,59 @@ func (p InitialBootstrapPublication) MatchCompactHost(birth Birth, ref budget.Ob
 	return nil
 }
 
-func (l *linuxInitialLifecycle) compactGateLocked(state *lockedState, proof *InitialBootstrapPublication) error {
-	for _, witness := range []struct {
+// A single lifecycle owns one immutable boot baseline. Retain only the
+// validated original and its canonical bytes, never a live CPU entitlement,
+// a QMP result from a later tick, a file handle or an authorization.
+type compactBaseline struct {
+	original verifiedCompletion
+	cgroup   string
+	hardware initialBootHardware
+	files    [3]struct {
 		name string
 		raw  []byte
-	}{
-		{compactHostPhysicalReceiptName, initialBootCanonical(proof.Compact.Physical)},
-		{compactHostRootBootstrapName, initialBootCanonical(proof.Compact.Root)},
-		{compactHostCompletionName, initialBootCanonical(proof)},
-	} {
+	}
+}
+
+func (l *linuxInitialLifecycle) compactProof(b Birth, ref budget.ObjectRef, p InitialBootstrapPublication) (*compactBaseline, error) {
+	if v := l.compactOriginal.Load(); v != nil && v.original.same(b, ref, p) {
+		return v, nil
+	}
+	frozen, err := validateCompactBootstrapPublication(b, ref, p)
+	if err != nil {
+		return nil, err
+	}
+	p.CompletedEntryJSON = bytes.Clone(p.CompletedEntryJSON)
+	compact := *p.Compact
+	p.Compact = &compact
+	v := &compactBaseline{
+		original: verifiedCompletion{birth: retainedBirth(b), ref: ref, proof: p},
+		cgroup:   frozen.CgroupPath,
+		hardware: frozen.Hardware,
+	}
+	v.files[0].name, v.files[0].raw = compactHostPhysicalReceiptName, initialBootCanonical(compact.Physical)
+	v.files[1].name, v.files[1].raw = compactHostRootBootstrapName, initialBootCanonical(compact.Root)
+	v.files[2].name, v.files[2].raw = compactHostCompletionName, initialBootCanonical(p)
+	return v, nil
+}
+
+func (l *linuxInitialLifecycle) confirmCompact(state *lockedState, b Birth, ref budget.ObjectRef, p InitialBootstrapPublication) error {
+	v, err := l.compactProof(b, ref, p)
+	if err != nil {
+		return err
+	}
+	// Even on a hit, reopen the three originals and check every byte.
+	for _, witness := range v.files {
 		got, err := initialBootReadFile(state, witness.name)
-		if err != nil || !bytes.Equal(got, witness.raw) {
+		if err != nil || len(witness.raw) == 0 || !bytes.Equal(got, witness.raw) {
 			return fmt.Errorf("original compact completion file changed: %s", witness.name)
 		}
 	}
-	return l.r.validation.completion(l.r.birth, l.r.engine.binding, *proof)
+	l.compactOriginal.CompareAndSwap(nil, v)
+	return nil
+}
+
+func (l *linuxInitialLifecycle) compactGateLocked(state *lockedState, proof *InitialBootstrapPublication) error {
+	return l.confirmCompact(state, l.r.birth, l.r.engine.binding, *proof)
 }
 
 func (l *linuxInitialLifecycle) readCurrentCompact(ctx context.Context, source initialBootSource, process *initialBootProcess) (Observation, error) {
@@ -134,9 +172,15 @@ func (l *linuxInitialLifecycle) readCurrentCompact(ctx context.Context, source i
 	if err != nil {
 		return Observation{}, err
 	}
-	frozen, err := validateCompactBootstrapPublication(l.r.birth, l.r.engine.binding, *ready)
-	if err != nil || frozen.CgroupPath != current.CgroupPath || frozen.Hardware != current.Hardware || (live != nil && !live.valid(source.Identity)) {
+	frozen, err := l.compactProof(l.r.birth, l.r.engine.binding, *ready)
+	if err != nil {
+		return Observation{}, fmt.Errorf("original compact boot proof invalid: %w", err)
+	}
+	if frozen.cgroup != current.CgroupPath || frozen.hardware != current.Hardware {
 		return Observation{}, fmt.Errorf("live compact QEMU source changed since original Root bootstrap")
+	}
+	if live != nil && !live.valid(source.Identity) {
+		return Observation{}, fmt.Errorf("compact CPU journal invalidated before publication")
 	}
 	return Observation{source.OriginalBase, source.OriginalBase}, nil
 }
