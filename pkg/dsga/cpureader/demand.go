@@ -66,6 +66,7 @@ type DemandSignal struct {
 	UsageUS                 uint64 `json:"usageUS,string"`
 	ElapsedMinNS            uint64 `json:"elapsedMinNS,string"`
 	ElapsedMaxNS            uint64 `json:"elapsedMaxNS,string"`
+	PeriodUS                uint64 `json:"periodUS,string,omitempty"`
 	Periods                 uint64 `json:"periods,string"`
 	ThrottledPeriods        uint64 `json:"throttledPeriods,string"`
 	ThrottledUS             uint64 `json:"throttledUS,string"`
@@ -184,11 +185,51 @@ func (s DemandSignal) shrinkEstimate() (uint64, uint64, bool) {
 	return max(s.UpperMillicores, estimated.UpperMillicores), max(s.UpperPermille, estimated.UpperPermille), true
 }
 
+// A held interval cannot trigger a downshift or add any low-load time.
+// It keeps the peak charged to the original Owner window. The caller must
+// retain that window's start even if two sample durations round to the same ms.
+func (s DemandSignal) HoldsLowWindow() bool {
+	return s.Kind == DemandHold && s.Reason == "throttled_hold" && s.WindowMillis > 0
+}
+
+// Price the entire affected bandwidth periods, reported wait and PSI against
+// every online vCPU, on top of all observed runtime. These counters can overlap:
+// this is a conservative admission cost, never a correction to measured CPU.
+func (s DemandSignal) interruptedCost() (uint64, uint64, bool) {
+	span := s.ElapsedMinNS / uint64(time.Microsecond)
+	if s.PeriodUS == 0 || s.ThrottledPeriods == 0 || s.ThrottledPeriods >= s.Periods ||
+		s.ThrottledUS == 0 || s.PressureSomeTotalUS == 0 || s.UsageUS == 0 || s.QuotaMillicores == 0 ||
+		s.ThrottledPeriods > span/s.PeriodUS {
+		return 0, 0, false
+	}
+	blocked := s.PeriodUS * s.ThrottledPeriods
+	if s.ThrottledUS > span-blocked || s.PressureSomeTotalUS > span-blocked-s.ThrottledUS {
+		return 0, 0, false
+	}
+	charged := blocked + s.ThrottledUS + s.PressureSomeTotalUS
+	online := (uint64(s.QuotaMillicores) + 999) / 1000
+	if charged > (math.MaxUint64-s.UsageUS)/online {
+		return 0, 0, false
+	}
+	v, err := demandBounds(s.UsageUS+charged*online, s.ElapsedMinNS, s.ElapsedMaxNS, s.QuotaMillicores)
+	if err != nil {
+		return 0, 0, false
+	}
+	return max(s.UpperMillicores, v.UpperMillicores), max(s.UpperPermille, v.UpperPermille), true
+}
+
 // WindowCostMillicores keeps the same pressure allowance through the Owner's
 // adjacent-step check, even if the final sample of the window is completely idle.
 func (s DemandSignal) WindowCostMillicores() uint64 {
 	if s.Kind == DemandHigh || s.WindowMillis == 0 {
 		return s.UpperMillicores
+	}
+	if s.HoldsLowWindow() {
+		cost, _, ok := s.interruptedCost()
+		if !ok {
+			return math.MaxUint64
+		}
+		return cost
 	}
 	cost, _, ok := s.shrinkEstimate()
 	if !ok {
@@ -201,12 +242,13 @@ func (s DemandSignal) WindowCostMillicores() uint64 {
 }
 
 type demandTrend struct {
-	direction string
-	duration  time.Duration
-	cooldown  time.Duration
+	direction   string
+	duration    time.Duration
+	cooldown    time.Duration
+	interrupted bool
 }
 
-func (t *demandTrend) clear() { t.direction, t.duration = "", 0 }
+func (t *demandTrend) clear() { t.direction, t.duration, t.interrupted = "", 0, false }
 
 func (t *demandTrend) record(c DemandConfig, s *DemandSignal) {
 	s.Kind = DemandHold
@@ -223,6 +265,16 @@ func (t *demandTrend) record(c DemandConfig, s *DemandSignal) {
 	case s.LowerPermille >= uint64(c.GrowThresholdPermille):
 	// 用量下界已满足条件。单凭节流或 PSI 不能判断高需求。
 	case s.ThrottledPeriods != 0 || s.ThrottledUS != 0:
+		// One bounded interruption between clean observations can freeze
+		// an existing low trend. Repeated or ambiguous pressure clears it.
+		if t.direction == DemandLow && t.duration > 0 && !t.interrupted && elapsed < time.Duration(c.ShrinkWindowSeconds)*time.Second {
+			if _, upper, ok := s.interruptedCost(); ok && upper <= uint64(c.ShrinkThresholdPermille) {
+				t.interrupted = true
+				s.WindowMillis = uint32(t.duration / time.Millisecond)
+				s.Reason = "throttled_hold"
+				return
+			}
+		}
 		t.clear()
 		s.Reason = "throttled"
 		return
@@ -239,7 +291,7 @@ func (t *demandTrend) record(c DemandConfig, s *DemandSignal) {
 		direction, threshold = DemandLow, c.ShrinkWindowSeconds
 	}
 	if direction != t.direction {
-		t.direction, t.duration = direction, 0
+		t.direction, t.duration, t.interrupted = direction, 0, false
 	}
 	// 上一连续时长必小于一天，单次最多新增 300 秒。
 	t.duration += elapsed
@@ -306,6 +358,9 @@ func (w *DemandWindow) evaluate(c DemandConfig, interval UsageInterval) (DemandS
 	s.ObservationSHA256 = hex.EncodeToString(digest[:])
 	s.VMGeneration, s.ObservedBootTimeNS = o.Generation, o.ObservedBootTimeNS
 	s.Periods, s.ThrottledPeriods = delta.Periods, delta.ThrottledPeriods
+	if s.ThrottledPeriods != 0 {
+		s.PeriodUS = o.PeriodUS
+	}
 	s.ThrottledUS, s.PressureSomeTotalUS = delta.ThrottledUS, delta.PressureSomeTotalUS
 	w.config, w.last, w.clock = c, o, clock
 	w.trend.record(c, &s)

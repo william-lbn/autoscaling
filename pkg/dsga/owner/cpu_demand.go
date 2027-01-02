@@ -299,7 +299,7 @@ func (m *cpuMonitor) evaluate(p cpuPoint, interval cpureader.UsageInterval) *cpu
 	// 方向变化或冷却打断时，不允许把旧窗口算到新的授权周期内。
 	if signal.WindowMillis == 0 {
 		m.resetTrend()
-	} else if signal.WindowMillis == uint32(interval.ElapsedMin/time.Millisecond) {
+	} else if !signal.HoldsLowWindow() && signal.WindowMillis == uint32(interval.ElapsedMin/time.Millisecond) {
 		m.resetTrend()
 		if m.previous != nil {
 			m.windowStart = m.previous.started
