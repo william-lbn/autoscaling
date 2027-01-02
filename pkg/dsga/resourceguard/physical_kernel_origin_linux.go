@@ -38,16 +38,13 @@ func (g *Guard) physicalOriginFromRuntime(ctx context.Context, op physicalOrigin
 func (g *Guard) physicalOriginRuntimeInputs() (physicalOriginInputs, error) {
 	var in physicalOriginInputs
 	// runtimeSource 已校验根所有权、O_NOFOLLOW、ISO9660/只读挂载、完整原文档及 Source SHA。
-	source, raw, err := runtimeSource()
+	var d runtimeBinding
+	source, raw, err := runtimeSourceWithBinding(&d)
 	if err != nil {
 		return in, err
 	}
 	if source.Config != g.config {
 		return in, fmt.Errorf("physical policy resource configuration differs")
-	}
-	var d RuntimeDocument
-	if err = json.Unmarshal(raw, &d); err != nil {
-		return in, err
 	}
 	f, err := rootFile(FixedPhysicalKernelPolicyPath, false)
 	if err != nil {

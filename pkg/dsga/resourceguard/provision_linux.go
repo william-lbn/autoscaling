@@ -106,6 +106,13 @@ func matchSealedFile(path string, data []byte) error {
 }
 
 func runtimeSource() (SourceConfig, []byte, error) {
+	return runtimeSourceWithBinding(nil)
+}
+
+func runtimeSourceWithBinding(dst *runtimeBinding) (SourceConfig, []byte, error) {
+	if dst != nil {
+		*dst = runtimeBinding{}
+	}
 	var source SourceConfig
 	f, err := rootFile(FixedRuntimePath, false)
 	if err != nil {
@@ -126,7 +133,7 @@ func runtimeSource() (SourceConfig, []byte, error) {
 	if len(data) > 64*1024 {
 		return source, nil, fmt.Errorf("runtime resource source exceeds bound")
 	}
-	return guestRuntime.decode(data)
+	return guestRuntime.decodeInto(data, dst)
 }
 
 func sealedRuntimeSource() (SourceConfig, error) {

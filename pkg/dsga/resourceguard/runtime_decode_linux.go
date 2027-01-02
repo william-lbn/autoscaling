@@ -13,9 +13,18 @@ import (
 // runtimeSource must still open and verify the root-owned read-only ISO and
 // read bounded bytes on every call. Never retain a lease, seal comparison,
 // topology, process identity, authorization decision or resource observation.
+type runtimeBinding struct {
+	Incarnation, ConfigSecretUID, SourceSHA256 string
+	SourceJSON                                 []byte
+}
+
+// The source and its binding come from one fully validated document. Only
+// retain fields needed by the topology and origin readers. No startup
+// payloads or caller-owned buffers escape through this projection.
 type runtimeDecodeEntry struct {
-	raw    []byte
-	source SourceConfig
+	binding runtimeBinding
+	raw     []byte
+	source  SourceConfig
 }
 type runtimeDecoder struct {
 	last                   atomic.Pointer[runtimeDecodeEntry]
@@ -35,8 +44,25 @@ func privateRuntimeSource(s SourceConfig) SourceConfig {
 }
 
 func (v *runtimeDecoder) decode(data []byte) (SourceConfig, []byte, error) {
+	return v.decodeInto(data, nil)
+}
+
+func (e *runtimeDecodeEntry) copyBinding(dst *runtimeBinding) {
+	if dst != nil {
+		*dst = e.binding
+		dst.SourceJSON = bytes.Clone(e.binding.SourceJSON)
+	}
+}
+
+// Do not re-read last after matching bytes. A concurrent read may have
+// published a different generation between the two operations.
+func (v *runtimeDecoder) decodeInto(data []byte, dst *runtimeBinding) (SourceConfig, []byte, error) {
+	if dst != nil {
+		*dst = runtimeBinding{}
+	}
 	if e := v.last.Load(); e != nil && bytes.Equal(e.raw, data) {
 		v.hits.Add(1)
+		e.copyBinding(dst)
 		return privateRuntimeSource(e.source), data, nil
 	}
 	v.misses.Add(1)
@@ -52,6 +78,15 @@ func (v *runtimeDecoder) decode(data []byte) (SourceConfig, []byte, error) {
 	}
 	// Store only fully validated documents. A racing replacement merely
 	// causes a fresh decode. No caller can mutate the published object.
-	v.last.Store(&runtimeDecodeEntry{raw: bytes.Clone(data), source: privateRuntimeSource(s)})
+	e := &runtimeDecodeEntry{
+		raw:    bytes.Clone(data),
+		source: privateRuntimeSource(s),
+		binding: runtimeBinding{
+			Incarnation: d.Incarnation, ConfigSecretUID: d.ConfigSecretUID,
+			SourceSHA256: d.SourceSHA256, SourceJSON: d.SourceJSON,
+		},
+	}
+	e.copyBinding(dst)
+	v.last.Store(e)
 	return s, data, nil
 }

@@ -151,3 +151,93 @@ func TestRootMeterInvalidClock(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeBindingPrivateCopies(t *testing.T) {
+	var decoder runtimeDecoder
+	raw := runtimeDecodeFixture(t, "vm-a")
+	saved := bytes.Clone(raw)
+	var original RuntimeDocument
+	if err := json.Unmarshal(raw, &original); err != nil {
+		t.Fatal(err)
+	}
+	var b runtimeBinding
+	for i := 0; i < 3; i++ {
+		s, got, err := decoder.decodeInto(bytes.Clone(saved), &b)
+		if err != nil || !bytes.Equal(saved, got) || s.Config.VMUID != "vm-a" ||
+			b.ConfigSecretUID != original.ConfigSecretUID || b.Incarnation != original.Incarnation ||
+			b.SourceSHA256 != original.SourceSHA256 || !bytes.Equal(b.SourceJSON, original.SourceJSON) {
+			t.Fatalf("incorrect source projection at read %d: %v", i, err)
+		}
+		got[0] = 0
+		b.SourceJSON[0] = 0
+		s.Limits.HugePools[0].Pages = 0
+	}
+	if decoder.hits.Load() != 2 || decoder.misses.Load() != 1 {
+		t.Fatal("identical runtime decoded again")
+	}
+}
+
+func TestRuntimeBindingUnchangedSourceNewIdentity(t *testing.T) {
+	var decoder runtimeDecoder
+	raw := runtimeDecodeFixture(t, "vm-a")
+	if _, _, err := decoder.decode(raw); err != nil {
+		t.Fatal(err)
+	}
+	var a, b runtimeBinding
+	if _, _, err := decoder.decodeInto(raw, &a); err != nil {
+		t.Fatal(err)
+	}
+	other := bytes.Replace(raw, []byte("original-config-uid"), []byte("second-config-uid"), 1)
+	if _, _, err := decoder.decodeInto(other, &b); err != nil {
+		t.Fatal(err)
+	}
+	if a.ConfigSecretUID != "original-config-uid" || b.ConfigSecretUID != "second-config-uid" ||
+		a.SourceSHA256 != b.SourceSHA256 || !bytes.Equal(a.SourceJSON, b.SourceJSON) ||
+		decoder.hits.Load() != 1 || decoder.misses.Load() != 2 {
+		t.Fatal("runtime identity was not read from the exact document")
+	}
+}
+
+func TestRuntimeBindingRejectAndRecover(t *testing.T) {
+	var decoder runtimeDecoder
+	var b runtimeBinding
+	raw := runtimeDecodeFixture(t, "vm-a")
+	for _, bad := range [][]byte{nil, raw[:len(raw)-1], append([]byte("{\"source_json\":null,"), raw[1:]...), bytes.Replace(raw, []byte("source_sha256\":\""), []byte("source_sha256\":\"bad"), 1)} {
+		if _, _, err := decoder.decodeInto(raw, &b); err != nil || len(b.SourceJSON) == 0 {
+			t.Fatal("valid source rejected")
+		}
+		if _, _, err := decoder.decodeInto(bad, &b); err == nil || b.Incarnation != "" || b.ConfigSecretUID != "" || b.SourceSHA256 != "" || b.SourceJSON != nil {
+			t.Fatal("invalid replacement returned binding")
+		}
+	}
+	if decoder.hits.Load() != 3 || decoder.rejected.Load() != 4 {
+		t.Fatal("invalid replacement became current")
+	}
+}
+
+func TestRuntimeBindingConcurrentReaders(t *testing.T) {
+	var decoder runtimeDecoder
+	var wg sync.WaitGroup
+	for _, name := range []string{"vm-a", "vm-b", "vm-c"} {
+		raw := runtimeDecodeFixture(t, name)
+		var doc RuntimeDocument
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		wg.Add(1)
+		go func(name string, raw []byte, want RuntimeDocument) {
+			defer wg.Done()
+			for i := 0; i < 32; i++ {
+				var b runtimeBinding
+				s, _, err := decoder.decodeInto(raw, &b)
+				if err != nil || s.Config.VMUID != name || b.SourceSHA256 != want.SourceSHA256 ||
+					!bytes.Equal(b.SourceJSON, want.SourceJSON) {
+					t.Errorf("source and binding crossed documents: %v", err)
+					return
+				}
+				b.SourceJSON[0] = 0
+			}
+		}(name, raw, doc)
+	}
+	wg.Wait()
+}

@@ -50,7 +50,8 @@ func (g *Guard) normalSplitInputsWithOrigin(ctx context.Context, observe func(co
 	if os.Getuid() != 0 || os.Geteuid() != 0 {
 		return in, fmt.Errorf("split topology requires real root")
 	}
-	source, runtimeRaw, err := runtimeSource()
+	var doc runtimeBinding
+	source, runtimeRaw, err := runtimeSourceWithBinding(&doc)
 	if err != nil {
 		return in, err
 	}
@@ -111,11 +112,7 @@ func (g *Guard) normalSplitInputsWithOrigin(ctx context.Context, observe func(co
 	if err != nil {
 		return in, err
 	}
-	var doc RuntimeDocument
-	if err := json.Unmarshal(runtimeRaw, &doc); err != nil {
-		return in, err
-	}
-	in = normalSplitInputs{source: source, sourceRaw: append([]byte(nil), doc.SourceJSON...), policy: policy, policyRaw: append([]byte(nil), raw...), origin: origin, originSHA: ref}
+	in = normalSplitInputs{source: source, sourceRaw: doc.SourceJSON, policy: policy, policyRaw: append([]byte(nil), raw...), origin: origin, originSHA: ref}
 	if err := in.validate(g.config); err != nil {
 		return normalSplitInputs{}, err
 	}
