@@ -295,11 +295,11 @@ func (m *cpuMonitor) evaluate(p cpuPoint, interval cpureader.UsageInterval) *cpu
 		return nil
 	}
 	// WindowMillis 只累计区间的最短时长，不能从完成时间倒推出最早读数。
-	// 每个区间至少一秒，故新方向的第一个区间可由本轮最短时长唯一识别。
+	// 由同一份计量结果判定窗口首段，扣除受限周期后有效时长可以短于采样跨度。
 	// 方向变化或冷却打断时，不允许把旧窗口算到新的授权周期内。
 	if signal.WindowMillis == 0 {
 		m.resetTrend()
-	} else if !signal.HoldsLowWindow() && signal.WindowMillis == uint32(interval.ElapsedMin/time.Millisecond) {
+	} else if signal.StartsWindow() {
 		m.resetTrend()
 		if m.previous != nil {
 			m.windowStart = m.previous.started

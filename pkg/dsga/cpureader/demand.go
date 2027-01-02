@@ -218,6 +218,49 @@ func (s DemandSignal) interruptedCost() (uint64, uint64, bool) {
 	return max(s.UpperMillicores, v.UpperMillicores), max(s.UpperPermille, v.UpperPermille), true
 }
 
+// boundedLow prices a mixed interval without guessing which tasks were
+// throttled. Discard every affected bandwidth period, both partial edges
+// and all reported waits. Charge *all* runtime and all waits on every
+// online CPU to the smaller denominator. This is a lower bound on usable
+// duration, not a contiguous trace of the individual bandwidth periods.
+// The Owner also checks the cost of the full burst against the next quota.
+func (s DemandSignal) boundedLow() (credit time.Duration, peak, upper uint64, ok bool) {
+	full, _, valid := s.interruptedCost()
+	if !valid || s.ElapsedMaxNS > math.MaxInt64 ||
+		s.Periods > s.ElapsedMaxNS/uint64(time.Microsecond)/s.PeriodUS+1 {
+		return 0, 0, 0, false
+	}
+	// interruptedCost proved the two sums, products and conversions fit.
+	wait := s.ThrottledUS + s.PressureSomeTotalUS
+	free := s.ElapsedMinNS/uint64(time.Microsecond) - s.ThrottledPeriods*s.PeriodUS - wait
+	if s.PeriodUS > free/2 {
+		return 0, 0, 0, false
+	}
+	usable := (free - 2*s.PeriodUS) * uint64(time.Microsecond)
+	online := (uint64(s.QuotaMillicores) + 999) / 1000
+	v, err := demandBounds(s.UsageUS+wait*online, usable, s.ElapsedMaxNS, s.QuotaMillicores)
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	return time.Duration(usable), max(full, v.UpperMillicores), max(s.UpperPermille, v.UpperPermille), true
+}
+
+// StartsWindow uses credited time, not wall time. Each accepted interval
+// contributes at least one sample, so rounding to milliseconds is unambiguous.
+func (s DemandSignal) StartsWindow() bool {
+	if s.WindowMillis == 0 || s.HoldsLowWindow() {
+		return false
+	}
+	credit := time.Duration(s.ElapsedMinNS)
+	if s.ThrottledPeriods > 0 && (s.Kind == DemandLow || s.Reason == DemandLow+"_window") {
+		var ok bool
+		if credit, _, _, ok = s.boundedLow(); !ok {
+			return false
+		}
+	}
+	return s.WindowMillis == uint32(credit/time.Millisecond)
+}
+
 // WindowCostMillicores keeps the same pressure allowance through the Owner's
 // adjacent-step check, even if the final sample of the window is completely idle.
 func (s DemandSignal) WindowCostMillicores() uint64 {
@@ -230,6 +273,12 @@ func (s DemandSignal) WindowCostMillicores() uint64 {
 			return math.MaxUint64
 		}
 		return cost
+	}
+	if s.ThrottledPeriods != 0 && (s.Kind == DemandLow || s.Reason == DemandLow+"_window") {
+		if _, peak, _, ok := s.boundedLow(); ok {
+			return peak
+		}
+		return math.MaxUint64
 	}
 	cost, _, ok := s.shrinkEstimate()
 	if !ok {
@@ -270,6 +319,25 @@ func (t *demandTrend) record(c DemandConfig, s *DemandSignal) {
 		// both reads. Keep at least a growth window of margin and never
 		// retain more uncertainty than proven low time or one sample gap.
 		margin := time.Duration(c.ShrinkWindowSeconds) - time.Duration(c.GrowWindowSeconds)
+		// A short sample still has to use the old hold-only path. For
+		// longer reads only the residual time may advance the trend.
+		// Charge clock uncertainty too. No prior window can pay for
+		// a change of direction or outlive the total interruption cap.
+		limit := min(margin, time.Duration(c.MaximumSampleGapSeconds)) * time.Second
+		if credit, _, upper, ok := s.boundedLow(); ok && credit >= time.Duration(c.SampleIntervalSeconds)*time.Second &&
+			upper <= uint64(c.ShrinkThresholdPermille) {
+			lost := time.Duration(s.ElapsedMaxNS) - credit
+			if t.direction != DemandLow {
+				t.clear()
+			}
+			if lost <= credit && lost <= limit-t.held {
+				direction, threshold = DemandLow, c.ShrinkWindowSeconds
+				t.direction = direction
+				t.held += lost
+				elapsed = credit
+				break
+			}
+		}
 		budget := min(t.duration, margin*time.Second, time.Duration(c.MaximumSampleGapSeconds)*time.Second)
 		if t.direction == DemandLow && elapsed > 0 && s.ElapsedMaxNS >= s.ElapsedMinNS &&
 			t.held < budget && s.ElapsedMaxNS <= uint64(budget-t.held) {
